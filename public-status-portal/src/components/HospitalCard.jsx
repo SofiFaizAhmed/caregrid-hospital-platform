@@ -1,0 +1,160 @@
+const STATUS_STYLES = {
+  NORMAL: {
+    label: 'Normal',
+    badgeClass: 'bg-success-subtle text-success-emphasis border-success-subtle',
+  },
+  HIGH_LOAD: {
+    label: 'High Load',
+    badgeClass: 'bg-warning-subtle text-warning-emphasis border-warning-subtle',
+  },
+  DIVERSION: {
+    label: 'Diversion',
+    badgeClass: 'bg-danger-subtle text-danger-emphasis border-danger-subtle',
+  },
+}
+
+const UNKNOWN_STATUS = {
+  label: 'Status Unknown',
+  badgeClass:
+    'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle',
+}
+
+const BED_ROWS = [
+  { key: 'icu', label: 'ICU' },
+  { key: 'hdu', label: 'HDU' },
+  { key: 'general', label: 'General' },
+]
+
+function getBedRowStyle(available, total) {
+  if (total === 0) {
+    return {
+      pillClass:
+        'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle',
+      stateText: 'N/A',
+    }
+  }
+
+  if (available === 0) {
+    return {
+      pillClass: 'bg-danger-subtle text-danger-emphasis border-danger-subtle',
+      stateText: 'Full',
+    }
+  }
+
+  const occupancyPct = ((total - available) / total) * 100
+
+  if (occupancyPct > 85) {
+    return {
+      pillClass: 'bg-danger-subtle text-danger-emphasis border-danger-subtle',
+      stateText: 'Critical',
+    }
+  }
+
+  if (occupancyPct >= 75) {
+    return {
+      pillClass:
+        'bg-warning-subtle text-warning-emphasis border-warning-subtle',
+      stateText: 'Limited',
+    }
+  }
+
+  return {
+    pillClass: 'bg-success-subtle text-success-emphasis border-success-subtle',
+    stateText: 'Open',
+  }
+}
+
+function HospitalCard({ hospital }) {
+  const { name, area, distanceKm, emergencyPhone, beds, avgOpdWaitMins, status } =
+    hospital
+
+  const statusMeta = STATUS_STYLES[status] ?? UNKNOWN_STATUS
+  const icuAvailable = Number(beds?.icu?.available ?? 0)
+  const isIcuFull = icuAvailable === 0
+  const telHref = `tel:${String(emergencyPhone ?? '').replace(/[^\d+]/g, '')}`
+
+  return (
+    <article
+      className={`card shadow-sm h-100 ${
+        isIcuFull ? 'border border-danger-subtle' : 'border-0'
+      }`}
+      aria-label={`${name}, status ${statusMeta.label}`}
+    >
+      <div className="card-body d-flex flex-column gap-3">
+        <div className="d-flex align-items-start justify-content-between gap-2">
+          <div>
+            <h3 className="h6 fw-bold text-dark mb-1">{name}</h3>
+            <p className="text-secondary small mb-0">
+              {area} &middot; {distanceKm} km away
+            </p>
+          </div>
+          <span
+            className={`badge rounded-pill border flex-shrink-0 ${statusMeta.badgeClass}`}
+          >
+            {statusMeta.label}
+          </span>
+        </div>
+
+        <ul className="list-unstyled d-flex flex-column gap-2 mb-0">
+          {BED_ROWS.map(({ key, label }) => {
+            const available = Number(beds?.[key]?.available ?? 0)
+            const total = Number(beds?.[key]?.total ?? 0)
+            const rowStyle = getBedRowStyle(available, total)
+            const highlightIcuZero = key === 'icu' && available === 0
+
+            return (
+              <li
+                key={key}
+                className={`d-flex align-items-center justify-content-between px-3 py-2 rounded-2 border ${
+                  highlightIcuZero
+                    ? 'bg-danger-subtle border-danger-subtle'
+                    : 'bg-light border-light-subtle'
+                }`}
+              >
+                <span
+                  className={`small fw-semibold ${
+                    highlightIcuZero ? 'text-danger-emphasis' : 'text-dark'
+                  }`}
+                >
+                  {label}
+                </span>
+
+                <div className="d-flex align-items-center gap-2">
+                  <span
+                    className={`small fw-bold ${
+                      highlightIcuZero ? 'text-danger-emphasis' : 'text-dark'
+                    }`}
+                  >
+                    {available} / {total}
+                  </span>
+                  <span
+                    className={`badge rounded-pill border ${rowStyle.pillClass}`}
+                  >
+                    {rowStyle.stateText}
+                  </span>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+
+        <div className="mt-auto pt-2 border-top d-flex flex-wrap align-items-center justify-content-between gap-2">
+          <span className="small text-secondary">
+            Avg OPD wait:{' '}
+            <strong className="text-dark">{avgOpdWaitMins} mins</strong>
+          </span>
+
+          <a
+            href={telHref}
+            className="btn btn-sm btn-outline-primary fw-semibold"
+            aria-label={`Call emergency desk for ${name} at ${emergencyPhone}`}
+          >
+            {emergencyPhone}
+          </a>
+        </div>
+      </div>
+    </article>
+  )
+}
+
+export default HospitalCard
