@@ -1,3 +1,55 @@
 from django.contrib import admin
 
-# Register your models here.
+from .models import Bed, Hospital, Ward
+
+
+@admin.register(Hospital)
+class HospitalAdmin(admin.ModelAdmin):
+    list_display = (
+        'code',
+        'name',
+        'area',
+        'city',
+        'distance_km',
+        'avg_opd_wait_mins',
+        'is_active',
+        'updated_at',
+    )
+    list_filter = ('city', 'area', 'is_active')
+    search_fields = ('code', 'name', 'area', 'emergency_phone')
+    readonly_fields = ('id', 'created_at', 'updated_at')
+
+
+@admin.register(Ward)
+class WardAdmin(admin.ModelAdmin):
+    list_display = ('name', 'ward_type', 'hospital')
+    list_filter = ('ward_type', 'hospital')
+    search_fields = ('name', 'hospital__name', 'hospital__code')
+    list_select_related = ('hospital',)
+    readonly_fields = ('id',)
+
+
+@admin.register(Bed)
+class BedAdmin(admin.ModelAdmin):
+    list_display = (
+        'bed_number',
+        'status',
+        'ward',
+        'hospital_name',
+        'hold_expires_at',
+        'version',
+        'updated_at',
+    )
+    list_filter = ('status', 'ward__ward_type', 'ward__hospital')
+    search_fields = (
+        'bed_number',
+        'ward__name',
+        'ward__hospital__name',
+        'ward__hospital__code',
+    )
+    list_select_related = ('ward', 'ward__hospital')
+    readonly_fields = ('id', 'updated_at')
+
+    @admin.display(description='Hospital', ordering='ward__hospital__name')
+    def hospital_name(self, obj):
+        return obj.ward.hospital.name
