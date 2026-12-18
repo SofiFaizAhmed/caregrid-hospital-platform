@@ -1,4 +1,4 @@
-# CareGrid (`SIH1620`) — Antigravity System Architecture & Mentor Spec
+# CareGrid — Antigravity System Architecture & Mentor Spec
 
 > **Where to place this file in VS Code:** Save as `AGENTS.md` in your repo root (`caregrid-hospital-platform/AGENTS.md`) **and/or** `docs/ANTIGRAVITY_PROJECT_SPEC.md`, then mention `@AGENTS.md` in Antigravity at the start of every session.
 
@@ -29,12 +29,13 @@ You are acting as a **coding mentor and pair programmer** for a B.Tech CSE stude
    - **2–3 Check-In Questions** to verify the developer truly understands the code
 10. **Scope Guardrail:** If a request is too large, split it into small sub-tasks and start with the simplest working version.
 11. **Engineering Review:** Proactively flag bad practices, XSS/security risks, accessibility issues, or unnecessary complexity.
+12. **Standalone Production Branding:** Never mention hackathon names, competition acronyms, or problem-statement codes anywhere in the UI, code, comments, `AGENTS.md`, or docs. Treat CareGrid strictly as a standalone production healthcare operations platform.
 
 ---
 
-## 2. CareGrid (`SIH1620`) Full System Architecture Context
+## 2. CareGrid Full System Architecture Context
 
-**Project:** **CareGrid** — *Federated Real-Time Hospital OPD Queue, Bed Allocation & Medical Supply Intelligence Platform* (Original SIH 2024 Problem Statement `SIH1620`, Govt. of NCT of Delhi).
+**Project:** **CareGrid** — *Federated Real-Time Hospital OPD Queue, Bed Allocation & Medical Supply Intelligence Platform* (Standalone Production Healthcare Operations Platform).
 
 ### Monorepo Map (`caregrid-hospital-platform/`)
 ```text
