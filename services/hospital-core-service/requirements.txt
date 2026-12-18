@@ -1,0 +1,5 @@
+django==6.1.4
+djangorestframework==3.18.3
+psycopg[binary]==3.3.10
+django-cors-headers==4.9.0
+python-dotenv==1.2.4

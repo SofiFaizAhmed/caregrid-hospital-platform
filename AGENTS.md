@@ -44,10 +44,10 @@ caregrid-hospital-platform/
 ├── docs/
 │   ├── architecture/                # ADRs & Mermaid diagrams
 │   └── LEARNING_LOG.md              # 2-line daily session notes
-├── public-status-portal/            # [ACTIVE NOW] Public mobile-first bed & token portal (React + Vite + Bootstrap 5 CDN)
+├── public-status-portal/            # [V1 COMPLETE] Public mobile-first bed & token portal (React + Vite + Bootstrap 5 CDN)
 ├── frontend-command-center/         # [LATER] Authenticated Staff & City SPA (React + Redux Toolkit)
 ├── services/
-│   ├── hospital-core-service/       # [LATER] Django + DRF + PostgreSQL (ACID bed locking, RBAC, inventory)
+│   ├── hospital-core-service/       # [ACTIVE NOW] Django + DRF + PostgreSQL (ACID bed locking, RBAC, inventory)
 │   ├── realtime-queue-service/      # [LATER] Node.js + Express + Socket.IO + MongoDB (live OPD queue, audit logs)
 │   ├── ml-triage-service/           # [LATER] Python + Flask + M/M/c + Scikit-Learn (wait-time & triage prediction)
 │   └── alert-worker-fn/             # [LATER] Serverless surge/stockout alert worker
@@ -156,7 +156,40 @@ Antigravity must execute **ONLY ONE step per user request** and pause for browse
 
 ---
 
-## 5. Exact Kickoff Prompt to Paste Into Antigravity (For Step 1)
+## 5. Active Milestone 2: `services/hospital-core-service/`
+
+### Approved Tech Stack (Do Not Add Unapproved Packages)
+- **Database:** PostgreSQL 16 (`postgres:16-alpine`) via root `docker-compose.yml` (host port `5433` → container `5432` to avoid native macOS Postgres conflicts, named volume `caregrid_pgdata`, credentials from `.env`).
+- **Approved Python packages (`requirements.txt`):** `django`, `djangorestframework`, `psycopg[binary]`, `django-cors-headers`, `python-dotenv`.
+- **Environment & secrets:** Load configuration from root `.env` (gitignored) with a committed `.env.example` template. Never commit real passwords or secret keys.
+
+### Target Folder Structure
+```text
+caregrid-hospital-platform/
+├── docker-compose.yml               # Local PostgreSQL 16 service
+├── .env.example                     # Committed env template (placeholders only)
+├── .env                             # Local secrets (gitignored)
+└── services/
+    └── hospital-core-service/
+        ├── .venv/                   # Python virtual environment (gitignored)
+        ├── requirements.txt         # Pinned approved packages only
+        ├── manage.py
+        ├── config/                  # Django project settings & root URLs
+        └── core/                    # Core API app (healthz, models in M2-Step 2+)
+```
+
+### Incremental Build Order (Milestone 2)
+Execute **only one step per user request**, verify live, and pause for review:
+
+| Step | Scope | Verified Result |
+| :-: | :--- | :--- |
+| **M2-Step 1** | Docker `postgres:16-alpine` + `.env.example` + Django/DRF scaffold + `GET /api/core/healthz` | `healthz` returns HTTP 200 with DB connected on `localhost:8000` |
+| **M2-Step 2** | `Hospital`, `Ward`, and `Bed` models + migrations + idempotent seed script | Seeded PostgreSQL tables matching CareGrid API contracts |
+| **M2-Step 3** | Public read endpoint `GET /api/core/public/city-availability` | Live JSON matching `mockData.js` contract from PostgreSQL |
+
+---
+
+## 6. Archived Reference: Initial Portal Kickoff Prompt
 
 Once you save this file as `AGENTS.md` in `caregrid-hospital-platform/`, paste this exact message into Antigravity:
 
