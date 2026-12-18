@@ -1,8 +1,9 @@
 import Navbar from './components/Navbar.jsx'
 import SummaryBar from './components/SummaryBar.jsx'
+import TokenTracker from './components/TokenTracker.jsx'
 import HospitalList from './components/HospitalList.jsx'
 import Footer from './components/Footer.jsx'
-import { cityAvailability } from './data/mockData.js'
+import { cityAvailability, mockTokens } from './data/mockData.js'
 
 function App() {
   const formattedUpdatedAt = new Date(
@@ -34,6 +35,8 @@ function App() {
         </div>
 
         <SummaryBar hospitals={cityAvailability.hospitals} />
+
+        <TokenTracker tokens={mockTokens} />
 
         <HospitalList hospitals={cityAvailability.hospitals} />
       </main>
