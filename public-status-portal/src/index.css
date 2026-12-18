@@ -1,0 +1,6 @@
+/* Minimal base styles that complement Bootstrap 5 (loaded via CDN). */
+body {
+  background-color: #f4f7fb;
+  color: #1f2937;
+  min-height: 100vh;
+}
