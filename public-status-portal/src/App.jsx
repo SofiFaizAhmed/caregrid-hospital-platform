@@ -1,4 +1,5 @@
 import Navbar from './components/Navbar.jsx'
+import SummaryBar from './components/SummaryBar.jsx'
 import Footer from './components/Footer.jsx'
 import { cityAvailability, mockTokens } from './data/mockData.js'
 
@@ -17,6 +18,8 @@ function App() {
       <Navbar />
 
       <main className="container py-4 py-md-5 flex-grow-1">
+        <SummaryBar hospitals={cityAvailability.hospitals} />
+
         <section
           className="card border-0 shadow-sm p-4 p-md-5"
           aria-labelledby="portal-heading"
@@ -33,7 +36,7 @@ function App() {
           <p className="text-secondary mb-4">
             Connected to the simulated CareGrid data feed ({hospitalCount}{' '}
             hospitals and {tokenCount} sample anonymous OPD tokens loaded).
-            City-wide bed summary KPIs will be added next in Step 3.
+            Individual hospital cards will be added next in Step 4.
           </p>
 
           <p className="small text-secondary mb-0">
