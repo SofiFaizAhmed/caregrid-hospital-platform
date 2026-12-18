@@ -1,3 +1,9 @@
+import {
+  calculateOccupancyPct,
+  deriveHospitalStatus,
+  getOccupancyTier,
+} from '../utils/bedStatus.js'
+
 const STATUS_STYLES = {
   NORMAL: {
     label: 'Normal',
@@ -25,50 +31,51 @@ const BED_ROWS = [
   { key: 'general', label: 'General' },
 ]
 
+const BED_TIER_STYLES = {
+  NO_DATA: {
+    pillClass:
+      'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle',
+    stateText: 'N/A',
+  },
+  DIVERSION: {
+    pillClass: 'bg-danger-subtle text-danger-emphasis border-danger-subtle',
+    stateText: 'Critical',
+  },
+  HIGH_LOAD: {
+    pillClass: 'bg-warning-subtle text-warning-emphasis border-warning-subtle',
+    stateText: 'Limited',
+  },
+  NORMAL: {
+    pillClass: 'bg-success-subtle text-success-emphasis border-success-subtle',
+    stateText: 'Open',
+  },
+}
+
 function getBedRowStyle(available, total) {
-  if (total === 0) {
-    return {
-      pillClass:
-        'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle',
-      stateText: 'N/A',
-    }
+  if (total <= 0) {
+    return BED_TIER_STYLES.NO_DATA
   }
 
-  if (available === 0) {
+  if (available <= 0) {
     return {
       pillClass: 'bg-danger-subtle text-danger-emphasis border-danger-subtle',
       stateText: 'Full',
     }
   }
 
-  const occupancyPct = ((total - available) / total) * 100
-
-  if (occupancyPct > 85) {
-    return {
-      pillClass: 'bg-danger-subtle text-danger-emphasis border-danger-subtle',
-      stateText: 'Critical',
-    }
-  }
-
-  if (occupancyPct >= 75) {
-    return {
-      pillClass:
-        'bg-warning-subtle text-warning-emphasis border-warning-subtle',
-      stateText: 'Limited',
-    }
-  }
-
-  return {
-    pillClass: 'bg-success-subtle text-success-emphasis border-success-subtle',
-    stateText: 'Open',
-  }
+  const occupancyPct = calculateOccupancyPct(available, total)
+  const tier = getOccupancyTier(occupancyPct, total)
+  return BED_TIER_STYLES[tier]
 }
 
 function HospitalCard({ hospital }) {
   const { name, area, distanceKm, emergencyPhone, beds, avgOpdWaitMins, status } =
     hospital
 
-  const statusMeta = STATUS_STYLES[status] ?? UNKNOWN_STATUS
+  const effectiveStatus = STATUS_STYLES[status]
+    ? status
+    : deriveHospitalStatus(beds?.icu)
+  const statusMeta = STATUS_STYLES[effectiveStatus] ?? UNKNOWN_STATUS
   const icuAvailable = Number(beds?.icu?.available ?? 0)
   const isIcuFull = icuAvailable === 0
   const telHref = `tel:${String(emergencyPhone ?? '').replace(/[^\d+]/g, '')}`

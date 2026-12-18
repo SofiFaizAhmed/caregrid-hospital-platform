@@ -1,8 +1,37 @@
+import {
+  calculateOccupancyPct,
+  getOccupancyTier,
+} from '../utils/bedStatus.js'
+
 const BED_CATEGORIES = [
   { key: 'icu', label: 'ICU Beds', description: 'Intensive Care Unit' },
   { key: 'hdu', label: 'HDU Beds', description: 'High Dependency Unit' },
   { key: 'general', label: 'General Beds', description: 'General Ward' },
 ]
+
+const TIER_STYLES = {
+  NO_DATA: {
+    label: 'No Data',
+    badgeClass:
+      'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle',
+    barClass: 'bg-secondary',
+  },
+  DIVERSION: {
+    label: 'Critical',
+    badgeClass: 'bg-danger-subtle text-danger-emphasis border-danger-subtle',
+    barClass: 'bg-danger',
+  },
+  HIGH_LOAD: {
+    label: 'High Load',
+    badgeClass: 'bg-warning-subtle text-warning-emphasis border-warning-subtle',
+    barClass: 'bg-warning',
+  },
+  NORMAL: {
+    label: 'Normal',
+    badgeClass: 'bg-success-subtle text-success-emphasis border-success-subtle',
+    barClass: 'bg-success',
+  },
+}
 
 function getCategoryTotals(hospitals, bedKey) {
   return hospitals.reduce(
@@ -18,38 +47,6 @@ function getCategoryTotals(hospitals, bedKey) {
     },
     { available: 0, total: 0 }
   )
-}
-
-function getOccupancyStatus(occupancyPct, total) {
-  if (total === 0) {
-    return {
-      label: 'No Data',
-      badgeClass: 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle',
-      barClass: 'bg-secondary',
-    }
-  }
-
-  if (occupancyPct > 85) {
-    return {
-      label: 'Critical',
-      badgeClass: 'bg-danger-subtle text-danger-emphasis border-danger-subtle',
-      barClass: 'bg-danger',
-    }
-  }
-
-  if (occupancyPct >= 75) {
-    return {
-      label: 'High Load',
-      badgeClass: 'bg-warning-subtle text-warning-emphasis border-warning-subtle',
-      barClass: 'bg-warning',
-    }
-  }
-
-  return {
-    label: 'Normal',
-    badgeClass: 'bg-success-subtle text-success-emphasis border-success-subtle',
-    barClass: 'bg-success',
-  }
 }
 
 function SummaryBar({ hospitals = [] }) {
@@ -68,11 +65,9 @@ function SummaryBar({ hospitals = [] }) {
       <div className="row g-3">
         {BED_CATEGORIES.map(({ key, label, description }) => {
           const { available, total } = getCategoryTotals(hospitals, key)
-          const occupied = Math.max(0, total - available)
-          const rawOccupancyPct =
-            total === 0 ? 0 : Math.round((occupied / total) * 100)
-          const occupancyPct = Math.min(100, Math.max(0, rawOccupancyPct))
-          const status = getOccupancyStatus(occupancyPct, total)
+          const occupancyPct = calculateOccupancyPct(available, total)
+          const tier = getOccupancyTier(occupancyPct, total)
+          const status = TIER_STYLES[tier]
 
           return (
             <div key={key} className="col-12 col-md-4">

@@ -45,13 +45,22 @@ const PREDICTION_LABELS = {
 function TokenTracker({ tokens = [] }) {
   const [tokenInput, setTokenInput] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
-  const [lookupResult, setLookupResult] = useState(null)
+  // Store only the queried token code so updates to props.tokens always reflect live.
+  const [activeQuery, setActiveQuery] = useState('')
 
-  function runTokenLookup(rawCode) {
+  const matchedToken = activeQuery
+    ? (tokens.find(
+        (token) => token.tokenCode.toUpperCase() === activeQuery
+      ) ?? null)
+    : null
+
+  const activeTokenCode = matchedToken ? matchedToken.tokenCode : null
+
+  function submitQuery(rawCode) {
     const normalizedCode = rawCode.trim().toUpperCase()
 
     if (!normalizedCode) {
-      setLookupResult(null)
+      setActiveQuery('')
       setErrorMessage(
         'Please enter a token code (for example, OPD-104) before checking status.'
       )
@@ -59,26 +68,17 @@ function TokenTracker({ tokens = [] }) {
     }
 
     setErrorMessage('')
-    const matchedToken = tokens.find(
-      (token) => token.tokenCode.toUpperCase() === normalizedCode
-    )
-
-    if (!matchedToken) {
-      setLookupResult({ found: false, query: normalizedCode })
-      return
-    }
-
-    setLookupResult({ found: true, token: matchedToken })
+    setActiveQuery(normalizedCode)
   }
 
   function handleSubmit(event) {
     event.preventDefault()
-    runTokenLookup(tokenInput)
+    submitQuery(tokenInput)
   }
 
   function handleSampleClick(code) {
     setTokenInput(code)
-    runTokenLookup(code)
+    submitQuery(code)
   }
 
   function handleInputChange(event) {
@@ -87,10 +87,6 @@ function TokenTracker({ tokens = [] }) {
       setErrorMessage('')
     }
   }
-
-  const activeTokenCode = lookupResult?.found
-    ? lookupResult.token.tokenCode
-    : null
 
   return (
     <section className="mb-4" aria-labelledby="token-tracker-heading">
@@ -170,13 +166,10 @@ function TokenTracker({ tokens = [] }) {
           </div>
         )}
 
-        {lookupResult && !lookupResult.found && (
-          <div
-            className="alert alert-warning mt-3 mb-0"
-            role="alert"
-          >
+        {activeQuery && !matchedToken && (
+          <div className="alert alert-warning mt-3 mb-0" role="alert">
             <p className="fw-semibold mb-1">
-              Token <code>{lookupResult.query}</code> not found
+              Token <code>{activeQuery}</code> not found
             </p>
             <p className="small mb-0">
               Please double-check the code on your OPD slip or tap one of the
@@ -185,9 +178,9 @@ function TokenTracker({ tokens = [] }) {
           </div>
         )}
 
-        {lookupResult?.found && (
+        {matchedToken && (
           <div className="mt-3" aria-live="polite">
-            <TokenResultCard token={lookupResult.token} />
+            <TokenResultCard token={matchedToken} />
           </div>
         )}
       </div>
@@ -211,7 +204,7 @@ function TokenResultCard({ token }) {
 
   const formattedTime = new Date(token.lastUpdated).toLocaleTimeString(
     undefined,
-    { hour: '2-digit', minute: '2-digit' }
+    { hour: '2-digit', minute: '2-digit', second: '2-digit' }
   )
 
   return (
