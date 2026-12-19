@@ -160,7 +160,7 @@ Antigravity must execute **ONLY ONE step per user request** and pause for browse
 
 ### Approved Tech Stack (Do Not Add Unapproved Packages)
 - **Database:** PostgreSQL 16 (`postgres:16-alpine`) via root `docker-compose.yml` (host port `5433` → container `5432` to avoid native macOS Postgres conflicts, named volume `caregrid_pgdata`, credentials from `.env`).
-- **Approved Python packages (`requirements.txt`):** `django`, `djangorestframework`, `psycopg[binary]`, `django-cors-headers`, `python-dotenv`.
+- **Approved Python packages (`requirements.txt`):** `django`, `djangorestframework`, `djangorestframework-simplejwt`, `psycopg[binary]`, `django-cors-headers`, `python-dotenv`.
 - **Environment & secrets:** Load configuration from root `.env` (gitignored) with a committed `.env.example` template. Never commit real passwords or secret keys.
 
 ### Target Folder Structure

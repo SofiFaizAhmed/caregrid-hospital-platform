@@ -1,9 +1,11 @@
+import os
 from decimal import Decimal
 
+from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from core.models import Bed, Hospital, Ward
+from core.models import Bed, Hospital, StaffProfile, Ward
 
 # Exact initial hospital and bed counts aligned with public-status-portal/src/data/mockData.js
 SEED_HOSPITALS = [
@@ -95,14 +97,43 @@ WARD_META = {
     Ward.WardType.GENERAL: ('General Ward', 'GEN'),
 }
 
+DEMO_STAFF_USERS = [
+    {
+        'username': 'nurse_hosp001',
+        'email': 'nurse.hosp001@caregrid.local',
+        'role': StaffProfile.Role.TRIAGE_NURSE,
+        'hospital_code': 'hosp-001',
+    },
+    {
+        'username': 'nurse_hosp002',
+        'email': 'nurse.hosp002@caregrid.local',
+        'role': StaffProfile.Role.TRIAGE_NURSE,
+        'hospital_code': 'hosp-002',
+    },
+    {
+        'username': 'city_admin',
+        'email': 'city.admin@caregrid.local',
+        'role': StaffProfile.Role.CITY_AUTHORITY,
+        'hospital_code': None,
+    },
+]
+
+LOCAL_FALLBACK_DEMO_PASSWORD = 'CareGrid-Local-Dev-2026!'
+
 
 class Command(BaseCommand):
-    help = 'Idempotently seed CareGrid hospitals, wards, and beds matching mockData.js.'
+    help = 'Idempotently seed CareGrid hospitals, wards, beds, and local demo staff users.'
 
     def handle(self, *args, **options):
         created_hospitals = 0
         created_wards = 0
         created_beds = 0
+        created_users = 0
+        hospitals_by_code = {}
+
+        env_password = os.environ.get('CAREGRID_DEMO_PASSWORD', '').strip()
+        demo_password = env_password or LOCAL_FALLBACK_DEMO_PASSWORD
+        user_model = get_user_model()
 
         with transaction.atomic():
             for entry in SEED_HOSPITALS:
@@ -121,6 +152,7 @@ class Command(BaseCommand):
                     code=entry['code'],
                     defaults=hospital_defaults,
                 )
+                hospitals_by_code[hospital.code] = hospital
                 if hospital_created:
                     created_hospitals += 1
 
@@ -149,11 +181,44 @@ class Command(BaseCommand):
                         if bed_created:
                             created_beds += 1
 
+            for staff in DEMO_STAFF_USERS:
+                user, user_created = user_model.objects.get_or_create(
+                    username=staff['username'],
+                    defaults={'email': staff['email']},
+                )
+                if user_created or not user.has_usable_password():
+                    user.set_password(demo_password)
+                    user.save(update_fields=['password'])
+                if user_created:
+                    created_users += 1
+
+                assigned_hospital = (
+                    hospitals_by_code[staff['hospital_code']]
+                    if staff['hospital_code']
+                    else None
+                )
+                StaffProfile.objects.update_or_create(
+                    user=user,
+                    defaults={
+                        'role': staff['role'],
+                        'hospital': assigned_hospital,
+                    },
+                )
+
+        if not env_password:
+            self.stdout.write(
+                self.style.WARNING(
+                    'CAREGRID_DEMO_PASSWORD not set; newly created demo staff users '
+                    f'use local dev password: {LOCAL_FALLBACK_DEMO_PASSWORD}'
+                )
+            )
+
         self.stdout.write(
             self.style.SUCCESS(
                 f'Seed complete: created {created_hospitals} hospitals, '
-                f'{created_wards} wards, {created_beds} beds '
+                f'{created_wards} wards, {created_beds} beds, {created_users} staff users '
                 f'(DB totals: {Hospital.objects.count()} hospitals, '
-                f'{Ward.objects.count()} wards, {Bed.objects.count()} beds).'
+                f'{Ward.objects.count()} wards, {Bed.objects.count()} beds, '
+                f'{StaffProfile.objects.count()} staff profiles).'
             )
         )

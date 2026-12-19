@@ -1,6 +1,9 @@
 import uuid
 
+from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import Q
 
 
 class Hospital(models.Model):
@@ -97,3 +100,48 @@ class Bed(models.Model):
 
     def __str__(self):
         return f'{self.ward.name} - {self.bed_number} ({self.status})'
+
+
+class StaffProfile(models.Model):
+    class Role(models.TextChoices):
+        CITY_AUTHORITY = 'CITY_AUTHORITY', 'City Authority'
+        HOSPITAL_ADMIN = 'HOSPITAL_ADMIN', 'Hospital Admin'
+        TRIAGE_NURSE = 'TRIAGE_NURSE', 'Triage Nurse'
+        DOCTOR = 'DOCTOR', 'Doctor'
+        PHARMACY_MANAGER = 'PHARMACY_MANAGER', 'Pharmacy Manager'
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='staff_profile',
+    )
+    role = models.CharField(max_length=32, choices=Role.choices)
+    hospital = models.ForeignKey(
+        Hospital,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='staff_profiles',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['user__username']
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(role='CITY_AUTHORITY') | Q(hospital__isnull=False),
+                name='chk_staff_hospital_required_for_scoped_roles',
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.role != self.Role.CITY_AUTHORITY and self.hospital_id is None:
+            raise ValidationError(
+                {'hospital': 'A hospital must be assigned for hospital-scoped staff roles.'}
+            )
+
+    def __str__(self):
+        scope = self.hospital.code if self.hospital_id else 'CITY_WIDE'
+        return f'{self.user.username} ({self.role} - {scope})'

@@ -1,12 +1,16 @@
 from datetime import datetime
 from decimal import Decimal
 
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.urls import reverse
+from rest_framework_simplejwt.tokens import AccessToken
 
-from core.models import Bed, Hospital, Ward
+from core.management.commands.seed_caregrid import LOCAL_FALLBACK_DEMO_PASSWORD
+from core.models import Bed, Hospital, StaffProfile, Ward
 from core.services import compute_hospital_status
 
 
@@ -270,3 +274,166 @@ class CityAvailabilityAPITests(TestCase):
         # 1 available of 4 total = 75% occupied -> HIGH_LOAD
         self.assertEqual(alpha['beds']['icu'], {'available': 1, 'total': 4})
         self.assertEqual(alpha['status'], 'HIGH_LOAD')
+
+
+class StaffProfileModelTests(TestCase):
+    def test_hospital_scoped_role_requires_hospital(self):
+        user = get_user_model().objects.create_user(
+            username='scoped_no_hosp', password='StrongTestPassword!1'
+        )
+        profile = StaffProfile(
+            user=user,
+            role=StaffProfile.Role.TRIAGE_NURSE,
+            hospital=None,
+        )
+        with self.assertRaises(ValidationError):
+            profile.full_clean()
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                StaffProfile.objects.create(
+                    user=user,
+                    role=StaffProfile.Role.TRIAGE_NURSE,
+                    hospital=None,
+                )
+
+    def test_city_authority_allows_null_hospital(self):
+        user = get_user_model().objects.create_user(
+            username='city_test_user', password='StrongTestPassword!1'
+        )
+        profile = StaffProfile.objects.create(
+            user=user,
+            role=StaffProfile.Role.CITY_AUTHORITY,
+            hospital=None,
+        )
+        profile.full_clean()
+        self.assertIsNone(profile.hospital)
+
+
+class JWTAuthAndMultiTenantRBACTests(TestCase):
+    def setUp(self):
+        call_command('seed_caregrid')
+        self.login_url = reverse('auth-login')
+        self.refresh_url = reverse('auth-refresh')
+        self.me_url = reverse('auth-me')
+        self.public_url = reverse('city-availability')
+        self.healthz_url = reverse('healthz')
+        self.hosp1_beds_url = reverse('hospital-beds', args=['hosp-001'])
+        self.hosp2_beds_url = reverse('hospital-beds', args=['hosp-002'])
+        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+
+    def _login(self, username, password=None):
+        return self.client.post(
+            self.login_url,
+            {
+                'username': username,
+                'password': password or self.demo_password,
+            },
+            content_type='application/json',
+        )
+
+    def test_public_endpoints_remain_accessible_without_auth(self):
+        health_response = self.client.get(self.healthz_url)
+        self.assertEqual(health_response.status_code, 200)
+
+        public_response = self.client.get(self.public_url)
+        self.assertEqual(public_response.status_code, 200)
+        self.assertEqual(len(public_response.json()['hospitals']), 5)
+
+    def test_protected_endpoints_return_401_when_unauthenticated(self):
+        self.assertEqual(self.client.get(self.me_url).status_code, 401)
+        self.assertEqual(self.client.get(self.hosp1_beds_url).status_code, 401)
+
+    def test_jwt_login_embeds_custom_claims_and_refresh_works(self):
+        login_res = self._login('nurse_hosp001')
+        self.assertEqual(login_res.status_code, 200)
+        tokens = login_res.json()
+        self.assertIn('access', tokens)
+        self.assertIn('refresh', tokens)
+
+        decoded = AccessToken(tokens['access'])
+        self.assertEqual(decoded['username'], 'nurse_hosp001')
+        self.assertEqual(decoded['role'], StaffProfile.Role.TRIAGE_NURSE)
+        self.assertEqual(decoded['hospital_code'], 'hosp-001')
+
+        refresh_res = self.client.post(
+            self.refresh_url,
+            {'refresh': tokens['refresh']},
+            content_type='application/json',
+        )
+        self.assertEqual(refresh_res.status_code, 200)
+        new_access = refresh_res.json()['access']
+
+        me_res = self.client.get(
+            self.me_url,
+            HTTP_AUTHORIZATION=f'Bearer {new_access}',
+        )
+        self.assertEqual(me_res.status_code, 200)
+        self.assertEqual(
+            me_res.json(),
+            {
+                'username': 'nurse_hosp001',
+                'role': StaffProfile.Role.TRIAGE_NURSE,
+                'hospitalCode': 'hosp-001',
+            },
+        )
+
+    def test_nurse_scoped_to_own_hospital_only(self):
+        access = self._login('nurse_hosp001').json()['access']
+        headers = {'HTTP_AUTHORIZATION': f'Bearer {access}'}
+
+        own_res = self.client.get(self.hosp1_beds_url, **headers)
+        self.assertEqual(own_res.status_code, 200)
+        own_data = own_res.json()
+        self.assertEqual(own_data['hospitalCode'], 'hosp-001')
+        # Seeded hosp-001: 20 ICU + 15 HDU + 120 General = 155 beds
+        self.assertEqual(len(own_data['beds']), 155)
+        self.assertEqual(
+            set(own_data['beds'][0].keys()),
+            {'id', 'bedNumber', 'wardName', 'wardType', 'status', 'holdExpiresAt'},
+        )
+
+        other_res = self.client.get(self.hosp2_beds_url, **headers)
+        self.assertEqual(other_res.status_code, 403)
+
+    def test_city_authority_can_access_all_active_hospitals(self):
+        login_res = self._login('city_admin')
+        self.assertEqual(login_res.status_code, 200)
+        access = login_res.json()['access']
+        decoded = AccessToken(access)
+        self.assertEqual(decoded['role'], StaffProfile.Role.CITY_AUTHORITY)
+        self.assertIsNone(decoded['hospital_code'])
+
+        headers = {'HTTP_AUTHORIZATION': f'Bearer {access}'}
+        me_res = self.client.get(self.me_url, **headers)
+        self.assertEqual(me_res.status_code, 200)
+        self.assertEqual(
+            me_res.json(),
+            {
+                'username': 'city_admin',
+                'role': StaffProfile.Role.CITY_AUTHORITY,
+                'hospitalCode': None,
+            },
+        )
+
+        h1_res = self.client.get(self.hosp1_beds_url, **headers)
+        h2_res = self.client.get(self.hosp2_beds_url, **headers)
+        missing_res = self.client.get(
+            reverse('hospital-beds', args=['hosp-does-not-exist']), **headers
+        )
+        self.assertEqual(h1_res.status_code, 200)
+        self.assertEqual(len(h1_res.json()['beds']), 155)
+        self.assertEqual(h2_res.status_code, 200)
+        self.assertEqual(len(h2_res.json()['beds']), 122)
+        self.assertEqual(missing_res.status_code, 404)
+
+    def test_user_without_staff_profile_denied_hospital_beds(self):
+        get_user_model().objects.create_user(
+            username='no_profile_user', password='StrongTestPassword!1'
+        )
+        access = self._login('no_profile_user', 'StrongTestPassword!1').json()['access']
+        res = self.client.get(
+            self.hosp1_beds_url,
+            HTTP_AUTHORIZATION=f'Bearer {access}',
+        )
+        self.assertEqual(res.status_code, 403)
