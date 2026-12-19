@@ -1,4 +1,4 @@
-from datetime import timezone as dt_timezone
+import uuid
 
 from django.db import DatabaseError, connection
 from rest_framework import status
@@ -8,9 +8,18 @@ from rest_framework.response import Response
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from .models import Bed, Hospital
-from .permissions import HasHospitalScope, get_staff_profile
+from .permissions import CanManageHospitalBeds, HasHospitalScope, get_staff_profile
 from .serializers import CareGridTokenObtainPairSerializer
-from .services import get_city_availability_payload
+from .services import (
+    BadRequestError,
+    BedConflictError,
+    BedNotFoundError,
+    BedPermissionError,
+    admit_patient,
+    format_utc_iso,
+    get_city_availability_payload,
+    hold_bed,
+)
 
 
 class CareGridTokenObtainPairView(TokenObtainPairView):
@@ -98,14 +107,7 @@ def hospital_beds(request, hospital_code):
             'wardName': bed.ward.name,
             'wardType': bed.ward.ward_type,
             'status': bed.status,
-            'holdExpiresAt': (
-                bed.hold_expires_at.astimezone(dt_timezone.utc)
-                .replace(microsecond=0)
-                .isoformat()
-                .replace('+00:00', 'Z')
-                if bed.hold_expires_at
-                else None
-            ),
+            'holdExpiresAt': format_utc_iso(bed.hold_expires_at),
         }
         for bed in beds
     ]
@@ -116,4 +118,96 @@ def hospital_beds(request, hospital_code):
             'beds': payload_beds,
         },
         status=status.HTTP_200_OK,
+    )
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, CanManageHospitalBeds])
+def hold_bed_view(request, bed_id):
+    """Atomically place a 15-minute hold on an available or expired-hold bed."""
+    profile = get_staff_profile(request.user)
+    try:
+        bed = hold_bed(bed_id=bed_id, user=request.user, profile=profile)
+    except BedNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except BedPermissionError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except BedConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+    return Response(
+        {
+            'id': str(bed.id),
+            'bedNumber': bed.bed_number,
+            'wardName': bed.ward.name,
+            'wardType': bed.ward.ward_type,
+            'status': bed.status,
+            'heldBy': request.user.username,
+            'holdExpiresAt': format_utc_iso(bed.hold_expires_at),
+            'version': bed.version,
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, CanManageHospitalBeds])
+def create_admission_view(request):
+    """Idempotently create a patient admission and mark the bed OCCUPIED."""
+    idempotency_key = request.headers.get('Idempotency-Key', '').strip()
+    if not idempotency_key:
+        return Response(
+            {'detail': 'Idempotency-Key header is required.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    raw_bed_id = request.data.get('bedId')
+    if not raw_bed_id:
+        return Response(
+            {'detail': 'bedId is required.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        bed_uuid = uuid.UUID(str(raw_bed_id))
+    except (ValueError, TypeError):
+        return Response(
+            {'detail': 'bedId must be a valid UUID.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    patient_reference = request.data.get('patientReference', '')
+    profile = get_staff_profile(request.user)
+
+    try:
+        admission, created = admit_patient(
+            bed_id=bed_uuid,
+            patient_reference=patient_reference,
+            idempotency_key=idempotency_key,
+            user=request.user,
+            profile=profile,
+        )
+    except BadRequestError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except BedNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except BedPermissionError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except BedConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+    return Response(
+        {
+            'id': str(admission.id),
+            'hospitalCode': admission.hospital.code,
+            'bedId': str(admission.bed_id),
+            'bedNumber': admission.bed.bed_number,
+            'patientReference': admission.patient_reference,
+            'status': admission.status,
+            'idempotencyKey': admission.idempotency_key,
+            'admittedBy': admission.admitted_by.username,
+            'admittedAt': format_utc_iso(admission.admitted_at),
+            'dischargedAt': format_utc_iso(admission.discharged_at),
+            'bedVersion': admission.bed.version,
+        },
+        status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
     )

@@ -79,6 +79,13 @@ class Bed(models.Model):
         choices=BedStatus.choices,
         default=BedStatus.AVAILABLE,
     )
+    held_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='held_beds',
+    )
     hold_expires_at = models.DateTimeField(null=True, blank=True)
     version = models.PositiveIntegerField(default=1)
     updated_at = models.DateTimeField(auto_now=True)
@@ -145,3 +152,47 @@ class StaffProfile(models.Model):
     def __str__(self):
         scope = self.hospital.code if self.hospital_id else 'CITY_WIDE'
         return f'{self.user.username} ({self.role} - {scope})'
+
+
+class Admission(models.Model):
+    class Status(models.TextChoices):
+        ACTIVE = 'ACTIVE', 'Active'
+        DISCHARGED = 'DISCHARGED', 'Discharged'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    hospital = models.ForeignKey(
+        Hospital,
+        on_delete=models.PROTECT,
+        related_name='admissions',
+    )
+    bed = models.ForeignKey(
+        Bed,
+        on_delete=models.PROTECT,
+        related_name='admissions',
+    )
+    admitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='created_admissions',
+    )
+    patient_reference = models.CharField(max_length=64)
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.ACTIVE,
+    )
+    idempotency_key = models.CharField(max_length=128, unique=True)
+    admitted_at = models.DateTimeField(auto_now_add=True)
+    discharged_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-admitted_at']
+        indexes = [
+            models.Index(
+                fields=['hospital', 'status'],
+                name='idx_admission_hosp_status',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.patient_reference} - {self.bed.bed_number} ({self.status})'

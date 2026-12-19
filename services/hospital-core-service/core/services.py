@@ -1,9 +1,45 @@
-from datetime import timezone as dt_timezone
+from datetime import timedelta, timezone as dt_timezone
 
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
 from django.utils import timezone
 
-from .models import Bed, Hospital, Ward
+from .models import Admission, Bed, Hospital, Ward
+from .permissions import BED_MANAGEMENT_ROLES
+
+HOLD_TTL = timedelta(minutes=15)
+
+
+class BedServiceError(Exception):
+    """Base domain error for bed-holding and admission workflows."""
+
+
+class BadRequestError(BedServiceError):
+    pass
+
+
+class BedNotFoundError(BedServiceError):
+    pass
+
+
+class BedPermissionError(BedServiceError):
+    pass
+
+
+class BedConflictError(BedServiceError):
+    pass
+
+
+def format_utc_iso(dt):
+    """Format an aware datetime as a UTC ISO-8601 string ending in 'Z'."""
+    if dt is None:
+        return None
+    return (
+        dt.astimezone(dt_timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace('+00:00', 'Z')
+    )
 
 
 def compute_hospital_status(icu_available: int, icu_total: int) -> str:
@@ -103,15 +139,169 @@ def get_city_availability_payload() -> dict:
         for row in bed_counts
     ]
 
-    updated_at = (
-        timezone.now()
-        .astimezone(dt_timezone.utc)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace('+00:00', 'Z')
-    )
+    updated_at = format_utc_iso(timezone.now())
 
     return {
         'updatedAt': updated_at,
         'hospitals': hospitals,
     }
+
+
+def _assert_can_manage_beds(profile):
+    if (
+        profile is None
+        or profile.role not in BED_MANAGEMENT_ROLES
+        or profile.hospital_id is None
+    ):
+        raise BedPermissionError(
+            'Your role is not authorized to hold beds or create admissions.'
+        )
+
+
+def _is_hold_expired(bed, current_time):
+    return (
+        bed.status == Bed.BedStatus.HELD
+        and (bed.hold_expires_at is None or bed.hold_expires_at <= current_time)
+    )
+
+
+def hold_bed(bed_id, user, profile, now=None):
+    """Atomically place a 15-minute hold on a bed using PostgreSQL FOR UPDATE."""
+    _assert_can_manage_beds(profile)
+    current_time = now or timezone.now()
+
+    with transaction.atomic():
+        try:
+            # of=('self',) locks only this core_bed row, never parent ward/hospital rows.
+            bed = (
+                Bed.objects.select_for_update(of=('self',))
+                .select_related('ward', 'ward__hospital')
+                .get(id=bed_id)
+            )
+        except Bed.DoesNotExist as exc:
+            raise BedNotFoundError('Bed not found.') from exc
+
+        # Enforce hospital scope before checking status so 403 always beats 409.
+        if bed.ward.hospital_id != profile.hospital_id:
+            raise BedPermissionError(
+                'You do not have permission to hold a bed at another hospital.'
+            )
+
+        if bed.status != Bed.BedStatus.AVAILABLE and not _is_hold_expired(bed, current_time):
+            raise BedConflictError(
+                f'Bed {bed.bed_number} is currently {bed.status} and cannot be held.'
+            )
+
+        bed.status = Bed.BedStatus.HELD
+        bed.held_by = user
+        bed.hold_expires_at = current_time + HOLD_TTL
+        bed.version += 1
+        bed.save(
+            update_fields=[
+                'status',
+                'held_by',
+                'hold_expires_at',
+                'version',
+                'updated_at',
+            ]
+        )
+        return bed
+
+
+def _fetch_existing_admission(idempotency_key, profile):
+    existing = (
+        Admission.objects.select_related('hospital', 'bed', 'admitted_by')
+        .filter(idempotency_key=idempotency_key)
+        .first()
+    )
+    if existing is None:
+        return None
+    if existing.hospital_id != profile.hospital_id:
+        raise BedPermissionError(
+            'This Idempotency-Key belongs to another hospital.'
+        )
+    return existing
+
+
+def admit_patient(bed_id, patient_reference, idempotency_key, user, profile, now=None):
+    """Idempotently admit a patient onto an available, own-held, or expired-hold bed.
+
+    Returns (admission, created). created=False indicates an idempotent replay.
+    """
+    _assert_can_manage_beds(profile)
+
+    cleaned_key = (idempotency_key or '').strip()
+    if not cleaned_key:
+        raise BadRequestError('Idempotency-Key header is required.')
+
+    cleaned_ref = (patient_reference or '').strip()
+    if not cleaned_ref:
+        raise BadRequestError('patientReference is required.')
+
+    current_time = now or timezone.now()
+
+    with transaction.atomic():
+        existing = _fetch_existing_admission(cleaned_key, profile)
+        if existing is not None:
+            return existing, False
+
+        try:
+            bed = (
+                Bed.objects.select_for_update(of=('self',))
+                .select_related('ward', 'ward__hospital')
+                .get(id=bed_id)
+            )
+        except Bed.DoesNotExist as exc:
+            raise BedNotFoundError('Bed not found.') from exc
+
+        if bed.ward.hospital_id != profile.hospital_id:
+            raise BedPermissionError(
+                'You do not have permission to admit a patient at another hospital.'
+            )
+
+        is_available = bed.status == Bed.BedStatus.AVAILABLE
+        is_held_by_caller = (
+            bed.status == Bed.BedStatus.HELD and bed.held_by_id == user.id
+        )
+        is_expired = _is_hold_expired(bed, current_time)
+
+        if not (is_available or is_held_by_caller or is_expired):
+            raise BedConflictError(
+                f'Bed {bed.bed_number} is currently {bed.status} and cannot be admitted.'
+            )
+
+        try:
+            # Savepoint protects against simultaneous requests racing with the same key.
+            with transaction.atomic():
+                admission = Admission.objects.create(
+                    hospital=bed.ward.hospital,
+                    bed=bed,
+                    admitted_by=user,
+                    patient_reference=cleaned_ref,
+                    status=Admission.Status.ACTIVE,
+                    idempotency_key=cleaned_key,
+                )
+        except IntegrityError:
+            existing = _fetch_existing_admission(cleaned_key, profile)
+            if existing is not None:
+                return existing, False
+            raise
+
+        bed.status = Bed.BedStatus.OCCUPIED
+        bed.held_by = None
+        bed.hold_expires_at = None
+        bed.version += 1
+        bed.save(
+            update_fields=[
+                'status',
+                'held_by',
+                'hold_expires_at',
+                'version',
+                'updated_at',
+            ]
+        )
+        # Keep related objects attached for response serialization without extra queries.
+        admission.hospital = bed.ward.hospital
+        admission.bed = bed
+        admission.admitted_by = user
+        return admission, True

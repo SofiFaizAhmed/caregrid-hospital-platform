@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Bed, Hospital, StaffProfile, Ward
+from .models import Admission, Bed, Hospital, StaffProfile, Ward
 
 
 @admin.register(Hospital)
@@ -36,6 +36,7 @@ class BedAdmin(admin.ModelAdmin):
         'status',
         'ward',
         'hospital_name',
+        'held_by',
         'hold_expires_at',
         'version',
         'updated_at',
@@ -46,8 +47,9 @@ class BedAdmin(admin.ModelAdmin):
         'ward__name',
         'ward__hospital__name',
         'ward__hospital__code',
+        'held_by__username',
     )
-    list_select_related = ('ward', 'ward__hospital')
+    list_select_related = ('ward', 'ward__hospital', 'held_by')
     readonly_fields = ('id', 'updated_at')
 
     @admin.display(description='Hospital', ordering='ward__hospital__name')
@@ -62,3 +64,27 @@ class StaffProfileAdmin(admin.ModelAdmin):
     search_fields = ('user__username', 'user__email', 'hospital__name', 'hospital__code')
     list_select_related = ('user', 'hospital')
     readonly_fields = ('created_at', 'updated_at')
+
+
+@admin.register(Admission)
+class AdmissionAdmin(admin.ModelAdmin):
+    list_display = (
+        'patient_reference',
+        'status',
+        'hospital',
+        'bed',
+        'admitted_by',
+        'idempotency_key',
+        'admitted_at',
+        'discharged_at',
+    )
+    list_filter = ('status', 'hospital')
+    search_fields = (
+        'patient_reference',
+        'idempotency_key',
+        'bed__bed_number',
+        'hospital__code',
+        'admitted_by__username',
+    )
+    list_select_related = ('hospital', 'bed', 'admitted_by')
+    readonly_fields = ('id', 'admitted_at')

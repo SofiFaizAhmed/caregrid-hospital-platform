@@ -1,17 +1,19 @@
-from datetime import datetime
+import threading
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.db import IntegrityError, connections, transaction
+from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework_simplejwt.tokens import AccessToken
 
 from core.management.commands.seed_caregrid import LOCAL_FALLBACK_DEMO_PASSWORD
-from core.models import Bed, Hospital, StaffProfile, Ward
-from core.services import compute_hospital_status
+from core.models import Admission, Bed, Hospital, StaffProfile, Ward
+from core.services import BedConflictError, compute_hospital_status, hold_bed
 
 
 class HospitalWardBedModelTests(TestCase):
@@ -437,3 +439,255 @@ class JWTAuthAndMultiTenantRBACTests(TestCase):
             HTTP_AUTHORIZATION=f'Bearer {access}',
         )
         self.assertEqual(res.status_code, 403)
+
+
+class BedHoldConcurrencyTests(TransactionTestCase):
+    def test_ten_concurrent_threads_only_one_holds_bed(self):
+        hospital = Hospital.objects.create(
+            code='conc-hosp',
+            name='Concurrency Test Hospital',
+            area='Central',
+            city='New Delhi',
+            distance_km=Decimal('1.00'),
+            emergency_phone='+91-11-2300-7001',
+            avg_opd_wait_mins=10,
+        )
+        icu_ward = Ward.objects.create(
+            hospital=hospital,
+            name='ICU Ward',
+            ward_type=Ward.WardType.ICU,
+        )
+        bed = Bed.objects.create(
+            ward=icu_ward,
+            bed_number='ICU-001',
+            status=Bed.BedStatus.AVAILABLE,
+        )
+
+        user_model = get_user_model()
+        nurses = []
+        for idx in range(10):
+            user = user_model.objects.create_user(
+                username=f'race_nurse_{idx}',
+                password='StrongTestPassword!1',
+            )
+            profile = StaffProfile.objects.create(
+                user=user,
+                role=StaffProfile.Role.TRIAGE_NURSE,
+                hospital=hospital,
+            )
+            nurses.append((user, profile))
+
+        barrier = threading.Barrier(10)
+        results_lock = threading.Lock()
+        successes = []
+        conflicts = []
+        unexpected_errors = []
+
+        def attempt_hold(user, profile):
+            try:
+                barrier.wait(timeout=10)
+                hold_bed(bed_id=bed.id, user=user, profile=profile)
+                with results_lock:
+                    successes.append(user)
+            except BedConflictError:
+                with results_lock:
+                    conflicts.append(user)
+            except Exception as exc:  # pragma: no cover - captured for assertion
+                with results_lock:
+                    unexpected_errors.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [
+            threading.Thread(target=attempt_hold, args=(user, profile))
+            for user, profile in nurses
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+            self.assertFalse(thread.is_alive(), 'Worker thread did not finish cleanly.')
+
+        self.assertEqual(unexpected_errors, [])
+        self.assertEqual(len(successes), 1)
+        self.assertEqual(len(conflicts), 9)
+
+        bed.refresh_from_db()
+        self.assertEqual(bed.status, Bed.BedStatus.HELD)
+        self.assertEqual(bed.held_by_id, successes[0].id)
+        self.assertIsNotNone(bed.hold_expires_at)
+        self.assertEqual(bed.version, 2)
+
+
+class BedHoldAndAdmissionAPITests(TestCase):
+    def setUp(self):
+        call_command('seed_caregrid')
+        self.login_url = reverse('auth-login')
+        self.public_url = reverse('city-availability')
+        self.admissions_url = reverse('create-admission')
+        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+
+        self.hosp1 = Hospital.objects.get(code='hosp-001')
+        self.icu_bed = Bed.objects.filter(
+            ward__hospital=self.hosp1,
+            ward__ward_type=Ward.WardType.ICU,
+            status=Bed.BedStatus.AVAILABLE,
+        ).order_by('bed_number').first()
+
+        user_model = get_user_model()
+        self.doctor_hosp1 = user_model.objects.create_user(
+            username='doctor_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.doctor_hosp1,
+            role=StaffProfile.Role.DOCTOR,
+            hospital=self.hosp1,
+        )
+        self.pharmacy_hosp1 = user_model.objects.create_user(
+            username='pharmacy_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.pharmacy_hosp1,
+            role=StaffProfile.Role.PHARMACY_MANAGER,
+            hospital=self.hosp1,
+        )
+
+    def _auth_header(self, username):
+        res = self.client.post(
+            self.login_url,
+            {'username': username, 'password': self.demo_password},
+            content_type='application/json',
+        )
+        self.assertEqual(res.status_code, 200)
+        return {'HTTP_AUTHORIZATION': f"Bearer {res.json()['access']}"}
+
+    def _hosp1_icu_available(self):
+        res = self.client.get(self.public_url)
+        self.assertEqual(res.status_code, 200)
+        hosp1 = next(h for h in res.json()['hospitals'] if h['id'] == 'hosp-001')
+        return hosp1['beds']['icu']['available']
+
+    def test_hold_conflict_and_expired_hold_takeover(self):
+        nurse_headers = self._auth_header('nurse_hosp001')
+        doctor_headers = self._auth_header('doctor_hosp001')
+        hold_url = reverse('bed-hold', args=[self.icu_bed.id])
+
+        # Initial hold succeeds and immediately drops public ICU availability (6 -> 5)
+        self.assertEqual(self._hosp1_icu_available(), 6)
+        res = self.client.post(hold_url, **nurse_headers)
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data['status'], Bed.BedStatus.HELD)
+        self.assertEqual(data['heldBy'], 'nurse_hosp001')
+        self.assertEqual(data['version'], 2)
+        self.assertEqual(self._hosp1_icu_available(), 5)
+
+        # Unexpired hold rejects second staff member with 409 Conflict
+        conflict_res = self.client.post(hold_url, **doctor_headers)
+        self.assertEqual(conflict_res.status_code, 409)
+
+        # Simulate TTL expiration (>15 min ago); doctor can now take over the hold
+        self.icu_bed.refresh_from_db()
+        self.icu_bed.hold_expires_at = timezone.now() - timedelta(minutes=1)
+        self.icu_bed.save(update_fields=['hold_expires_at'])
+
+        takeover_res = self.client.post(hold_url, **doctor_headers)
+        self.assertEqual(takeover_res.status_code, 200)
+        self.assertEqual(takeover_res.json()['heldBy'], 'doctor_hosp001')
+        self.assertEqual(takeover_res.json()['version'], 3)
+
+    def test_cross_hospital_and_unauthorized_roles_return_403(self):
+        hold_url = reverse('bed-hold', args=[self.icu_bed.id])
+        admission_payload = {
+            'bedId': str(self.icu_bed.id),
+            'patientReference': 'PAT-2026-0099',
+        }
+
+        for username in ('nurse_hosp002', 'city_admin', 'pharmacy_hosp001'):
+            headers = self._auth_header(username)
+            hold_res = self.client.post(hold_url, **headers)
+            self.assertEqual(hold_res.status_code, 403, f'{username} should get 403 on hold')
+
+            admit_res = self.client.post(
+                self.admissions_url,
+                admission_payload,
+                content_type='application/json',
+                HTTP_IDEMPOTENCY_KEY=f'key-403-{username}',
+                **headers,
+            )
+            self.assertEqual(admit_res.status_code, 403, f'{username} should get 403 on admit')
+
+    def test_admission_requires_idempotency_key_and_deduplicates_retries(self):
+        nurse_headers = self._auth_header('nurse_hosp001')
+        doctor_headers = self._auth_header('doctor_hosp001')
+        hold_url = reverse('bed-hold', args=[self.icu_bed.id])
+
+        # Missing Idempotency-Key -> 400 Bad Request
+        missing_key_res = self.client.post(
+            self.admissions_url,
+            {
+                'bedId': str(self.icu_bed.id),
+                'patientReference': 'PAT-2026-0042',
+            },
+            content_type='application/json',
+            **nurse_headers,
+        )
+        self.assertEqual(missing_key_res.status_code, 400)
+
+        # Nurse holds bed first; another staff member cannot admit onto nurse's active hold
+        self.assertEqual(self.client.post(hold_url, **nurse_headers).status_code, 200)
+        blocked_res = self.client.post(
+            self.admissions_url,
+            {
+                'bedId': str(self.icu_bed.id),
+                'patientReference': 'PAT-2026-0043',
+            },
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='adm-blocked-001',
+            **doctor_headers,
+        )
+        self.assertEqual(blocked_res.status_code, 409)
+
+        # Nurse admits patient onto her held bed -> 201 Created
+        first_res = self.client.post(
+            self.admissions_url,
+            {
+                'bedId': str(self.icu_bed.id),
+                'patientReference': 'PAT-2026-0042',
+            },
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='adm-idem-001',
+            **nurse_headers,
+        )
+        self.assertEqual(first_res.status_code, 201)
+        first_data = first_res.json()
+        self.assertEqual(first_data['status'], Admission.Status.ACTIVE)
+        self.assertEqual(first_data['bedVersion'], 3)
+
+        # Bed is OCCUPIED, hold fields cleared, public ICU remains 5 (down from 6)
+        self.icu_bed.refresh_from_db()
+        self.assertEqual(self.icu_bed.status, Bed.BedStatus.OCCUPIED)
+        self.assertIsNone(self.icu_bed.held_by)
+        self.assertIsNone(self.icu_bed.hold_expires_at)
+        self.assertEqual(self._hosp1_icu_available(), 5)
+
+        # Exact duplicate POST with same Idempotency-Key -> 200 OK, same admission ID, 1 DB row
+        retry_res = self.client.post(
+            self.admissions_url,
+            {
+                'bedId': str(self.icu_bed.id),
+                'patientReference': 'PAT-2026-0042',
+            },
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='adm-idem-001',
+            **nurse_headers,
+        )
+        self.assertEqual(retry_res.status_code, 200)
+        self.assertEqual(retry_res.json()['id'], first_data['id'])
+        self.assertEqual(Admission.objects.count(), 1)
+
+        # Trying to hold an OCCUPIED bed returns 409 Conflict
+        occupied_hold_res = self.client.post(hold_url, **nurse_headers)
+        self.assertEqual(occupied_hold_res.status_code, 409)
