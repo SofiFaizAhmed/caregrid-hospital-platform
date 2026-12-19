@@ -1,9 +1,20 @@
+import secrets
 import uuid
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
+
+TRACKING_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+
+def generate_tracking_code() -> str:
+    """Generate an unambiguous CSPRNG tracking code formatted as CG-XXXX-XXXX."""
+    part1 = ''.join(secrets.choice(TRACKING_CODE_ALPHABET) for _ in range(4))
+    part2 = ''.join(secrets.choice(TRACKING_CODE_ALPHABET) for _ in range(4))
+    return f'CG-{part1}-{part2}'
 
 
 class Hospital(models.Model):
@@ -196,3 +207,118 @@ class Admission(models.Model):
 
     def __str__(self):
         return f'{self.patient_reference} - {self.bed.bed_number} ({self.status})'
+
+
+class OpdQueue(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    hospital = models.ForeignKey(
+        Hospital,
+        on_delete=models.PROTECT,
+        related_name='opd_queues',
+    )
+    code = models.CharField(max_length=32)
+    name = models.CharField(max_length=120)
+    is_active = models.BooleanField(default=True)
+    last_token_seq = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['hospital', 'code']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['hospital', 'code'],
+                name='uniq_opd_queue_hospital_code',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.hospital.code} - {self.name} ({self.code})'
+
+
+class OpdToken(models.Model):
+    class Priority(models.IntegerChoices):
+        NORMAL = 0, 'Normal'
+        URGENT = 1, 'Urgent'
+        EMERGENCY = 2, 'Emergency'
+
+    class Status(models.TextChoices):
+        WAITING = 'WAITING', 'Waiting'
+        CALLED = 'CALLED', 'Called'
+        TEMPORARILY_UNAVAILABLE = 'TEMPORARILY_UNAVAILABLE', 'Temporarily Unavailable'
+        IN_CONSULTATION = 'IN_CONSULTATION', 'In Consultation'
+        COMPLETED = 'COMPLETED', 'Completed'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    queue = models.ForeignKey(
+        OpdQueue,
+        on_delete=models.PROTECT,
+        related_name='tokens',
+    )
+    service_date = models.DateField(default=timezone.localdate)
+    sequence_number = models.PositiveIntegerField()
+    display_number = models.CharField(max_length=32)
+    tracking_code = models.CharField(
+        max_length=24,
+        unique=True,
+        default=generate_tracking_code,
+    )
+    patient_reference = models.CharField(max_length=64)
+    priority = models.IntegerField(
+        choices=Priority.choices,
+        default=Priority.NORMAL,
+    )
+    status = models.CharField(
+        max_length=32,
+        choices=Status.choices,
+        default=Status.WAITING,
+    )
+    missed_call_count = models.PositiveSmallIntegerField(default=0)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='created_opd_tokens',
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='updated_opd_tokens',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    called_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-priority', 'created_at', 'sequence_number', 'id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['queue', 'service_date', 'sequence_number'],
+                name='uniq_opd_token_queue_date_seq',
+            ),
+            models.UniqueConstraint(
+                fields=['queue', 'service_date', 'display_number'],
+                name='uniq_opd_token_queue_date_display',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=[
+                    'queue',
+                    'service_date',
+                    'status',
+                    'priority',
+                    'created_at',
+                    'sequence_number',
+                ],
+                name='idx_opd_token_queue_order',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.display_number} ({self.tracking_code} - {self.status})'

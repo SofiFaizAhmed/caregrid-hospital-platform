@@ -4,8 +4,9 @@ from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from django.utils import timezone
 
-from core.models import Bed, Hospital, StaffProfile, Ward
+from core.models import Bed, Hospital, OpdQueue, OpdToken, StaffProfile, Ward
 
 # Exact initial hospital and bed counts aligned with public-status-portal/src/data/mockData.js
 SEED_HOSPITALS = [
@@ -120,16 +121,126 @@ DEMO_STAFF_USERS = [
 
 LOCAL_FALLBACK_DEMO_PASSWORD = 'CareGrid-Local-Dev-2026!'
 
+SEED_OPD_QUEUES = [
+    {
+        'hospital_code': 'hosp-001',
+        'code': 'GEN-OPD',
+        'name': 'General Medicine OPD',
+        'tokens': [
+            {
+                'seq': 1,
+                'display_number': 'GEN-001',
+                'tracking_code': 'CG-7K4M-9P2X',
+                'patient_reference': 'PAT-OPD-101',
+                'priority': OpdToken.Priority.NORMAL,
+                'status': OpdToken.Status.IN_CONSULTATION,
+                'missed_call_count': 0,
+            },
+            {
+                'seq': 2,
+                'display_number': 'GEN-002',
+                'tracking_code': 'CG-3R8N-5V6T',
+                'patient_reference': 'PAT-OPD-102',
+                'priority': OpdToken.Priority.NORMAL,
+                'status': OpdToken.Status.CALLED,
+                'missed_call_count': 0,
+            },
+            {
+                'seq': 3,
+                'display_number': 'GEN-003',
+                'tracking_code': 'CG-6W2Y-4B9H',
+                'patient_reference': 'PAT-OPD-103',
+                'priority': OpdToken.Priority.NORMAL,
+                'status': OpdToken.Status.TEMPORARILY_UNAVAILABLE,
+                'missed_call_count': 1,
+            },
+            {
+                'seq': 4,
+                'display_number': 'GEN-004',
+                'tracking_code': 'CG-8D5F-2J7Q',
+                'patient_reference': 'PAT-OPD-104',
+                'priority': OpdToken.Priority.URGENT,
+                'status': OpdToken.Status.WAITING,
+                'missed_call_count': 0,
+            },
+            {
+                'seq': 5,
+                'display_number': 'GEN-005',
+                'tracking_code': 'CG-9Z3C-7M4K',
+                'patient_reference': 'PAT-OPD-105',
+                'priority': OpdToken.Priority.EMERGENCY,
+                'status': OpdToken.Status.WAITING,
+                'missed_call_count': 0,
+            },
+        ],
+    },
+    {
+        'hospital_code': 'hosp-001',
+        'code': 'CARD-OPD',
+        'name': 'Cardiology OPD',
+        'tokens': [
+            {
+                'seq': 1,
+                'display_number': 'CARD-001',
+                'tracking_code': 'CG-4H7P-8S2W',
+                'patient_reference': 'PAT-OPD-201',
+                'priority': OpdToken.Priority.NORMAL,
+                'status': OpdToken.Status.IN_CONSULTATION,
+                'missed_call_count': 0,
+            },
+            {
+                'seq': 2,
+                'display_number': 'CARD-002',
+                'tracking_code': 'CG-5T9X-3N6R',
+                'patient_reference': 'PAT-OPD-202',
+                'priority': OpdToken.Priority.NORMAL,
+                'status': OpdToken.Status.WAITING,
+                'missed_call_count': 0,
+            },
+        ],
+    },
+    {
+        'hospital_code': 'hosp-002',
+        'code': 'GEN-OPD',
+        'name': 'General Medicine OPD',
+        'tokens': [
+            {
+                'seq': 1,
+                'display_number': 'GEN-001',
+                'tracking_code': 'CG-2Q6B-9F8D',
+                'patient_reference': 'PAT-OPD-301',
+                'priority': OpdToken.Priority.NORMAL,
+                'status': OpdToken.Status.CALLED,
+                'missed_call_count': 0,
+            },
+            {
+                'seq': 2,
+                'display_number': 'GEN-002',
+                'tracking_code': 'CG-7V4L-5Y3G',
+                'patient_reference': 'PAT-OPD-302',
+                'priority': OpdToken.Priority.NORMAL,
+                'status': OpdToken.Status.WAITING,
+                'missed_call_count': 0,
+            },
+        ],
+    },
+]
+
 
 class Command(BaseCommand):
-    help = 'Idempotently seed CareGrid hospitals, wards, beds, and local demo staff users.'
+    help = 'Idempotently seed CareGrid hospitals, wards, beds, demo staff users, and OPD queues.'
 
     def handle(self, *args, **options):
         created_hospitals = 0
         created_wards = 0
         created_beds = 0
         created_users = 0
+        created_queues = 0
+        created_tokens = 0
         hospitals_by_code = {}
+        users_by_username = {}
+        today = timezone.localdate()
+        now = timezone.now()
 
         env_password = os.environ.get('CAREGRID_DEMO_PASSWORD', '').strip()
         demo_password = env_password or LOCAL_FALLBACK_DEMO_PASSWORD
@@ -191,6 +302,7 @@ class Command(BaseCommand):
                     user.save(update_fields=['password'])
                 if user_created:
                     created_users += 1
+                users_by_username[user.username] = user
 
                 assigned_hospital = (
                     hospitals_by_code[staff['hospital_code']]
@@ -205,6 +317,53 @@ class Command(BaseCommand):
                     },
                 )
 
+            for queue_entry in SEED_OPD_QUEUES:
+                hospital = hospitals_by_code[queue_entry['hospital_code']]
+                max_seq = max((t['seq'] for t in queue_entry['tokens']), default=0)
+                queue, queue_created = OpdQueue.objects.update_or_create(
+                    hospital=hospital,
+                    code=queue_entry['code'],
+                    defaults={
+                        'name': queue_entry['name'],
+                        'is_active': True,
+                    },
+                )
+                if queue_created:
+                    created_queues += 1
+
+                if queue.last_token_seq < max_seq:
+                    queue.last_token_seq = max_seq
+                    queue.save(update_fields=['last_token_seq', 'updated_at'])
+
+                creator = users_by_username.get(
+                    f"nurse_{queue_entry['hospital_code'].replace('-', '')}"
+                )
+
+                for token_entry in queue_entry['tokens']:
+                    is_called = token_entry['status'] in (
+                        OpdToken.Status.CALLED,
+                        OpdToken.Status.TEMPORARILY_UNAVAILABLE,
+                        OpdToken.Status.IN_CONSULTATION,
+                    )
+                    _, token_created = OpdToken.objects.get_or_create(
+                        tracking_code=token_entry['tracking_code'],
+                        defaults={
+                            'queue': queue,
+                            'service_date': today,
+                            'sequence_number': token_entry['seq'],
+                            'display_number': token_entry['display_number'],
+                            'patient_reference': token_entry['patient_reference'],
+                            'priority': token_entry['priority'],
+                            'status': token_entry['status'],
+                            'missed_call_count': token_entry['missed_call_count'],
+                            'created_by': creator,
+                            'updated_by': creator,
+                            'called_at': now if is_called else None,
+                        },
+                    )
+                    if token_created:
+                        created_tokens += 1
+
         if not env_password:
             self.stdout.write(
                 self.style.WARNING(
@@ -216,9 +375,12 @@ class Command(BaseCommand):
         self.stdout.write(
             self.style.SUCCESS(
                 f'Seed complete: created {created_hospitals} hospitals, '
-                f'{created_wards} wards, {created_beds} beds, {created_users} staff users '
+                f'{created_wards} wards, {created_beds} beds, {created_users} staff users, '
+                f'{created_queues} OPD queues, {created_tokens} OPD tokens '
                 f'(DB totals: {Hospital.objects.count()} hospitals, '
                 f'{Ward.objects.count()} wards, {Bed.objects.count()} beds, '
-                f'{StaffProfile.objects.count()} staff profiles).'
+                f'{StaffProfile.objects.count()} staff profiles, '
+                f'{OpdQueue.objects.count()} OPD queues, '
+                f'{OpdToken.objects.count()} OPD tokens).'
             )
         )

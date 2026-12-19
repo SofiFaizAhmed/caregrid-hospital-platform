@@ -1,3 +1,4 @@
+import re
 import threading
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -12,7 +13,17 @@ from django.utils import timezone
 from rest_framework_simplejwt.tokens import AccessToken
 
 from core.management.commands.seed_caregrid import LOCAL_FALLBACK_DEMO_PASSWORD
-from core.models import Admission, Bed, Hospital, StaffProfile, Ward
+from core.models import (
+    TRACKING_CODE_ALPHABET,
+    Admission,
+    Bed,
+    Hospital,
+    OpdQueue,
+    OpdToken,
+    StaffProfile,
+    Ward,
+    generate_tracking_code,
+)
 from core.services import BedConflictError, compute_hospital_status, hold_bed
 
 
@@ -108,6 +119,18 @@ class SeedCareGridCommandTests(TestCase):
             status=Bed.BedStatus.AVAILABLE,
         ).count()
         self.assertEqual(east_metro_icu_available, 0)
+
+        self.assertEqual(OpdQueue.objects.count(), 3)
+        self.assertEqual(OpdToken.objects.count(), 9)
+        h1_gen = OpdQueue.objects.get(hospital__code='hosp-001', code='GEN-OPD')
+        self.assertEqual(h1_gen.last_token_seq, 5)
+        self.assertTrue(
+            OpdToken.objects.filter(
+                tracking_code='CG-6W2Y-4B9H',
+                status=OpdToken.Status.TEMPORARILY_UNAVAILABLE,
+                missed_call_count=1,
+            ).exists()
+        )
 
 
 class ComputeHospitalStatusTests(TestCase):
@@ -715,3 +738,178 @@ class BedHoldAndAdmissionAPITests(TestCase):
         # Trying to hold an OCCUPIED bed returns 409 Conflict
         occupied_hold_res = self.client.post(hold_url, **nurse_headers)
         self.assertEqual(occupied_hold_res.status_code, 409)
+
+
+class OpdQueueAndTokenModelTests(TestCase):
+    def setUp(self):
+        self.hosp1 = Hospital.objects.create(
+            code='opd-h1',
+            name='Alpha Clinic',
+            area='Central',
+            city='New Delhi',
+            distance_km=Decimal('1.20'),
+            emergency_phone='+91-11-2300-3001',
+            avg_opd_wait_mins=0,
+        )
+        self.hosp2 = Hospital.objects.create(
+            code='opd-h2',
+            name='Beta Clinic',
+            area='North',
+            city='New Delhi',
+            distance_km=Decimal('3.40'),
+            emergency_phone='+91-11-2300-3002',
+            avg_opd_wait_mins=0,
+        )
+        self.q1 = OpdQueue.objects.create(
+            hospital=self.hosp1,
+            code='GEN-OPD',
+            name='General Medicine OPD',
+        )
+        self.q2 = OpdQueue.objects.create(
+            hospital=self.hosp2,
+            code='GEN-OPD',
+            name='General Medicine OPD',
+        )
+        self.today = timezone.localdate()
+
+    def test_generate_tracking_code_format_and_alphabet(self):
+        pattern = re.compile(
+            rf'^CG-[{TRACKING_CODE_ALPHABET}]{{4}}-[{TRACKING_CODE_ALPHABET}]{{4}}$'
+        )
+        codes = {generate_tracking_code() for _ in range(50)}
+        self.assertEqual(len(codes), 50)
+        for code in codes:
+            self.assertRegex(code, pattern)
+            for ambiguous in ('0', '1', 'I', 'O'):
+                self.assertNotIn(ambiguous, code[3:])
+
+    def test_duplicate_queue_code_within_hospital_rejected(self):
+        # Same code allowed on a different hospital (self.q2 already succeeded).
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                OpdQueue.objects.create(
+                    hospital=self.hosp1,
+                    code='GEN-OPD',
+                    name='Duplicate OPD',
+                )
+
+    def test_cross_queue_token_independence_and_same_queue_uniqueness(self):
+        t1 = OpdToken.objects.create(
+            queue=self.q1,
+            service_date=self.today,
+            sequence_number=1,
+            display_number='GEN-001',
+            patient_reference='PAT-A1',
+        )
+        # Same sequence_number and display_number allowed on another hospital's queue.
+        t2 = OpdToken.objects.create(
+            queue=self.q2,
+            service_date=self.today,
+            sequence_number=1,
+            display_number='GEN-001',
+            patient_reference='PAT-B1',
+        )
+        self.assertNotEqual(t1.tracking_code, t2.tracking_code)
+
+        # Duplicate sequence_number in same (queue, service_date) rejected.
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                OpdToken.objects.create(
+                    queue=self.q1,
+                    service_date=self.today,
+                    sequence_number=1,
+                    display_number='GEN-002',
+                    patient_reference='PAT-A2',
+                )
+
+        # Duplicate display_number in same (queue, service_date) rejected.
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                OpdToken.objects.create(
+                    queue=self.q1,
+                    service_date=self.today,
+                    sequence_number=2,
+                    display_number='GEN-001',
+                    patient_reference='PAT-A3',
+                )
+
+    def test_duplicate_tracking_code_rejected(self):
+        OpdToken.objects.create(
+            queue=self.q1,
+            service_date=self.today,
+            sequence_number=1,
+            display_number='GEN-001',
+            tracking_code='CG-AAAA-2222',
+            patient_reference='PAT-U1',
+        )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                OpdToken.objects.create(
+                    queue=self.q2,
+                    service_date=self.today,
+                    sequence_number=1,
+                    display_number='GEN-001',
+                    tracking_code='CG-AAAA-2222',
+                    patient_reference='PAT-U2',
+                )
+
+    def test_priority_ordering_and_deterministic_tie_breaking(self):
+        base_time = timezone.now()
+        normal_later = OpdToken.objects.create(
+            queue=self.q1,
+            service_date=self.today,
+            sequence_number=2,
+            display_number='GEN-002',
+            patient_reference='PAT-N2',
+            priority=OpdToken.Priority.NORMAL,
+        )
+        normal_earlier = OpdToken.objects.create(
+            queue=self.q1,
+            service_date=self.today,
+            sequence_number=1,
+            display_number='GEN-001',
+            patient_reference='PAT-N1',
+            priority=OpdToken.Priority.NORMAL,
+        )
+        urgent = OpdToken.objects.create(
+            queue=self.q1,
+            service_date=self.today,
+            sequence_number=3,
+            display_number='GEN-003',
+            patient_reference='PAT-U1',
+            priority=OpdToken.Priority.URGENT,
+        )
+        emergency = OpdToken.objects.create(
+            queue=self.q1,
+            service_date=self.today,
+            sequence_number=4,
+            display_number='GEN-004',
+            patient_reference='PAT-E1',
+            priority=OpdToken.Priority.EMERGENCY,
+        )
+
+        # Force identical created_at timestamps on the two NORMAL tokens to test sequence tie-break.
+        OpdToken.objects.filter(id__in=[normal_earlier.id, normal_later.id]).update(
+            created_at=base_time
+        )
+        OpdToken.objects.filter(id=urgent.id).update(created_at=base_time + timedelta(seconds=5))
+        OpdToken.objects.filter(id=emergency.id).update(created_at=base_time + timedelta(seconds=10))
+
+        ordered_displays = list(
+            OpdToken.objects.filter(queue=self.q1).values_list('display_number', flat=True)
+        )
+        self.assertEqual(ordered_displays, ['GEN-004', 'GEN-003', 'GEN-001', 'GEN-002'])
+
+    def test_temporarily_unavailable_and_missed_call_count_persist(self):
+        token = OpdToken.objects.create(
+            queue=self.q1,
+            service_date=self.today,
+            sequence_number=1,
+            display_number='GEN-001',
+            patient_reference='PAT-M1',
+            status=OpdToken.Status.TEMPORARILY_UNAVAILABLE,
+            missed_call_count=2,
+        )
+        token.refresh_from_db()
+        self.assertEqual(token.status, OpdToken.Status.TEMPORARILY_UNAVAILABLE)
+        self.assertEqual(token.missed_call_count, 2)

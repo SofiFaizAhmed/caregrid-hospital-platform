@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Admission, Bed, Hospital, StaffProfile, Ward
+from .models import Admission, Bed, Hospital, OpdQueue, OpdToken, StaffProfile, Ward
 
 
 @admin.register(Hospital)
@@ -88,3 +88,46 @@ class AdmissionAdmin(admin.ModelAdmin):
     )
     list_select_related = ('hospital', 'bed', 'admitted_by')
     readonly_fields = ('id', 'admitted_at')
+
+
+@admin.register(OpdQueue)
+class OpdQueueAdmin(admin.ModelAdmin):
+    list_display = (
+        'code',
+        'name',
+        'hospital',
+        'is_active',
+        'last_token_seq',
+        'updated_at',
+    )
+    list_filter = ('is_active', 'hospital')
+    search_fields = ('code', 'name', 'hospital__code', 'hospital__name')
+    list_select_related = ('hospital',)
+    readonly_fields = ('id', 'created_at', 'updated_at')
+
+
+@admin.register(OpdToken)
+class OpdTokenAdmin(admin.ModelAdmin):
+    list_display = (
+        'display_number',
+        'tracking_code',
+        'queue',
+        'service_date',
+        'priority',
+        'status',
+        'missed_call_count',
+        'patient_reference',
+        'created_by',
+        'called_at',
+        'updated_at',
+    )
+    list_filter = ('status', 'priority', 'service_date', 'queue__hospital', 'queue')
+    search_fields = (
+        'display_number',
+        'tracking_code',
+        'patient_reference',
+        'queue__code',
+        'queue__hospital__code',
+    )
+    list_select_related = ('queue', 'queue__hospital', 'created_by', 'updated_by')
+    readonly_fields = ('id', 'created_at', 'updated_at')
