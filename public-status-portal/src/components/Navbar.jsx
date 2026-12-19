@@ -1,4 +1,27 @@
-function Navbar() {
+const STATUS_BADGE_MAP = {
+  loading: {
+    label: 'Connecting...',
+    wrapperClass:
+      'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle',
+    dotClass: 'bg-secondary',
+  },
+  live: {
+    label: 'Live API Connected',
+    wrapperClass:
+      'bg-success-subtle text-success-emphasis border-success-subtle',
+    dotClass: 'bg-success',
+  },
+  fallback: {
+    label: 'Offline Demo Data',
+    wrapperClass:
+      'bg-warning-subtle text-warning-emphasis border-warning-subtle',
+    dotClass: 'bg-warning',
+  },
+}
+
+function Navbar({ dataSource = 'loading' }) {
+  const badge = STATUS_BADGE_MAP[dataSource] || STATUS_BADGE_MAP.loading
+
   return (
     <header id="top" className="bg-white border-bottom shadow-sm">
       <nav
@@ -33,12 +56,15 @@ function Navbar() {
           </a>
 
           <div
-            className="d-inline-flex align-items-center gap-2 px-3 py-1 rounded-pill bg-success-subtle text-success-emphasis border border-success-subtle small fw-semibold"
+            className={`d-inline-flex align-items-center gap-2 px-3 py-1 rounded-pill border small fw-semibold ${badge.wrapperClass}`}
             role="status"
-            aria-label="Portal feed status: Live Status"
+            aria-label={`Portal data source: ${badge.label}`}
           >
-            <span className="status-dot bg-success" aria-hidden="true" />
-            <span>Live Status</span>
+            <span
+              className={`status-dot ${badge.dotClass}`}
+              aria-hidden="true"
+            />
+            <span>{badge.label}</span>
           </div>
         </div>
       </nav>

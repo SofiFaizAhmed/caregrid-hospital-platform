@@ -1,13 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Navbar from './components/Navbar.jsx'
 import SummaryBar from './components/SummaryBar.jsx'
 import TokenTracker from './components/TokenTracker.jsx'
 import HospitalList from './components/HospitalList.jsx'
 import Footer from './components/Footer.jsx'
 import { cityAvailability, mockTokens } from './data/mockData.js'
+import { fetchCityAvailability } from './services/api.js'
 import { deriveHospitalStatus } from './utils/bedStatus.js'
 
-function getInitialHospitals() {
+function getFallbackHospitals() {
   return cityAvailability.hospitals.map((hospital) => ({
     ...hospital,
     beds: {
@@ -32,15 +33,70 @@ function randomDelta(maxStep) {
 }
 
 function App() {
-  const [hospitals, setHospitals] = useState(getInitialHospitals)
+  const [hospitals, setHospitals] = useState([])
   const [tokens, setTokens] = useState(getInitialTokens)
-  const [updatedAt, setUpdatedAt] = useState(cityAvailability.updatedAt)
+  const [updatedAt, setUpdatedAt] = useState(null)
+  const [dataSource, setDataSource] = useState('loading')
+  const [isRefreshing, setIsRefreshing] = useState(false)
+  const [errorMessage, setErrorMessage] = useState(null)
   const [updateCount, setUpdateCount] = useState(0)
+  const [requestId, setRequestId] = useState(0)
 
-  const formattedUpdatedAt = new Date(updatedAt).toLocaleString(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  })
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function loadCityAvailability() {
+      try {
+        const data = await fetchCityAvailability(controller.signal)
+        if (controller.signal.aborted) {
+          return
+        }
+
+        setHospitals(data.hospitals)
+        setUpdatedAt(data.updatedAt)
+        setDataSource('live')
+        setErrorMessage(null)
+        setUpdateCount(0)
+      } catch (error) {
+        if (error.name === 'AbortError' || controller.signal.aborted) {
+          return
+        }
+
+        setHospitals((prev) =>
+          prev.length > 0 ? prev : getFallbackHospitals()
+        )
+        setUpdatedAt((prev) => prev || cityAvailability.updatedAt)
+        setDataSource('fallback')
+        setErrorMessage(
+          error instanceof Error
+            ? error.message
+            : 'Unable to reach the CareGrid Core API.'
+        )
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsRefreshing(false)
+        }
+      }
+    }
+
+    loadCityAvailability()
+
+    return () => {
+      controller.abort()
+    }
+  }, [requestId])
+
+  const formattedUpdatedAt = updatedAt
+    ? new Date(updatedAt).toLocaleString(undefined, {
+        dateStyle: 'medium',
+        timeStyle: 'medium',
+      })
+    : null
+
+  function handleRefreshLiveData() {
+    setIsRefreshing(true)
+    setRequestId((id) => id + 1)
+  }
 
   function handleSimulateLiveUpdate() {
     const nowIso = new Date().toISOString()
@@ -121,18 +177,25 @@ function App() {
     setUpdateCount((count) => count + 1)
   }
 
-  function handleResetData() {
-    setHospitals(getInitialHospitals())
+  function handleResetDemoData() {
+    setHospitals(getFallbackHospitals())
     setTokens(getInitialTokens())
     setUpdatedAt(cityAvailability.updatedAt)
     setUpdateCount(0)
   }
 
+  const isLoading = dataSource === 'loading'
+  const isLive = dataSource === 'live'
+  const isFallback = dataSource === 'fallback'
+
   return (
     <div className="d-flex flex-column min-vh-100">
-      <Navbar />
+      <Navbar dataSource={dataSource} />
 
-      <main className="container py-4 py-md-5 flex-grow-1">
+      <main
+        className="container py-4 py-md-5 flex-grow-1"
+        aria-busy={isLoading || isRefreshing}
+      >
         <div className="d-flex flex-column flex-lg-row align-items-lg-end justify-content-between gap-3 mb-4">
           <div>
             <h1 className="h3 fw-bold text-dark mb-1">
@@ -145,47 +208,117 @@ function App() {
           </div>
 
           <div className="d-flex flex-column align-items-lg-end gap-2">
-            <p
-              className="text-secondary small mb-0"
-              aria-live="polite"
-            >
-              Last updated:{' '}
-              <strong className="text-dark">{formattedUpdatedAt}</strong>
-              {updateCount > 0 && (
-                <span className="ms-1 text-primary fw-semibold">
-                  (Live tick #{updateCount})
-                </span>
-              )}
-            </p>
+            {formattedUpdatedAt && (
+              <p className="text-secondary small mb-0" aria-live="polite">
+                Last updated:{' '}
+                <strong className="text-dark">{formattedUpdatedAt}</strong>
+                {isFallback && updateCount > 0 && (
+                  <span className="ms-1 text-primary fw-semibold">
+                    (Demo tick #{updateCount})
+                  </span>
+                )}
+              </p>
+            )}
 
             <div className="d-flex flex-wrap gap-2">
-              <button
-                type="button"
-                className="btn btn-sm btn-primary fw-semibold"
-                onClick={handleSimulateLiveUpdate}
-              >
-                Simulate Live Update
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-outline-secondary"
-                onClick={handleResetData}
-                disabled={updateCount === 0}
-              >
-                Reset Data
-              </button>
+              {isLive && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary fw-semibold"
+                  onClick={handleRefreshLiveData}
+                  disabled={isRefreshing}
+                >
+                  {isRefreshing ? 'Refreshing...' : 'Refresh Live Data'}
+                </button>
+              )}
+
+              {isFallback && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-warning fw-semibold"
+                    onClick={handleRefreshLiveData}
+                    disabled={isRefreshing}
+                  >
+                    {isRefreshing ? 'Retrying...' : 'Retry Live Connection'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary fw-semibold"
+                    onClick={handleSimulateLiveUpdate}
+                  >
+                    Simulate Live Update
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary"
+                    onClick={handleResetDemoData}
+                    disabled={updateCount === 0}
+                  >
+                    Reset Demo Data
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
 
-        <SummaryBar hospitals={hospitals} />
+        {isFallback && (
+          <div
+            className="alert alert-warning d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-4"
+            role="status"
+            aria-live="polite"
+          >
+            <div>
+              <strong className="d-block">
+                Showing offline demo data
+              </strong>
+              <span className="small">
+                Live CareGrid Core API could not be reached. You can continue
+                previewing offline data or retry the live connection.
+                {errorMessage ? ` (${errorMessage})` : ''}
+              </span>
+            </div>
+          </div>
+        )}
 
-        <TokenTracker tokens={tokens} />
+        {isLoading ? (
+          <section
+            className="card border-0 shadow-sm mb-4"
+            role="status"
+            aria-live="polite"
+          >
+            <div className="card-body py-5 d-flex flex-column align-items-center text-center gap-3">
+              <div className="spinner-border text-primary" aria-hidden="true" />
+              <div>
+                <h2 className="h6 fw-semibold text-dark mb-1">
+                  Loading live hospital availability…
+                </h2>
+                <p className="text-secondary small mb-0">
+                  Fetching anonymous bed totals from the CareGrid Core API.
+                </p>
+              </div>
+            </div>
+          </section>
+        ) : (
+          <>
+            <SummaryBar hospitals={hospitals} />
 
-        <HospitalList hospitals={hospitals} />
+            <p className="text-secondary small mb-2">
+              <span className="badge rounded-pill bg-light text-secondary border me-2">
+                Preview Data
+              </span>
+              OPD token lookup uses sample queue tokens until the real-time
+              queue service connects in Milestone 3.
+            </p>
+            <TokenTracker tokens={tokens} />
+
+            <HospitalList hospitals={hospitals} />
+          </>
+        )}
       </main>
 
-      <Footer />
+      <Footer dataSource={dataSource} />
     </div>
   )
 }
