@@ -96,7 +96,7 @@ def hospital_beds(request, hospital_code):
 
     beds = (
         Bed.objects.filter(ward__hospital=hospital)
-        .select_related('ward')
+        .select_related('ward', 'held_by')
         .order_by('ward__ward_type', 'ward__name', 'bed_number')
     )
 
@@ -107,7 +107,9 @@ def hospital_beds(request, hospital_code):
             'wardName': bed.ward.name,
             'wardType': bed.ward.ward_type,
             'status': bed.status,
+            'heldBy': bed.held_by.username if bed.held_by_id else None,
             'holdExpiresAt': format_utc_iso(bed.hold_expires_at),
+            'version': bed.version,
         }
         for bed in beds
     ]

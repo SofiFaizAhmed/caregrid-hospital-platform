@@ -1,4 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+
+const BED_MANAGEMENT_ROLES = new Set([
+  'TRIAGE_NURSE',
+  'DOCTOR',
+  'HOSPITAL_ADMIN',
+])
 
 const BED_STATUS_META = {
   AVAILABLE: {
@@ -40,10 +46,51 @@ function formatTimestamp(isoString) {
   })
 }
 
-function BedGrid({ hospitalCode, beds, lastUpdated, isRefreshing, onRefresh }) {
+function formatCountdown(remainingMs) {
+  const clampedSeconds = Math.max(0, Math.min(900, Math.ceil(remainingMs / 1000)))
+  const minutes = Math.floor(clampedSeconds / 60)
+  const seconds = clampedSeconds % 60
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
+function BedGrid({
+  hospitalCode,
+  beds,
+  lastUpdated,
+  isRefreshing,
+  onRefresh,
+  userRole,
+  currentUsername,
+  holdingBedId,
+  actionFeedback,
+  onHoldBed,
+  onDismissFeedback,
+}) {
   const [wardFilter, setWardFilter] = useState('ALL')
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [searchQuery, setSearchQuery] = useState('')
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  const canManageBeds = BED_MANAGEMENT_ROLES.has(userRole)
+
+  const hasHeldBeds = useMemo(
+    () => beds.some((bed) => bed.status === 'HELD'),
+    [beds]
+  )
+
+  useEffect(() => {
+    if (!hasHeldBeds) {
+      return undefined
+    }
+
+    const intervalId = setInterval(() => {
+      setNowMs(Date.now())
+    }, 1000)
+
+    return () => {
+      clearInterval(intervalId)
+    }
+  }, [hasHeldBeds])
 
   const kpis = useMemo(() => {
     const counts = {
@@ -107,8 +154,8 @@ function BedGrid({ hospitalCode, beds, lastUpdated, isRefreshing, onRefresh }) {
             Hospital Bed Grid — {hospitalCode}
           </h1>
           <p className="text-secondary small mb-0">
-            Read-only live view from PostgreSQL. Atomic Hold and Admit actions
-            will be enabled in M3-Step 3 and M3-Step 4.
+            Live bed state from PostgreSQL with atomic 15-minute holds. Admit
+            Patient workflow arrives in M3-Step 4.
           </p>
         </div>
 
@@ -131,6 +178,29 @@ function BedGrid({ hospitalCode, beds, lastUpdated, isRefreshing, onRefresh }) {
           </button>
         </div>
       </div>
+
+      {/* Action Feedback Banner */}
+      {actionFeedback && (
+        <div
+          className={`alert ${
+            actionFeedback.type === 'success'
+              ? 'alert-success'
+              : actionFeedback.type === 'conflict'
+                ? 'alert-warning'
+                : 'alert-danger'
+          } d-flex align-items-start justify-content-between gap-3 mb-4`}
+          role={actionFeedback.type === 'success' ? 'status' : 'alert'}
+          aria-live={actionFeedback.type === 'success' ? 'polite' : 'assertive'}
+        >
+          <span className="small fw-medium">{actionFeedback.message}</span>
+          <button
+            type="button"
+            className="btn-close flex-shrink-0"
+            aria-label="Dismiss notification"
+            onClick={onDismissFeedback}
+          />
+        </div>
+      )}
 
       {/* KPI Summary Strip */}
       <section aria-label="Bed status totals" className="row g-3 mb-4">
@@ -292,6 +362,20 @@ function BedGrid({ hospitalCode, beds, lastUpdated, isRefreshing, onRefresh }) {
             const statusMeta =
               BED_STATUS_META[bed.status] || BED_STATUS_META.CLEANING
 
+            const isHeld = bed.status === 'HELD'
+            const expiresMs = bed.holdExpiresAt
+              ? new Date(bed.holdExpiresAt).getTime()
+              : 0
+            const remainingMs = isHeld ? expiresMs - nowMs : 0
+            const isHoldExpired = isHeld && (!bed.holdExpiresAt || remainingMs <= 0)
+            const canHoldThisBed =
+              canManageBeds && (bed.status === 'AVAILABLE' || isHoldExpired)
+            const isHoldingThisBed = holdingBedId === bed.id
+            const heldByLabel =
+              bed.heldBy && bed.heldBy === currentUsername
+                ? 'Held by you'
+                : `Held by ${bed.heldBy || 'another clinician'}`
+
             return (
               <div key={bed.id} className="col-12 col-sm-6 col-md-4 col-xl-3">
                 <article className="card border-0 shadow-sm h-100">
@@ -312,7 +396,7 @@ function BedGrid({ hospitalCode, beds, lastUpdated, isRefreshing, onRefresh }) {
                       )}
                     </div>
 
-                    <div className="mt-auto pt-2 d-flex flex-column gap-1">
+                    <div className="d-flex flex-column gap-1 pt-1">
                       <span
                         className={`badge rounded-pill d-inline-flex align-items-center gap-2 align-self-start px-2 py-1 ${statusMeta.badgeClass}`}
                       >
@@ -323,12 +407,50 @@ function BedGrid({ hospitalCode, beds, lastUpdated, isRefreshing, onRefresh }) {
                         <span>{statusMeta.label}</span>
                       </span>
 
-                      {bed.status === 'HELD' && bed.holdExpiresAt && (
-                        <span className="text-warning-emphasis small">
-                          Hold expires: {formatTimestamp(bed.holdExpiresAt)}
-                        </span>
+                      {isHeld && (
+                        <div className="small d-flex flex-column gap-0 mt-1">
+                          {isHoldExpired ? (
+                            <span className="text-danger fw-medium">
+                              Hold expired — reclaimable
+                            </span>
+                          ) : (
+                            <>
+                              <span className="text-warning-emphasis fw-semibold">
+                                {formatCountdown(remainingMs)} remaining
+                              </span>
+                              <span className="text-secondary">
+                                {heldByLabel}
+                              </span>
+                            </>
+                          )}
+                        </div>
                       )}
                     </div>
+
+                    {canHoldThisBed && (
+                      <div className="mt-auto pt-2">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-primary w-100 fw-semibold d-flex align-items-center justify-content-center gap-2"
+                          onClick={() => onHoldBed(bed.id)}
+                          disabled={isHoldingThisBed}
+                        >
+                          {isHoldingThisBed && (
+                            <span
+                              className="spinner-border spinner-border-sm"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>
+                            {isHoldingThisBed
+                              ? 'Holding...'
+                              : isHoldExpired
+                                ? 'Reclaim Hold (15m)'
+                                : 'Hold Bed (15m)'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </article>
               </div>

@@ -3,14 +3,25 @@ import { useDispatch, useSelector } from 'react-redux'
 import BedGrid from '../components/BedGrid.jsx'
 import CityOverview from '../components/CityOverview.jsx'
 import StaffNavbar from '../components/StaffNavbar.jsx'
-import { loadCityOverview, loadHospitalBeds } from '../store/bedsSlice.js'
+import {
+  clearActionFeedback,
+  holdBed,
+  loadCityOverview,
+  loadHospitalBeds,
+} from '../store/bedsSlice.js'
 
 function DashboardPage() {
   const dispatch = useDispatch()
   const user = useSelector((state) => state.auth.user)
-  const { hospitalData, cityData, status, error, lastUpdated } = useSelector(
-    (state) => state.beds
-  )
+  const {
+    hospitalData,
+    cityData,
+    status,
+    error,
+    lastUpdated,
+    holdingBedId,
+    actionFeedback,
+  } = useSelector((state) => state.beds)
 
   const isCityAuthority = user?.role === 'CITY_AUTHORITY'
   const hospitalCode = user?.hospitalCode || null
@@ -120,6 +131,12 @@ function DashboardPage() {
                 lastUpdated={lastUpdated}
                 isRefreshing={isRefreshing}
                 onRefresh={handleRefresh}
+                userRole={user?.role}
+                currentUsername={user?.username}
+                holdingBedId={holdingBedId}
+                actionFeedback={actionFeedback}
+                onHoldBed={(bedId) => dispatch(holdBed(bedId))}
+                onDismissFeedback={() => dispatch(clearActionFeedback())}
               />
             ) : null}
           </>
@@ -129,7 +146,7 @@ function DashboardPage() {
       <footer className="bg-white border-top py-3 mt-auto">
         <div className="container d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
           <span>CareGrid Staff Command Center</span>
-          <span>Live Core API · Read-only view (M3-Step 2)</span>
+          <span>Live Core API · Atomic Bed Hold enabled (M3-Step 3)</span>
         </div>
       </footer>
     </div>

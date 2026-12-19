@@ -392,8 +392,19 @@ class JWTAuthAndMultiTenantRBACTests(TestCase):
         self.assertEqual(len(own_data['beds']), 155)
         self.assertEqual(
             set(own_data['beds'][0].keys()),
-            {'id', 'bedNumber', 'wardName', 'wardType', 'status', 'holdExpiresAt'},
+            {
+                'id',
+                'bedNumber',
+                'wardName',
+                'wardType',
+                'status',
+                'heldBy',
+                'holdExpiresAt',
+                'version',
+            },
         )
+        self.assertIsNone(own_data['beds'][0]['heldBy'])
+        self.assertEqual(own_data['beds'][0]['version'], 1)
 
         other_res = self.client.get(self.hosp2_beds_url, **headers)
         self.assertEqual(other_res.status_code, 403)
@@ -583,6 +594,19 @@ class BedHoldAndAdmissionAPITests(TestCase):
         self.assertEqual(data['heldBy'], 'nurse_hosp001')
         self.assertEqual(data['version'], 2)
         self.assertEqual(self._hosp1_icu_available(), 5)
+
+        # GET hospital beds immediately reflects heldBy and incremented version
+        list_res = self.client.get(
+            reverse('hospital-beds', args=['hosp-001']),
+            **nurse_headers,
+        )
+        self.assertEqual(list_res.status_code, 200)
+        listed_bed = next(
+            b for b in list_res.json()['beds'] if b['id'] == str(self.icu_bed.id)
+        )
+        self.assertEqual(listed_bed['status'], Bed.BedStatus.HELD)
+        self.assertEqual(listed_bed['heldBy'], 'nurse_hosp001')
+        self.assertEqual(listed_bed['version'], 2)
 
         # Unexpired hold rejects second staff member with 409 Conflict
         conflict_res = self.client.post(hold_url, **doctor_headers)

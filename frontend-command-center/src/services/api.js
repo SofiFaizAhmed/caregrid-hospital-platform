@@ -49,6 +49,13 @@ async function requestJson(path, options = {}) {
       )
     }
 
+    if (response.status === 409) {
+      throw new ApiError(
+        detail || 'This bed was just updated by another clinician.',
+        { status: 409, type: 'conflict' }
+      )
+    }
+
     throw new ApiError(
       detail ||
         `CareGrid Core API returned HTTP ${response.status} (${response.statusText || 'request failed'}).`,
@@ -159,6 +166,30 @@ export async function fetchCityAvailability(signal) {
   ) {
     throw new ApiError(
       'City availability endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Atomically place a 15-minute hold on an available or expired-hold bed.
+ * Returns { id, bedNumber, wardName, wardType, status, heldBy, holdExpiresAt, version }.
+ */
+export async function holdHospitalBed(bedId, accessToken) {
+  const encodedId = encodeURIComponent(bedId)
+  const data = await requestJson(`/api/core/beds/${encodedId}/hold`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+  })
+
+  if (!data || typeof data.id !== 'string' || typeof data.status !== 'string') {
+    throw new ApiError(
+      'Bed hold endpoint returned an unexpected response.',
       { status: 500, type: 'server' }
     )
   }

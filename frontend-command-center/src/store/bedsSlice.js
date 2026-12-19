@@ -3,6 +3,7 @@ import {
   ApiError,
   fetchCityAvailability,
   fetchHospitalBeds,
+  holdHospitalBed,
 } from '../services/api.js'
 import { logout } from './authSlice.js'
 
@@ -12,6 +13,8 @@ const initialState = {
   status: 'idle', // 'idle' | 'loading' | 'succeeded' | 'failed'
   error: null,
   lastUpdated: null,
+  holdingBedId: null,
+  actionFeedback: null, // { type: 'success' | 'conflict' | 'error', message: string } | null
 }
 
 export const loadHospitalBeds = createAsyncThunk(
@@ -53,10 +56,52 @@ export const loadCityOverview = createAsyncThunk(
   }
 )
 
+export const holdBed = createAsyncThunk(
+  'beds/holdBed',
+  async (bedId, { getState, dispatch, rejectWithValue }) => {
+    const state = getState()
+    const accessToken = state.auth.accessToken
+    if (!accessToken) {
+      return rejectWithValue({
+        status: 401,
+        message: 'Your session expired. Please sign in again.',
+      })
+    }
+
+    try {
+      return await holdHospitalBed(bedId, accessToken)
+    } catch (error) {
+      if (error instanceof ApiError) {
+        if (error.status === 409) {
+          const hospitalCode =
+            state.beds.hospitalData?.hospitalCode ||
+            state.auth.user?.hospitalCode
+          if (hospitalCode) {
+            dispatch(loadHospitalBeds(hospitalCode))
+          }
+        }
+        return rejectWithValue({
+          status: error.status,
+          message: error.message,
+        })
+      }
+
+      return rejectWithValue({
+        status: 0,
+        message: 'Unable to place a hold on this bed right now.',
+      })
+    }
+  }
+)
+
 const bedsSlice = createSlice({
   name: 'beds',
   initialState,
-  reducers: {},
+  reducers: {
+    clearActionFeedback(state) {
+      state.actionFeedback = null
+    },
+  },
   extraReducers: (builder) => {
     builder
       // Multi-tenant hygiene: clear all hospital/city records immediately on sign-out.
@@ -99,7 +144,52 @@ const bedsSlice = createSlice({
         state.status = 'failed'
         state.error = action.payload || 'Unable to load citywide availability.'
       })
+
+      .addCase(holdBed.pending, (state, action) => {
+        state.holdingBedId = action.meta.arg
+        state.actionFeedback = null
+      })
+      .addCase(holdBed.fulfilled, (state, action) => {
+        const updated = action.payload
+        state.holdingBedId = null
+
+        if (state.hospitalData && Array.isArray(state.hospitalData.beds)) {
+          const match = state.hospitalData.beds.find(
+            (bed) => bed.id === updated.id
+          )
+          if (match) {
+            match.status = updated.status
+            match.holdExpiresAt = updated.holdExpiresAt
+            match.version = updated.version
+            match.heldBy = updated.heldBy
+          }
+        }
+
+        state.lastUpdated = new Date().toISOString()
+        state.actionFeedback = {
+          type: 'success',
+          message: `Bed ${updated.bedNumber} held for 15 minutes (v${updated.version}).`,
+        }
+      })
+      .addCase(holdBed.rejected, (state, action) => {
+        state.holdingBedId = null
+        const status = action.payload?.status
+        const detail = action.payload?.message
+
+        if (status === 409) {
+          state.actionFeedback = {
+            type: 'conflict',
+            message: `${detail || 'Another clinician already locked or occupied this bed.'} Grid refreshed with latest PostgreSQL state.`,
+          }
+        } else {
+          state.actionFeedback = {
+            type: 'error',
+            message: detail || 'Unable to place a hold on this bed.',
+          }
+        }
+      })
   },
 })
 
+export const { clearActionFeedback } = bedsSlice.actions
 export default bedsSlice.reducer
