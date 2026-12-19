@@ -26,7 +26,10 @@ async function requestJson(path, options = {}) {
 
   try {
     response = await fetch(url, options)
-  } catch {
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      throw error
+    }
     throw new ApiError(
       `Unable to reach the CareGrid Core API at ${API_BASE_URL}. Confirm the backend server is running and try again.`,
       { status: 0, type: 'network' }
@@ -109,4 +112,56 @@ export async function fetchCurrentStaff(accessToken) {
     role: data.role ?? null,
     hospitalCode: data.hospitalCode ?? null,
   }
+}
+
+/**
+ * Fetch individual beds for one hospital (strictly scoped server-side by JWT/RBAC).
+ * Returns { hospitalCode, beds }.
+ */
+export async function fetchHospitalBeds(hospitalCode, accessToken, signal) {
+  const encodedCode = encodeURIComponent(hospitalCode)
+  const data = await requestJson(`/api/core/hospitals/${encodedCode}/beds`, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    signal,
+  })
+
+  if (!data || !Array.isArray(data.beds)) {
+    throw new ApiError(
+      'Hospital beds endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Fetch public citywide hospital availability totals for CITY_AUTHORITY oversight.
+ * Returns { updatedAt, hospitals }.
+ */
+export async function fetchCityAvailability(signal) {
+  const data = await requestJson('/api/core/public/city-availability', {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+    },
+    signal,
+  })
+
+  if (
+    !data ||
+    typeof data.updatedAt !== 'string' ||
+    !Array.isArray(data.hospitals)
+  ) {
+    throw new ApiError(
+      'City availability endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
 }
