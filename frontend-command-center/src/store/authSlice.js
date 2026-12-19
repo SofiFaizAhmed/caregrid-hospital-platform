@@ -2,7 +2,7 @@ import { createAsyncThunk, createSlice } from '@reduxjs/toolkit'
 import { ApiError, fetchCurrentStaff, loginStaff } from '../services/api.js'
 
 const initialState = {
-  // Tokens live strictly in Redux memory (never localStorage or sessionStorage).
+  // Tokens live strictly in Redux memory (never persisted in browser storage).
   accessToken: null,
   refreshToken: null,
   user: null,
@@ -46,6 +46,23 @@ const authSlice = createSlice({
     logout() {
       return initialState
     },
+    setTokens(state, action) {
+      if (action.payload?.accessToken) {
+        state.accessToken = action.payload.accessToken
+      }
+      if (action.payload?.refreshToken) {
+        state.refreshToken = action.payload.refreshToken
+      }
+    },
+    expireSession(state, action) {
+      state.accessToken = null
+      state.refreshToken = null
+      state.user = null
+      state.status = 'error'
+      state.error =
+        action.payload || 'Your session expired. Please sign in again.'
+      state.errorType = 'expired'
+    },
     clearAuthError(state) {
       state.error = null
       state.errorType = null
@@ -81,5 +98,6 @@ const authSlice = createSlice({
   },
 })
 
-export const { logout, clearAuthError } = authSlice.actions
+export const { logout, setTokens, expireSession, clearAuthError } =
+  authSlice.actions
 export default authSlice.reducer

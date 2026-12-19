@@ -6,7 +6,8 @@ import {
   fetchHospitalBeds,
   holdHospitalBed,
 } from '../services/api.js'
-import { logout } from './authSlice.js'
+import { executeWithAuthRefresh } from './authRefresh.js'
+import { expireSession, logout } from './authSlice.js'
 
 const initialState = {
   hospitalData: null, // { hospitalCode, beds: [...] }
@@ -21,14 +22,11 @@ const initialState = {
 
 export const loadHospitalBeds = createAsyncThunk(
   'beds/loadHospitalBeds',
-  async (hospitalCode, { getState, signal, rejectWithValue }) => {
-    const accessToken = getState().auth.accessToken
-    if (!accessToken) {
-      return rejectWithValue('Your session expired. Please sign in again.')
-    }
-
+  async (hospitalCode, { getState, dispatch, signal, rejectWithValue }) => {
     try {
-      return await fetchHospitalBeds(hospitalCode, accessToken, signal)
+      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
+        fetchHospitalBeds(hospitalCode, token, signal)
+      )
     } catch (error) {
       if (error?.name === 'AbortError' || signal.aborted) {
         throw error
@@ -61,21 +59,17 @@ export const loadCityOverview = createAsyncThunk(
 export const holdBed = createAsyncThunk(
   'beds/holdBed',
   async (bedId, { getState, dispatch, rejectWithValue }) => {
-    const state = getState()
-    const accessToken = state.auth.accessToken
-    if (!accessToken) {
-      return rejectWithValue({
-        status: 401,
-        type: 'credentials',
-        message: 'Your session expired. Please sign in again.',
-      })
-    }
-
     try {
-      return await holdHospitalBed(bedId, accessToken)
+      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
+        holdHospitalBed(bedId, token)
+      )
     } catch (error) {
+      if (error?.name === 'AbortError') {
+        throw error
+      }
       if (error instanceof ApiError) {
         if (error.status === 409) {
+          const state = getState()
           const hospitalCode =
             state.beds.hospitalData?.hospitalCode ||
             state.auth.user?.hospitalCode
@@ -105,26 +99,23 @@ export const admitPatientThunk = createAsyncThunk(
     { bedId, patientReference, idempotencyKey },
     { getState, dispatch, rejectWithValue }
   ) => {
-    const state = getState()
-    const accessToken = state.auth.accessToken
-    if (!accessToken) {
-      return rejectWithValue({
-        status: 401,
-        type: 'credentials',
-        message: 'Your session expired. Please sign in again.',
-      })
-    }
-
     try {
-      return await admitPatient({
-        bedId,
-        patientReference,
-        idempotencyKey,
-        accessToken,
-      })
+      // Retry on 401 closes over the exact same idempotencyKey for safe deduplication.
+      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
+        admitPatient({
+          bedId,
+          patientReference,
+          idempotencyKey,
+          accessToken: token,
+        })
+      )
     } catch (error) {
+      if (error?.name === 'AbortError') {
+        throw error
+      }
       if (error instanceof ApiError) {
         if (error.status === 409) {
+          const state = getState()
           const hospitalCode =
             state.beds.hospitalData?.hospitalCode ||
             state.auth.user?.hospitalCode
@@ -158,8 +149,9 @@ const bedsSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
-      // Multi-tenant hygiene: clear all hospital/city records immediately on sign-out.
+      // Multi-tenant hygiene: clear all hospital/city records immediately on sign-out or expiry.
       .addCase(logout, () => initialState)
+      .addCase(expireSession, () => initialState)
 
       .addCase(loadHospitalBeds.pending, (state) => {
         state.status = 'loading'

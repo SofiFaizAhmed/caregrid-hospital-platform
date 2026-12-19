@@ -245,3 +245,30 @@ export async function admitPatient({
     replayed: status === 200,
   }
 }
+
+/**
+ * Exchange a valid refresh JWT for a fresh access JWT (and optional rotated refresh JWT).
+ * Returns { access, refresh }.
+ */
+export async function refreshAccessToken(refreshToken) {
+  const data = await requestJson('/api/core/auth/refresh', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ refresh: refreshToken }),
+  })
+
+  if (!data || typeof data.access !== 'string') {
+    throw new ApiError(
+      'Token refresh endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return {
+    access: data.access,
+    refresh: typeof data.refresh === 'string' ? data.refresh : null,
+  }
+}
