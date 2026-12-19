@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
+import { admitPatientThunk } from '../store/bedsSlice.js'
+import AdmissionModal from './AdmissionModal.jsx'
 
 const BED_MANAGEMENT_ROLES = new Set([
   'TRIAGE_NURSE',
@@ -62,14 +64,18 @@ function BedGrid({
   userRole,
   currentUsername,
   holdingBedId,
+  admittingBedId,
   actionFeedback,
   onHoldBed,
+  onAdmitPatient,
   onDismissFeedback,
 }) {
   const [wardFilter, setWardFilter] = useState('ALL')
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [searchQuery, setSearchQuery] = useState('')
   const [nowMs, setNowMs] = useState(() => Date.now())
+  const [selectedBedForAdmit, setSelectedBedForAdmit] = useState(null)
+  const [modalError, setModalError] = useState(null)
 
   const canManageBeds = BED_MANAGEMENT_ROLES.has(userRole)
 
@@ -146,6 +152,43 @@ function BedGrid({
     setSearchQuery('')
   }
 
+  function handleOpenAdmitModal(bed) {
+    setModalError(null)
+    setSelectedBedForAdmit(bed)
+  }
+
+  function handleCloseAdmitModal() {
+    if (admittingBedId) {
+      return
+    }
+    setModalError(null)
+    setSelectedBedForAdmit(null)
+  }
+
+  async function handleConfirmAdmission({ bedId, patientReference, idempotencyKey }) {
+    setModalError(null)
+    const resultAction = await onAdmitPatient({
+      bedId,
+      patientReference,
+      idempotencyKey,
+    })
+
+    if (admitPatientThunk.fulfilled.match(resultAction)) {
+      setSelectedBedForAdmit(null)
+      return
+    }
+
+    if (resultAction.payload?.status === 409) {
+      setSelectedBedForAdmit(null)
+      return
+    }
+
+    setModalError(
+      resultAction.payload?.message ||
+        'Unable to complete patient admission. You can safely retry.'
+    )
+  }
+
   return (
     <div aria-busy={isRefreshing}>
       <div className="d-flex flex-column flex-md-row align-items-md-end justify-content-between gap-3 mb-4">
@@ -154,8 +197,8 @@ function BedGrid({
             Hospital Bed Grid — {hospitalCode}
           </h1>
           <p className="text-secondary small mb-0">
-            Live bed state from PostgreSQL with atomic 15-minute holds. Admit
-            Patient workflow arrives in M3-Step 4.
+            Live bed state from PostgreSQL with atomic 15-minute holds and
+            idempotent patient admissions.
           </p>
         </div>
 
@@ -368,8 +411,13 @@ function BedGrid({
               : 0
             const remainingMs = isHeld ? expiresMs - nowMs : 0
             const isHoldExpired = isHeld && (!bed.holdExpiresAt || remainingMs <= 0)
+            const isHeldByCaller =
+              isHeld && !isHoldExpired && bed.heldBy === currentUsername
             const canHoldThisBed =
               canManageBeds && (bed.status === 'AVAILABLE' || isHoldExpired)
+            const canAdmitThisBed =
+              canManageBeds &&
+              (bed.status === 'AVAILABLE' || isHeldByCaller || isHoldExpired)
             const isHoldingThisBed = holdingBedId === bed.id
             const heldByLabel =
               bed.heldBy && bed.heldBy === currentUsername
@@ -427,28 +475,40 @@ function BedGrid({
                       )}
                     </div>
 
-                    {canHoldThisBed && (
-                      <div className="mt-auto pt-2">
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-primary w-100 fw-semibold d-flex align-items-center justify-content-center gap-2"
-                          onClick={() => onHoldBed(bed.id)}
-                          disabled={isHoldingThisBed}
-                        >
-                          {isHoldingThisBed && (
-                            <span
-                              className="spinner-border spinner-border-sm"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <span>
-                            {isHoldingThisBed
-                              ? 'Holding...'
-                              : isHoldExpired
-                                ? 'Reclaim Hold (15m)'
-                                : 'Hold Bed (15m)'}
-                          </span>
-                        </button>
+                    {(canHoldThisBed || canAdmitThisBed) && (
+                      <div className="mt-auto pt-2 d-flex flex-column gap-2">
+                        {canHoldThisBed && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-primary w-100 fw-semibold d-flex align-items-center justify-content-center gap-2"
+                            onClick={() => onHoldBed(bed.id)}
+                            disabled={isHoldingThisBed}
+                          >
+                            {isHoldingThisBed && (
+                              <span
+                                className="spinner-border spinner-border-sm"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>
+                              {isHoldingThisBed
+                                ? 'Holding...'
+                                : isHoldExpired
+                                  ? 'Reclaim Hold (15m)'
+                                  : 'Hold Bed (15m)'}
+                            </span>
+                          </button>
+                        )}
+                        {canAdmitThisBed && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary w-100 fw-semibold"
+                            onClick={() => handleOpenAdmitModal(bed)}
+                            disabled={isHoldingThisBed}
+                          >
+                            Admit Patient
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -457,6 +517,17 @@ function BedGrid({
             )
           })}
         </div>
+      )}
+
+      {selectedBedForAdmit && (
+        <AdmissionModal
+          key={selectedBedForAdmit.id}
+          bed={selectedBedForAdmit}
+          isSubmitting={admittingBedId === selectedBedForAdmit.id}
+          submitError={modalError}
+          onConfirm={handleConfirmAdmission}
+          onClose={handleCloseAdmitModal}
+        />
       )}
     </div>
   )

@@ -20,7 +20,7 @@ async function parseJsonSafely(response) {
   }
 }
 
-async function requestJson(path, options = {}) {
+async function requestJsonWithMeta(path, options = {}) {
   const url = `${API_BASE_URL}${path}`
   let response
 
@@ -41,6 +41,13 @@ async function requestJson(path, options = {}) {
   if (!response.ok) {
     const detail =
       data && typeof data.detail === 'string' ? data.detail : null
+
+    if (response.status === 400) {
+      throw new ApiError(
+        detail || 'Please check the submitted details and try again.',
+        { status: 400, type: 'validation' }
+      )
+    }
 
     if (response.status === 401) {
       throw new ApiError(
@@ -63,6 +70,11 @@ async function requestJson(path, options = {}) {
     )
   }
 
+  return { data, status: response.status }
+}
+
+async function requestJson(path, options = {}) {
+  const { data } = await requestJsonWithMeta(path, options)
   return data
 }
 
@@ -195,4 +207,41 @@ export async function holdHospitalBed(bedId, accessToken) {
   }
 
   return data
+}
+
+/**
+ * Idempotently admit a patient onto an available, own-held, or expired-hold bed.
+ * Returns the admission JSON plus `replayed: true` when the server responds 200 OK.
+ */
+export async function admitPatient({
+  bedId,
+  patientReference,
+  idempotencyKey,
+  accessToken,
+}) {
+  const { data, status } = await requestJsonWithMeta('/api/core/admissions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+      'Idempotency-Key': idempotencyKey,
+    },
+    body: JSON.stringify({
+      bedId,
+      patientReference,
+    }),
+  })
+
+  if (!data || typeof data.id !== 'string' || typeof data.bedId !== 'string') {
+    throw new ApiError(
+      'Admissions endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return {
+    ...data,
+    replayed: status === 200,
+  }
 }

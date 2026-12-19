@@ -4,6 +4,7 @@ import BedGrid from '../components/BedGrid.jsx'
 import CityOverview from '../components/CityOverview.jsx'
 import StaffNavbar from '../components/StaffNavbar.jsx'
 import {
+  admitPatientThunk,
   clearActionFeedback,
   holdBed,
   loadCityOverview,
@@ -20,6 +21,7 @@ function DashboardPage() {
     error,
     lastUpdated,
     holdingBedId,
+    admittingBedId,
     actionFeedback,
   } = useSelector((state) => state.beds)
 
@@ -134,8 +136,12 @@ function DashboardPage() {
                 userRole={user?.role}
                 currentUsername={user?.username}
                 holdingBedId={holdingBedId}
+                admittingBedId={admittingBedId}
                 actionFeedback={actionFeedback}
                 onHoldBed={(bedId) => dispatch(holdBed(bedId))}
+                onAdmitPatient={(payload) =>
+                  dispatch(admitPatientThunk(payload))
+                }
                 onDismissFeedback={() => dispatch(clearActionFeedback())}
               />
             ) : null}
@@ -146,7 +152,7 @@ function DashboardPage() {
       <footer className="bg-white border-top py-3 mt-auto">
         <div className="container d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
           <span>CareGrid Staff Command Center</span>
-          <span>Live Core API · Atomic Bed Hold enabled (M3-Step 3)</span>
+          <span>Live Core API · Atomic Hold &amp; Idempotent Admit (M3-Step 4)</span>
         </div>
       </footer>
     </div>
