@@ -1,0 +1,18 @@
+/* Minimal base styles complementing Bootstrap 5.3.9 (loaded via CDN). */
+body {
+  background-color: #f4f7fb;
+  color: #1f2937;
+  min-height: 100vh;
+}
+
+.login-card {
+  max-width: 28rem;
+  width: 100%;
+}
+
+.status-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  flex-shrink: 0;
+}

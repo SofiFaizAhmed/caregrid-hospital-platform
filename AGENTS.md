@@ -189,7 +189,24 @@ Execute **only one step per user request**, verify live, and pause for review:
 
 ---
 
-## 6. Archived Reference: Initial Portal Kickoff Prompt
+## 6. Active Milestone 3: `frontend-command-center/`
+
+### Approved Tech Stack (Do Not Add Unapproved Packages)
+- **Approved npm packages:** `@reduxjs/toolkit`, `react-redux`, `react-router-dom` (plus Vite + React template defaults).
+- **Bootstrap 5.3.9:** Loaded via verified **Bootstrap 5.3.9 CSS CDN `<link>` with SRI hash** (matching `public-status-portal/index.html`).
+- **Dev server port:** `http://localhost:5174` (`strictPort: true` in `vite.config.js`).
+- **Auth token storage:** In-memory Redux state **only** (never `localStorage` or `sessionStorage`).
+
+### Incremental Build Order (Milestone 3)
+Execute **only one step per user request**, verify live, and pause for review:
+
+| Step | Scope | Verified Result |
+| :-: | :--- | :--- |
+| **M3-Step 1** | Scaffold `frontend-command-center/` + Redux Toolkit auth store + React Router + Staff Login wired to Django JWT | Login works on `localhost:5174`, displays verified `/api/core/auth/me` role & hospital scope |
+
+---
+
+## 7. Archived Reference: Initial Portal Kickoff Prompt
 
 Once you save this file as `AGENTS.md` in `caregrid-hospital-platform/`, paste this exact message into Antigravity:
 
