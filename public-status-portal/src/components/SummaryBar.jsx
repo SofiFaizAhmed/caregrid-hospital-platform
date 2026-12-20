@@ -1,3 +1,4 @@
+import { computeCityBedTotals } from '../utils/bedFeed.js'
 import {
   calculateOccupancyPct,
   getOccupancyTier,
@@ -33,66 +34,46 @@ const TIER_STYLES = {
   },
 }
 
-function isHospitalPaused(hospital) {
-  return Boolean(
-    hospital?.publicStatusPaused === true || hospital?.status === 'PAUSED'
-  )
-}
-
-function getCategoryTotals(hospitals, bedKey) {
-  return hospitals.reduce(
-    (totals, hospital) => {
-      if (isHospitalPaused(hospital)) {
-        return totals
-      }
-      const category = hospital?.beds?.[bedKey]
-      if (category?.available == null || category?.total == null) {
-        return totals
-      }
-      const available = Number(category.available)
-      const total = Number(category.total)
-      if (!Number.isFinite(available) || !Number.isFinite(total)) {
-        return totals
-      }
-
-      return {
-        available: totals.available + available,
-        total: totals.total + total,
-      }
-    },
-    { available: 0, total: 0 }
-  )
-}
-
-function SummaryBar({ hospitals = [] }) {
-  const pausedCount = hospitals.filter(isHospitalPaused).length
-  const liveCount = hospitals.length - pausedCount
+function SummaryBar({ hospitals = [], isStale = false }) {
+  const totals = computeCityBedTotals(hospitals)
+  const { liveHospitalCount, pausedHospitalCount } = totals
 
   return (
     <section className="mb-4" aria-labelledby="summary-heading">
       <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-3">
-        <h2 id="summary-heading" className="h5 fw-bold mb-0">
-          City-Wide Bed Summary
-        </h2>
+        <div className="d-flex align-items-center gap-2">
+          <h2 id="summary-heading" className="h5 fw-bold mb-0">
+            City-Wide Bed Summary
+          </h2>
+          {isStale && (
+            <span className="badge rounded-pill border bg-warning-subtle text-warning-emphasis border-warning-subtle">
+              Stale snapshot
+            </span>
+          )}
+        </div>
         <span className="text-secondary small">
-          {pausedCount > 0
-            ? `${liveCount} of ${hospitals.length} hospitals reporting live (${pausedCount} paused)`
-            : `Aggregated across ${hospitals.length} ${
-                hospitals.length === 1 ? 'hospital' : 'hospitals'
+          {pausedHospitalCount > 0
+            ? `${liveHospitalCount} of ${hospitals.length} hospitals reporting live (${pausedHospitalCount} paused)`
+            : `Aggregated across ${liveHospitalCount} ${
+                liveHospitalCount === 1 ? 'hospital' : 'hospitals'
               }`}
         </span>
       </div>
 
       <div className="row g-3">
         {BED_CATEGORIES.map(({ key, label, description }) => {
-          const { available, total } = getCategoryTotals(hospitals, key)
+          const { available, total } = totals[key]
           const occupancyPct = calculateOccupancyPct(available, total)
           const tier = getOccupancyTier(occupancyPct, total)
           const status = TIER_STYLES[tier]
 
           return (
             <div key={key} className="col-12 col-md-4">
-              <article className="card border-0 shadow-sm h-100">
+              <article
+                className={`card shadow-sm h-100 ${
+                  isStale ? 'border border-warning-subtle' : 'border-0'
+                }`}
+              >
                 <div className="card-body d-flex flex-column">
                   <div className="d-flex align-items-start justify-content-between gap-2 mb-2">
                     <div>

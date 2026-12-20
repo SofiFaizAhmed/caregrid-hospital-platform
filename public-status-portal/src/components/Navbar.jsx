@@ -6,16 +6,27 @@ const STATUS_BADGE_MAP = {
     dotClass: 'bg-secondary',
   },
   live: {
-    label: 'Live API Connected',
+    label: 'Live • Auto-refreshing every 15s',
     wrapperClass:
       'bg-success-subtle text-success-emphasis border-success-subtle',
     dotClass: 'bg-success',
   },
-  fallback: {
-    label: 'Offline Demo Data',
+  stale: {
+    label: 'Stale Data — Retrying',
     wrapperClass:
       'bg-warning-subtle text-warning-emphasis border-warning-subtle',
     dotClass: 'bg-warning',
+  },
+  offline: {
+    label: 'Offline — API Unavailable',
+    wrapperClass: 'bg-danger-subtle text-danger-emphasis border-danger-subtle',
+    dotClass: 'bg-danger',
+  },
+  demo: {
+    label: 'Demo Mode (Fictional)',
+    wrapperClass:
+      'bg-primary-subtle text-primary-emphasis border-primary-subtle',
+    dotClass: 'bg-primary',
   },
 }
 

@@ -1,15 +1,14 @@
 import { useState } from 'react'
 import HospitalCard from './HospitalCard.jsx'
+import { isHospitalPaused } from '../utils/bedFeed.js'
 
 const DEFAULT_SORT = 'distance'
 
-function isHospitalPaused(hospital) {
-  return Boolean(
-    hospital?.publicStatusPaused === true || hospital?.status === 'PAUSED'
-  )
-}
-
-function HospitalList({ hospitals = [] }) {
+function HospitalList({
+  hospitals = [],
+  serverUpdatedAt = null,
+  isStale = false,
+}) {
   const [searchQuery, setSearchQuery] = useState('')
   const [icuOnly, setIcuOnly] = useState(false)
   const [sortBy, setSortBy] = useState(DEFAULT_SORT)
@@ -174,7 +173,11 @@ function HospitalList({ hospitals = [] }) {
         <div className="row g-3">
           {sortedHospitals.map((hospital) => (
             <div key={hospital.id} className="col-12 col-md-6 col-lg-4">
-              <HospitalCard hospital={hospital} />
+              <HospitalCard
+                hospital={hospital}
+                serverUpdatedAt={serverUpdatedAt}
+                isStale={isStale}
+              />
             </div>
           ))}
         </div>

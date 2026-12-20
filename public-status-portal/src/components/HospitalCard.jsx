@@ -1,4 +1,8 @@
 import {
+  formatPortalTimestamp,
+  isHospitalPaused,
+} from '../utils/bedFeed.js'
+import {
   calculateOccupancyPct,
   deriveHospitalStatus,
   getOccupancyTier,
@@ -71,7 +75,7 @@ function getBedRowStyle(available, total) {
 const DEFAULT_PAUSE_NOTICE =
   'Availability temporarily paused — please contact the hospital directly to confirm.'
 
-function HospitalCard({ hospital }) {
+function HospitalCard({ hospital, serverUpdatedAt = null, isStale = false }) {
   const {
     name,
     area,
@@ -80,26 +84,21 @@ function HospitalCard({ hospital }) {
     beds,
     avgOpdWaitMins,
     status,
-    publicStatusPaused,
     publicNotice,
     publicPausedAt,
+    lastUpdated,
   } = hospital
 
-  const isPaused = Boolean(publicStatusPaused === true || status === 'PAUSED')
+  const isPaused = isHospitalPaused(hospital)
   const telHref = `tel:${String(emergencyPhone ?? '').replace(/[^\d+]/g, '')}`
 
   if (isPaused) {
-    const pausedTime = publicPausedAt
-      ? new Date(publicPausedAt).toLocaleTimeString(undefined, {
-          hour: '2-digit',
-          minute: '2-digit',
-        })
-      : null
+    const pausedTime = formatPortalTimestamp(publicPausedAt)
 
     return (
       <article
         className="card shadow-sm h-100 border border-warning-subtle"
-        aria-label={`${name}, availability paused`}
+        aria-label={`${name}, availability paused${isStale ? ', stale snapshot' : ''}`}
       >
         <div className="card-body d-flex flex-column gap-3">
           <div className="d-flex align-items-start justify-content-between gap-2">
@@ -109,9 +108,16 @@ function HospitalCard({ hospital }) {
                 {area} &middot; {distanceKm} km away
               </p>
             </div>
-            <span className="badge rounded-pill border flex-shrink-0 bg-warning-subtle text-warning-emphasis border-warning-subtle">
-              Availability Paused
-            </span>
+            <div className="d-flex flex-column align-items-end gap-1 flex-shrink-0">
+              <span className="badge rounded-pill border bg-warning-subtle text-warning-emphasis border-warning-subtle">
+                Availability Paused
+              </span>
+              {isStale && (
+                <span className="badge rounded-pill border bg-secondary-subtle text-secondary-emphasis border-secondary-subtle">
+                  Stale
+                </span>
+              )}
+            </div>
           </div>
 
           <div
@@ -149,13 +155,19 @@ function HospitalCard({ hospital }) {
   const statusMeta = STATUS_STYLES[effectiveStatus] ?? UNKNOWN_STATUS
   const icuAvailable = Number(beds?.icu?.available ?? 0)
   const isIcuFull = icuAvailable === 0
+  const formattedHospitalTime = formatPortalTimestamp(lastUpdated)
+  const formattedSnapshotTime = formatPortalTimestamp(serverUpdatedAt)
+
+  const borderClass = isStale
+    ? 'border border-warning-subtle'
+    : isIcuFull
+      ? 'border border-danger-subtle'
+      : 'border-0'
 
   return (
     <article
-      className={`card shadow-sm h-100 ${
-        isIcuFull ? 'border border-danger-subtle' : 'border-0'
-      }`}
-      aria-label={`${name}, status ${statusMeta.label}`}
+      className={`card shadow-sm h-100 ${borderClass}`}
+      aria-label={`${name}, status ${statusMeta.label}${isStale ? ', stale snapshot' : ''}`}
     >
       <div className="card-body d-flex flex-column gap-3">
         <div className="d-flex align-items-start justify-content-between gap-2">
@@ -165,11 +177,16 @@ function HospitalCard({ hospital }) {
               {area} &middot; {distanceKm} km away
             </p>
           </div>
-          <span
-            className={`badge rounded-pill border flex-shrink-0 ${statusMeta.badgeClass}`}
-          >
-            {statusMeta.label}
-          </span>
+          <div className="d-flex flex-column align-items-end gap-1 flex-shrink-0">
+            <span className={`badge rounded-pill border ${statusMeta.badgeClass}`}>
+              {statusMeta.label}
+            </span>
+            {isStale && (
+              <span className="badge rounded-pill border bg-warning-subtle text-warning-emphasis border-warning-subtle">
+                Stale
+              </span>
+            )}
+          </div>
         </div>
 
         <ul className="list-unstyled d-flex flex-column gap-2 mb-0">
@@ -215,19 +232,33 @@ function HospitalCard({ hospital }) {
           })}
         </ul>
 
-        <div className="mt-auto pt-2 border-top d-flex flex-wrap align-items-center justify-content-between gap-2">
-          <span className="small text-secondary">
-            Avg OPD wait:{' '}
-            <strong className="text-dark">{avgOpdWaitMins} mins</strong>
-          </span>
+        <div className="mt-auto pt-2 border-top d-flex flex-column gap-2">
+          <div className="d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <span className="small text-secondary">
+              Avg OPD wait:{' '}
+              <strong className="text-dark">{avgOpdWaitMins} mins</strong>
+            </span>
 
-          <a
-            href={telHref}
-            className="btn btn-sm btn-outline-primary fw-semibold"
-            aria-label={`Call emergency desk for ${name} at ${emergencyPhone}`}
-          >
-            {emergencyPhone}
-          </a>
+            <a
+              href={telHref}
+              className="btn btn-sm btn-outline-primary fw-semibold"
+              aria-label={`Call emergency desk for ${name} at ${emergencyPhone}`}
+            >
+              {emergencyPhone}
+            </a>
+          </div>
+
+          {formattedHospitalTime ? (
+            <p className="small text-secondary mb-0">
+              Hospital updated:{' '}
+              <span className="text-dark">{formattedHospitalTime}</span>
+            </p>
+          ) : formattedSnapshotTime ? (
+            <p className="small text-secondary mb-0">
+              Server snapshot:{' '}
+              <span className="text-dark">{formattedSnapshotTime}</span>
+            </p>
+          ) : null}
         </div>
       </div>
     </article>

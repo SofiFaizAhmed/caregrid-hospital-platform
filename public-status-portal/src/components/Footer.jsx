@@ -1,35 +1,55 @@
-function Footer({ dataSource = 'fallback' }) {
-  const isLive = dataSource === 'live'
-  const isLoading = dataSource === 'loading'
+const FOOTER_META = {
+  live: {
+    badgeText: 'Live Bed & OPD Token Data',
+    badgeClass:
+      'bg-success-subtle text-success-emphasis border border-success-subtle',
+    description:
+      'Hospital bed counts refresh automatically every 15 seconds while this tab is visible, fetched live from the CareGrid Core API.',
+  },
+  loading: {
+    badgeText: 'Connecting to CareGrid Core API',
+    badgeClass:
+      'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
+    description:
+      'Attempting to load hospital bed availability from the CareGrid Core API.',
+  },
+  stale: {
+    badgeText: 'Stale Bed Snapshot',
+    badgeClass:
+      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+    description:
+      'The latest refresh failed, so the last known live bed snapshot is displayed with its timestamps. Confirm directly with the hospital before traveling.',
+  },
+  offline: {
+    badgeText: 'Live Bed Feed Unavailable',
+    badgeClass:
+      'bg-danger-subtle text-danger-emphasis border border-danger-subtle',
+    description:
+      'Live bed counts cannot be reached right now and sample data is never shown automatically. Please contact hospitals directly.',
+  },
+  demo: {
+    badgeText: 'Demo Mode — Fictional Sample Data',
+    badgeClass:
+      'bg-primary-subtle text-primary-emphasis border border-primary-subtle',
+    description:
+      'Live polling is paused while viewing fictional sample bed data. OPD token lookup still queries the live API independently.',
+  },
+}
 
-  const badgeText = isLive
-    ? 'Live Bed & OPD Token Data'
-    : isLoading
-      ? 'Connecting to CareGrid Core API'
-      : 'Offline Demo Bed Data'
-
-  const badgeClass = isLive
-    ? 'bg-success-subtle text-success-emphasis border border-success-subtle'
-    : isLoading
-      ? 'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle'
-      : 'bg-warning-subtle text-warning-emphasis border border-warning-subtle'
-
-  const description = isLive
-    ? 'Hospital bed counts and OPD token status lookups are fetched live from the CareGrid Core API (PostgreSQL).'
-    : isLoading
-      ? 'Attempting to load real-time hospital bed availability from the CareGrid Core API.'
-      : 'The CareGrid Core API is currently unreachable for bed counts, so offline demo bed data is shown. Live OPD token lookup reports unavailability honestly without mock fallback.'
+function Footer({ dataSource = 'loading' }) {
+  const meta = FOOTER_META[dataSource] || FOOTER_META.loading
 
   return (
     <footer className="bg-white border-top mt-auto py-4">
       <div className="container">
         <div className="d-flex flex-column flex-md-row align-items-start align-items-md-center justify-content-between gap-3">
           <div>
-            <span className={`badge rounded-pill mb-2 ${badgeClass}`}>
-              {badgeText}
+            <span className={`badge rounded-pill mb-2 ${meta.badgeClass}`}>
+              {meta.badgeText}
             </span>
             <p className="text-secondary small mb-0">
-              {description} Do not rely on this screen for medical emergencies.
+              {meta.description} Do not rely on this screen for medical
+              emergencies.
             </p>
           </div>
 
