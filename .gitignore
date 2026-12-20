@@ -5,5 +5,14 @@ dist/
 build/
 __pycache__/
 .venv/
+
+# Environment & local secrets (never commit real values)
 .env
-.env.local
+.env.*
+services/hospital-core-service/.env*
+public-status-portal/.env*
+frontend-command-center/.env*
+
+# Keep template files tracked in Git
+!.env.example
+!**/.env.example
