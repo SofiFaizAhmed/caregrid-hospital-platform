@@ -1,13 +1,14 @@
+# Local containerized development stack only — NOT for production deployment.
 services:
-  postgres:
+  db:
     image: postgres:16-alpine
-    container_name: caregrid-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-caregrid_core}
+      POSTGRES_USER: ${POSTGRES_USER:-caregrid_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_dev_fictional_db_password}
     ports:
+      # Host port 5433 avoids colliding with any native macOS Postgres on 5432.
       - "${POSTGRES_HOST_PORT:-5433}:5432"
     volumes:
       - caregrid_pgdata:/var/lib/postgresql/data
@@ -16,6 +17,53 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  backend:
+    build:
+      context: ./services/hospital-core-service
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-caregrid_core}
+      POSTGRES_USER: ${POSTGRES_USER:-caregrid_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_dev_fictional_db_password}
+      # Inside the Compose network, Postgres is reachable as db:5432 (not host:5433).
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-local-dev-fictional-secret-key-not-for-production}
+      DJANGO_DEBUG: "True"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend
+      CORS_ALLOWED_ORIGINS: http://localhost:5173,http://localhost:5174
+    ports:
+      - "8000:8000"
+    # Keep seed_caregrid explicit/manual instead of auto-seeding on every boot.
+    command: sh -c "python manage.py migrate --noinput && python manage.py runserver 0.0.0.0:8000 --noreload"
+
+  public-portal:
+    build:
+      context: ./public-status-portal
+      args:
+        VITE_API_BASE_URL: http://localhost:8000
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "5173:80"
+
+  command-center:
+    build:
+      context: ./frontend-command-center
+      args:
+        VITE_API_BASE_URL: http://localhost:8000
+        VITE_IDLE_TIMEOUT_MS: "300000"
+        VITE_IDLE_WARNING_MS: "60000"
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "5174:80"
 
 volumes:
   caregrid_pgdata:
