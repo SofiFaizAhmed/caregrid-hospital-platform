@@ -40,15 +40,15 @@ You are acting as a **coding mentor and pair programmer** for a B.Tech CSE stude
 ### Monorepo Map (`caregrid-hospital-platform/`)
 ```text
 caregrid-hospital-platform/
+├── .github/workflows/ci.yml         # [ACTIVE] GitHub Actions CI (Django+PG16, Public Portal, Command Center)
 ├── AGENTS.md                        # This architecture & mentor rules spec
-├── docs/
-│   ├── architecture/                # ADRs & Mermaid diagrams
-│   └── LEARNING_LOG.md              # 2-line daily session notes
-├── public-status-portal/            # [V1 COMPLETE] Public mobile-first bed & token portal (React + Vite + Bootstrap 5 CDN)
-├── frontend-command-center/         # [LATER] Authenticated Staff & City SPA (React + Redux Toolkit)
+├── docker-compose.yml               # Local PostgreSQL 16 container (host 5433 → container 5432)
+├── .env.example                     # Committed env template (placeholders only)
+├── public-status-portal/            # [LIVE] Public mobile-first bed & OPD token portal (React + Vite + Bootstrap 5 CDN)
+├── frontend-command-center/         # [LIVE] Authenticated Staff & City SPA (React + Redux Toolkit + Router)
 ├── services/
-│   ├── hospital-core-service/       # [ACTIVE NOW] Django + DRF + PostgreSQL (ACID bed locking, RBAC, inventory)
-│   ├── realtime-queue-service/      # [LATER] Node.js + Express + Socket.IO + MongoDB (live OPD queue, audit logs)
+│   ├── hospital-core-service/       # [ACTIVE] Django + DRF + SimpleJWT + PostgreSQL (beds, admissions, OPD queue, audit)
+│   ├── realtime-queue-service/      # [LATER] Node.js + Express + Socket.IO + MongoDB (WebSocket fan-out)
 │   ├── ml-triage-service/           # [LATER] Python + Flask + M/M/c + Scikit-Learn (wait-time & triage prediction)
 │   └── alert-worker-fn/             # [LATER] Serverless surge/stockout alert worker
 ├── scripts/                         # [LATER] Synthetic city load simulator & k6 benchmarks
@@ -58,24 +58,24 @@ caregrid-hospital-platform/
 ### High-Level Architecture (Mermaid)
 ```mermaid
 flowchart LR
-    PUB["Public Status Portal (React + Vite + Bootstrap 5)"] -->|"REST (Phase 2)"| GW["Nginx API Gateway"]
-    SPA["Staff Command Center (React + Redux)"] -->|"REST + WSS"| GW
-    GW -->|"/api/core/*"| DJ["Hospital Core (Django + PostgreSQL)"]
-    GW -->|"/api/queue/* & /ws"| ND["Real-Time Queue (Node.js + Express + MongoDB)"]
-    GW -->|"/api/ml/*"| FL["ML Wait-Time & Triage (Python + Flask)"]
-    DJ -.->|"Threshold Webhook"| FN["Serverless Alert Worker"]
+    PUB["Public Status Portal (:5173, React + Vite + Bootstrap 5)"] -->|"REST (live)"| DJ["Hospital Core (:8000, Django + DRF + PostgreSQL 16)"]
+    SPA["Staff Command Center (:5174, React + Redux Toolkit)"] -->|"REST + JWT"| DJ
+    GW["Nginx API Gateway (Later)"] -.-> DJ
+    DJ -.-> ND["Real-Time Queue (Later: Node.js + Socket.IO)"]
+    DJ -.-> FL["ML Triage Service (Later: Python + Flask)"]
+    DJ -.-> FN["Alert Worker (Later)"]
 ```
 
 ---
 
-## 3. Shared API Data Contracts (Mock Now → Real API Later)
+## 3. Shared API Data Contracts (Live Django Core API)
 
-Design `public-status-portal/src/data/mockData.js` using these **exact JSON shapes** so switching from mock data to live Django + Node.js APIs later requires changing only the data-fetching function, not the UI components.
+All data in this repository is **fictional simulation data**; the platform is not validated or ready for clinical or real-hospital use.
 
 ### A. City Hospital Availability (`GET /api/core/public/city-availability`)
 ```json
 {
-  "updatedAt": "2026-12-18T18:00:00Z",
+  "updatedAt": "2026-12-20T18:00:00Z",
   "hospitals": [
     {
       "id": "hosp-001",
@@ -84,33 +84,39 @@ Design `public-status-portal/src/data/mockData.js` using these **exact JSON shap
       "distanceKm": 2.4,
       "emergencyPhone": "+91-11-2300-1001",
       "beds": {
-        "icu": { "available": 4, "total": 20 },
+        "icu": { "available": 6, "total": 20 },
         "hdu": { "available": 6, "total": 15 },
         "general": { "available": 28, "total": 120 }
       },
       "avgOpdWaitMins": 22,
-      "status": "NORMAL"
+      "status": "NORMAL",
+      "publicStatusPaused": false,
+      "publicNotice": null,
+      "publicPausedAt": null
     }
   ]
 }
 ```
-*Allowed `status` values:* `"NORMAL"` (<75% ICU full), `"HIGH_LOAD"` (75–85% ICU full), `"DIVERSION"` (>85% ICU full or 0 ICU beds).
+*Allowed `status` values:* `"NORMAL"` (<75% ICU full), `"HIGH_LOAD"` (75–85% ICU full), `"DIVERSION"` (>85% ICU full or 0 ICU beds), `"PAUSED"` (public pause switch active; bed `available`/`total` are `null` and `publicNotice` carries the safe public notice).
 
-### B. Public OPD Token Lookup (`GET /api/queue/public/tokens/:tokenCode`)
+### B. Public OPD Token Status (`GET /api/core/public/tokens/:trackingCode`)
+Rate-limited (`60/min` anon throttle), lookup strictly by CSPRNG `tracking_code` (never sequential `display_number`):
 ```json
 {
-  "tokenCode": "OPD-104",
+  "trackingCode": "CG-9Z3C-7M4K",
+  "displayNumber": "GEN-005",
+  "hospitalCode": "hosp-001",
   "hospitalName": "City General Hospital",
-  "department": "General Medicine",
-  "priorityLevel": "ROUTINE",
+  "queueCode": "GEN-OPD",
+  "department": "General Medicine OPD",
   "status": "WAITING",
-  "patientsAhead": 4,
-  "estimatedWaitMins": 25,
-  "predictionSource": "MMC_MODEL",
-  "lastUpdated": "2026-12-18T18:02:00Z"
+  "priority": "EMERGENCY",
+  "patientsAhead": 2,
+  "notice": "Your position may change if other patients need urgent care. Please listen for your token and speak to the reception desk if you need help.",
+  "updatedAt": "2026-12-20T18:02:00Z"
 }
 ```
-*Privacy Rule:* Public responses must **NEVER** include patient names, phone numbers, diagnoses, or internal database IDs—only anonymous token codes and aggregate bed counts.
+*Privacy Rule:* Public responses must **NEVER** include patient names, phone numbers, diagnoses, `patientReference`, `missedCallCount`, staff usernames, or internal database UUIDs — only anonymous token tracking codes, queue position, and aggregate bed counts. No fabricated wait-time estimate is returned by the live token endpoint.
 
 ---
 
@@ -178,14 +184,17 @@ caregrid-hospital-platform/
         └── core/                    # Core API app (healthz, models in M2-Step 2+)
 ```
 
-### Incremental Build Order (Milestone 2)
-Execute **only one step per user request**, verify live, and pause for review:
+### Current Implemented Status (Milestone 2 + OPD + Hardening)
+All backend APIs run in `services/hospital-core-service/` backed by PostgreSQL 16 (53 tests passing locally):
 
-| Step | Scope | Verified Result |
-| :-: | :--- | :--- |
-| **M2-Step 1** | Docker `postgres:16-alpine` + `.env.example` + Django/DRF scaffold + `GET /api/core/healthz` | `healthz` returns HTTP 200 with DB connected on `localhost:8000` |
-| **M2-Step 2** | `Hospital`, `Ward`, and `Bed` models + migrations + idempotent seed script | Seeded PostgreSQL tables matching CareGrid API contracts |
-| **M2-Step 3** | Public read endpoint `GET /api/core/public/city-availability` | Live JSON matching `mockData.js` contract from PostgreSQL |
+| Area | Implemented Capabilities |
+| :--- | :--- |
+| **Core Models & Seed** | `Hospital` (with public pause fields), `Ward`, `Bed` (`AVAILABLE`/`HELD`/`OCCUPIED`/`CLEANING`, `version`, `held_by`, `hold_expires_at`), `StaffProfile` (hospital-scoped RBAC), `Admission` (`discharged_by`, partial unique active-admission constraint), `OpdQueue`, `OpdToken`, `AuditEvent` (append-only app-layer guards) |
+| **Bed Lifecycle APIs** | `GET /hospitals/<code>/beds` (includes `activeAdmissionId` & pause state), `POST /beds/<id>/hold`, `POST /beds/<id>/release-hold`, `POST /admissions` (`Idempotency-Key` validated across fast-path, post-lock re-check, and savepoint recovery), `POST /beds/<id>/discharge` (requires `expectedBedVersion` + `admissionId` or `noActiveAdmissionConfirmed: true`), `POST /beds/<id>/mark-ready` (requires both readiness attestation booleans) |
+| **OPD Queue APIs** | Public `GET /public/tokens/<tracking_code>` (zero-PII, `60/min` `AnonRateThrottle`, exact `patientsAhead`); Protected `GET/POST /hospitals/<code>/opd-queues`, `GET/POST /opd-queues/<id>/tokens`, `POST /opd-queues/<id>/call-next`, `PATCH /opd-tokens/<id>` (strict parent-first queue locking & role-gated consultation transitions) |
+| **Public Pause Switch** | `POST /hospitals/<code>/public-visibility` (`HOSPITAL_ADMIN`/`TRIAGE_NURSE` only) — suppresses numeric bed counts and emits `status: "PAUSED"` while preserving 1-query `city-availability` |
+| **Audit Trail** | Fail-closed operational `AuditEvent` writes inside mutation transactions, resilient security logging (`LOGIN_FAILED`, `ACCESS_DENIED`), metadata allowlist (zero passwords/JWTs/`tracking_code`/`patient_reference`), read-only `AuditEventAdmin`, and `GET /hospitals/<code>/audit-events` (`HOSPITAL_ADMIN` only). App-layer guards only — not tamper-proof without DB role restrictions and external WORM log shipping. |
+| **CORS & Auth** | SimpleJWT (`15m` access / `7d` refresh) with custom role/hospital claims; `CORS_ALLOW_HEADERS` explicitly includes `idempotency-key` |
 
 ---
 
@@ -197,12 +206,13 @@ Execute **only one step per user request**, verify live, and pause for review:
 - **Dev server port:** `http://localhost:5174` (`strictPort: true` in `vite.config.js`).
 - **Auth token storage:** In-memory Redux state **only** (never `localStorage` or `sessionStorage`).
 
-### Incremental Build Order (Milestone 3)
-Execute **only one step per user request**, verify live, and pause for review:
-
-| Step | Scope | Verified Result |
-| :-: | :--- | :--- |
-| **M3-Step 1** | Scaffold `frontend-command-center/` + Redux Toolkit auth store + React Router + Staff Login wired to Django JWT | Login works on `localhost:5174`, displays verified `/api/core/auth/me` role & hospital scope |
+### Current Implemented Status (Milestone 3 + OPD + Hardening)
+- **Auth & RBAC:** JWT login/profile (`authSlice`), single-flight silent refresh (`authRefresh.js`), multi-tenant reset on `logout`, `expireSession`, and `lockSession`.
+- **Bed Grid & Lifecycle:** Filterable hospital bed cards, 15m holds (`Hold`/`Reclaim`/`Release`), idempotent `AdmissionModal` (rotates key when `patientReference` changes after a failed attempt), snapshot-based `DischargeConfirmModal` (`expectedBedVersion` + `admissionId` / unlinked simulated confirmation, never silently retries on `409`), and `MarkReadyModal` (dual staff-attestation checkboxes).
+- **OPD Queue Tab:** Hospital-scoped **Bed Grid | OPD Queue** tab switch (`CITY_AUTHORITY` stays on `CityOverview`), queue selector cards, zero-PII token issuance with private tracking-code receipt card, **Call Next Patient**, priority escalation, recall/re-queue/cancel, and role-gated consultation actions (`DOCTOR`/`HOSPITAL_ADMIN`).
+- **Public Portal Pause Switch:** `HOSPITAL_ADMIN`/`TRIAGE_NURSE` banner + confirmation modal controlling live vs. paused public bed visibility.
+- **Shared-Workstation 5-Minute Idle Lock:** Configurable via `VITE_IDLE_TIMEOUT_MS` / `VITE_IDLE_WARNING_MS` (defaults `300000` / `60000`), throttled activity listeners, wall-clock check on interval/`visibilitychange`/`window.focus`, amber warning banner with **Stay Signed In**, and full in-memory Redux teardown (**client-side lock only**; server-side JWT revocation is a separate future step).
+- **CI (`.github/workflows/ci.yml`):** Automated parallel checks on `push` to `main` and `pull_request` — Django+PostgreSQL 16 (`check`, `makemigrations --check --dry-run`, `test core --verbosity=2`), Public Status Portal (`npm ci`, `lint`, `build`), and Staff Command Center (`npm ci`, `node --test src/utils/*.test.js`, `lint`, `build`). No deployment jobs or production secrets.
 
 ---
 
