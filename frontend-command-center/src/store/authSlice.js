@@ -63,6 +63,16 @@ const authSlice = createSlice({
         action.payload || 'Your session expired. Please sign in again.'
       state.errorType = 'expired'
     },
+    lockSession(state, action) {
+      state.accessToken = null
+      state.refreshToken = null
+      state.user = null
+      state.status = 'error'
+      state.error =
+        action.payload ||
+        'Workstation locked due to inactivity. Please sign in to continue.'
+      state.errorType = 'locked'
+    },
     clearAuthError(state) {
       state.error = null
       state.errorType = null
@@ -98,6 +108,11 @@ const authSlice = createSlice({
   },
 })
 
-export const { logout, setTokens, expireSession, clearAuthError } =
-  authSlice.actions
+export const {
+  logout,
+  setTokens,
+  expireSession,
+  lockSession,
+  clearAuthError,
+} = authSlice.actions
 export default authSlice.reducer

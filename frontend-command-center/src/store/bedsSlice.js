@@ -11,7 +11,7 @@ import {
   updateHospitalPublicVisibility,
 } from '../services/api.js'
 import { executeWithAuthRefresh } from './authRefresh.js'
-import { expireSession, logout } from './authSlice.js'
+import { expireSession, lockSession, logout } from './authSlice.js'
 
 const initialState = {
   hospitalData: null, // { hospitalCode, beds: [...] }
@@ -298,6 +298,7 @@ const bedsSlice = createSlice({
       // Multi-tenant hygiene: clear all hospital/city records immediately on sign-out or expiry.
       .addCase(logout, () => initialState)
       .addCase(expireSession, () => initialState)
+      .addCase(lockSession, () => initialState)
 
       .addCase(loadHospitalBeds.pending, (state) => {
         state.status = 'loading'

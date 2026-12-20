@@ -4,6 +4,7 @@ import BedGrid from '../components/BedGrid.jsx'
 import CityOverview from '../components/CityOverview.jsx'
 import OpdQueuePanel from '../components/OpdQueuePanel.jsx'
 import StaffNavbar from '../components/StaffNavbar.jsx'
+import { useIdleLock } from '../hooks/useIdleLock.js'
 import {
   admitPatientThunk,
   clearActionFeedback,
@@ -21,6 +22,13 @@ const PUBLIC_VISIBILITY_ROLES = new Set(['HOSPITAL_ADMIN', 'TRIAGE_NURSE'])
 function DashboardPage() {
   const dispatch = useDispatch()
   const user = useSelector((state) => state.auth.user)
+  const accessToken = useSelector((state) => state.auth.accessToken)
+  const isAuthenticated = Boolean(accessToken && user)
+  const {
+    isWarning: isIdleWarning,
+    remainingSeconds: idleRemainingSeconds,
+    resetActivity: handleStaySignedIn,
+  } = useIdleLock(isAuthenticated)
   const {
     hospitalData,
     cityData,
@@ -105,6 +113,29 @@ function DashboardPage() {
       <StaffNavbar />
 
       <main className="container py-4 py-md-5 flex-grow-1">
+        {isIdleWarning && (
+          <div
+            className="alert alert-warning border shadow-sm d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-4"
+            role="alert"
+            aria-live="assertive"
+          >
+            <div>
+              <strong className="d-block">Inactivity Warning</strong>
+              <span className="small">
+                Workstation will lock due to inactivity in{' '}
+                <strong>{idleRemainingSeconds}s</strong>.
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-warning fw-semibold flex-shrink-0"
+              onClick={handleStaySignedIn}
+            >
+              Stay Signed In
+            </button>
+          </div>
+        )}
+
         {!isCityAuthority && !hospitalCode ? (
           <div className="alert alert-warning border-0 shadow-sm" role="alert">
             <strong className="d-block">No hospital scope assigned</strong>

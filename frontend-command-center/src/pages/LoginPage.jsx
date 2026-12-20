@@ -29,15 +29,17 @@ function LoginPage() {
   const isLoading = status === 'loading'
   const alertMessage = validationError || error
   const alertTitle =
-    errorType === 'expired'
-      ? 'Session Expired'
-      : errorType === 'network'
-        ? 'Backend Unreachable'
-        : errorType === 'credentials'
-          ? 'Authentication Failed'
-          : validationError
-            ? 'Missing Credentials'
-            : 'Sign-In Error'
+    errorType === 'locked'
+      ? 'Workstation Locked'
+      : errorType === 'expired'
+        ? 'Session Expired'
+        : errorType === 'network'
+          ? 'Backend Unreachable'
+          : errorType === 'credentials'
+            ? 'Authentication Failed'
+            : validationError
+              ? 'Missing Credentials'
+              : 'Sign-In Error'
 
   function handleFieldChange(setter) {
     return (event) => {
@@ -112,7 +114,9 @@ function LoginPage() {
           {alertMessage && (
             <div
               className={`alert ${
-                errorType === 'network' || errorType === 'expired'
+                errorType === 'network' ||
+                errorType === 'expired' ||
+                errorType === 'locked'
                   ? 'alert-warning'
                   : 'alert-danger'
               } py-2 px-3 small`}

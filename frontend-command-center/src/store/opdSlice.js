@@ -8,7 +8,7 @@ import {
   updateOpdToken,
 } from '../services/api.js'
 import { executeWithAuthRefresh } from './authRefresh.js'
-import { expireSession, logout } from './authSlice.js'
+import { expireSession, lockSession, logout } from './authSlice.js'
 
 const initialState = {
   hospitalCode: null,
@@ -214,6 +214,7 @@ const opdSlice = createSlice({
       // Multi-tenant hygiene: clear all OPD queue records immediately on sign-out or expiry.
       .addCase(logout, () => initialState)
       .addCase(expireSession, () => initialState)
+      .addCase(lockSession, () => initialState)
 
       .addCase(loadHospitalOpdQueues.pending, (state) => {
         state.queuesStatus = 'loading'
