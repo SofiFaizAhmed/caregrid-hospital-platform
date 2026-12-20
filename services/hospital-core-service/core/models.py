@@ -386,6 +386,8 @@ class AuditEvent(models.Model):
         OPD_TOKEN_UPDATED = 'OPD_TOKEN_UPDATED', 'OPD Token Updated'
         PUBLIC_PORTAL_PAUSED = 'PUBLIC_PORTAL_PAUSED', 'Public Portal Paused'
         PUBLIC_PORTAL_RESUMED = 'PUBLIC_PORTAL_RESUMED', 'Public Portal Resumed'
+        ADMIN_RECORD_CHANGED = 'ADMIN_RECORD_CHANGED', 'Admin Record Changed'
+        ADMIN_RECORD_DELETED = 'ADMIN_RECORD_DELETED', 'Admin Record Deleted'
 
     class Outcome(models.TextChoices):
         SUCCESS = 'SUCCESS', 'Success'

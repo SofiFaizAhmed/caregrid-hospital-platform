@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.db import transaction
 
 from .models import (
     Admission,
@@ -10,10 +11,126 @@ from .models import (
     StaffProfile,
     Ward,
 )
+from .services import extract_client_ip, record_audit_event
+
+
+class AuditedModelAdminMixin:
+    """Record append-only AuditEvent rows for direct Django Admin edits/deletes.
+
+    Note: ModelAdmin hooks only cover operations through /admin/ — they do NOT
+    intercept raw SQL queries, Django shell edits, or direct ORM calls.
+    """
+
+    @staticmethod
+    def _resolve_hospital(obj):
+        if isinstance(obj, Hospital):
+            return obj
+        if hasattr(obj, 'hospital_id'):
+            return obj.hospital
+        if hasattr(obj, 'ward_id') and obj.ward_id is not None:
+            return obj.ward.hospital
+        if hasattr(obj, 'queue_id') and obj.queue_id is not None:
+            return obj.queue.hospital
+        return None
+
+    @staticmethod
+    def _resolve_actor_profile_and_role(user):
+        if user is None or not getattr(user, 'is_authenticated', False):
+            return None, 'ANONYMOUS'
+        try:
+            profile = user.staff_profile
+        except StaffProfile.DoesNotExist:
+            profile = None
+        if profile is not None:
+            return profile, profile.role
+        if getattr(user, 'is_superuser', False):
+            return None, 'SUPERUSER'
+        return None, 'DJANGO_ADMIN'
+
+    def save_model(self, request, obj, form, change):
+        changed_fields = sorted(str(name) for name in (getattr(form, 'changed_data', None) or []))
+        admin_operation = 'update' if change else 'create'
+        target_type = obj._meta.model_name.upper()
+        profile, actor_role = self._resolve_actor_profile_and_role(request.user)
+
+        with transaction.atomic():
+            super().save_model(request, obj, form, change)
+            record_audit_event(
+                action=AuditEvent.Action.ADMIN_RECORD_CHANGED,
+                outcome=AuditEvent.Outcome.SUCCESS,
+                hospital=self._resolve_hospital(obj),
+                actor=request.user,
+                profile=profile,
+                actor_role=actor_role,
+                target_type=target_type,
+                target_id=str(obj.pk),
+                request_path=request.path,
+                source_ip=extract_client_ip(request),
+                metadata={
+                    'adminOperation': admin_operation,
+                    # Record field names only — never raw values — so PII/secrets cannot leak.
+                    'changedFields': changed_fields,
+                },
+            )
+
+    def delete_model(self, request, obj):
+        hospital = self._resolve_hospital(obj)
+        target_type = obj._meta.model_name.upper()
+        target_id = str(obj.pk)
+        profile, actor_role = self._resolve_actor_profile_and_role(request.user)
+
+        with transaction.atomic():
+            super().delete_model(request, obj)
+            record_audit_event(
+                action=AuditEvent.Action.ADMIN_RECORD_DELETED,
+                outcome=AuditEvent.Outcome.SUCCESS,
+                hospital=hospital,
+                actor=request.user,
+                profile=profile,
+                actor_role=actor_role,
+                target_type=target_type,
+                target_id=target_id,
+                request_path=request.path,
+                source_ip=extract_client_ip(request),
+                metadata={
+                    'adminOperation': 'delete',
+                },
+            )
+
+    def delete_queryset(self, request, queryset):
+        profile, actor_role = self._resolve_actor_profile_and_role(request.user)
+        source_ip = extract_client_ip(request)
+
+        with transaction.atomic():
+            targets = [
+                (
+                    self._resolve_hospital(obj),
+                    obj._meta.model_name.upper(),
+                    str(obj.pk),
+                )
+                for obj in list(queryset)
+            ]
+            super().delete_queryset(request, queryset)
+            for hospital, target_type, target_id in targets:
+                record_audit_event(
+                    action=AuditEvent.Action.ADMIN_RECORD_DELETED,
+                    outcome=AuditEvent.Outcome.SUCCESS,
+                    hospital=hospital,
+                    actor=request.user,
+                    profile=profile,
+                    actor_role=actor_role,
+                    target_type=target_type,
+                    target_id=target_id,
+                    request_path=request.path,
+                    source_ip=source_ip,
+                    metadata={
+                        'adminOperation': 'delete',
+                    },
+                )
 
 
 @admin.register(Hospital)
-class HospitalAdmin(admin.ModelAdmin):
+class HospitalAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     list_display = (
         'code',
         'name',
@@ -34,7 +151,7 @@ class HospitalAdmin(admin.ModelAdmin):
 
 
 @admin.register(Ward)
-class WardAdmin(admin.ModelAdmin):
+class WardAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     list_display = ('name', 'ward_type', 'hospital')
     list_filter = ('ward_type', 'hospital')
     search_fields = ('name', 'hospital__name', 'hospital__code')
@@ -43,7 +160,7 @@ class WardAdmin(admin.ModelAdmin):
 
 
 @admin.register(Bed)
-class BedAdmin(admin.ModelAdmin):
+class BedAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     list_display = (
         'bed_number',
         'status',
@@ -71,7 +188,7 @@ class BedAdmin(admin.ModelAdmin):
 
 
 @admin.register(StaffProfile)
-class StaffProfileAdmin(admin.ModelAdmin):
+class StaffProfileAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     list_display = ('user', 'role', 'hospital', 'updated_at')
     list_filter = ('role', 'hospital')
     search_fields = ('user__username', 'user__email', 'hospital__name', 'hospital__code')
@@ -80,7 +197,7 @@ class StaffProfileAdmin(admin.ModelAdmin):
 
 
 @admin.register(Admission)
-class AdmissionAdmin(admin.ModelAdmin):
+class AdmissionAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     list_display = (
         'patient_reference',
         'status',
@@ -106,7 +223,7 @@ class AdmissionAdmin(admin.ModelAdmin):
 
 
 @admin.register(OpdQueue)
-class OpdQueueAdmin(admin.ModelAdmin):
+class OpdQueueAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     list_display = (
         'code',
         'name',
@@ -122,7 +239,7 @@ class OpdQueueAdmin(admin.ModelAdmin):
 
 
 @admin.register(OpdToken)
-class OpdTokenAdmin(admin.ModelAdmin):
+class OpdTokenAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     list_display = (
         'display_number',
         'tracking_code',

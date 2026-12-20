@@ -53,6 +53,8 @@ AUDIT_METADATA_ALLOWLIST = frozenset({
     'staffAndEquipmentReady',
     'missedCallCount',
     'dischargedAdmissionCount',
+    'adminOperation',
+    'changedFields',
 })
 
 PRIORITY_NAME_TO_VALUE = {

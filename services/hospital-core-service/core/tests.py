@@ -3227,3 +3227,319 @@ class PublicVisibilityPauseTests(TestCase):
                 'nurse_hosp002',
             }.issubset(denied_users)
         )
+
+
+class DjangoAdminAuditTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.superuser = user_model.objects.create_superuser(
+            username='admin_auditor',
+            email='admin_auditor@example.test',
+            password='StrongAdminPassword!1',
+        )
+        self.staff_user = user_model.objects.create_user(
+            username='admin_target_staff',
+            password='StrongStaffPassword!1',
+        )
+        self.hospital = Hospital.objects.create(
+            code='adm-hosp',
+            name='Admin Test Hospital',
+            area='Central',
+            city='New Delhi',
+            distance_km=Decimal('1.20'),
+            emergency_phone='+91-11-2300-7701',
+            avg_opd_wait_mins=15,
+        )
+        self.ward = Ward.objects.create(
+            hospital=self.hospital,
+            name='Admin ICU',
+            ward_type=Ward.WardType.ICU,
+        )
+        self.bed = Bed.objects.create(
+            ward=self.ward,
+            bed_number='ICU-901',
+            status=Bed.BedStatus.AVAILABLE,
+            version=1,
+        )
+        self.staff_profile = StaffProfile.objects.create(
+            user=self.staff_user,
+            role=StaffProfile.Role.TRIAGE_NURSE,
+            hospital=self.hospital,
+        )
+        self.queue = OpdQueue.objects.create(
+            hospital=self.hospital,
+            code='ADM-OPD',
+            name='Admin Test OPD',
+        )
+        self.token = OpdToken.objects.create(
+            queue=self.queue,
+            service_date=timezone.localdate(),
+            sequence_number=1,
+            display_number='ADM-001',
+            tracking_code='CG-ADMN-9001',
+            patient_reference='PAT-ADMIN-SECRET-001',
+            priority=OpdToken.Priority.NORMAL,
+            status=OpdToken.Status.WAITING,
+            created_by=self.staff_user,
+            updated_by=self.staff_user,
+        )
+        self.admission = Admission.objects.create(
+            hospital=self.hospital,
+            bed=self.bed,
+            admitted_by=self.staff_user,
+            patient_reference='PAT-ADMIT-SECRET-002',
+            status=Admission.Status.ACTIVE,
+            idempotency_key='adm-audit-idem-1',
+        )
+        self.client.force_login(self.superuser)
+
+    def test_admin_edit_bed_and_staff_profile_creates_audit_events(self):
+        bed_url = reverse('admin:core_bed_change', args=[self.bed.id])
+        bed_res = self.client.post(
+            bed_url,
+            {
+                'ward': str(self.ward.id),
+                'bed_number': self.bed.bed_number,
+                'status': Bed.BedStatus.CLEANING,
+                'held_by': '',
+                'hold_expires_at_0': '',
+                'hold_expires_at_1': '',
+                'version': str(self.bed.version),
+            },
+        )
+        self.assertEqual(bed_res.status_code, 302)
+
+        bed_event = AuditEvent.objects.filter(
+            action=AuditEvent.Action.ADMIN_RECORD_CHANGED,
+            target_type='BED',
+            target_id=str(self.bed.id),
+        ).first()
+        self.assertIsNotNone(bed_event)
+        self.assertEqual(bed_event.actor_username, 'admin_auditor')
+        self.assertEqual(bed_event.actor_role, 'SUPERUSER')
+        self.assertEqual(bed_event.hospital_id, self.hospital.id)
+        self.assertEqual(bed_event.metadata.get('adminOperation'), 'update')
+        self.assertIn('status', bed_event.metadata.get('changedFields', []))
+
+        staff_url = reverse('admin:core_staffprofile_change', args=[self.staff_profile.id])
+        staff_res = self.client.post(
+            staff_url,
+            {
+                'user': str(self.staff_user.id),
+                'role': StaffProfile.Role.DOCTOR,
+                'hospital': str(self.hospital.id),
+            },
+        )
+        self.assertEqual(staff_res.status_code, 302)
+
+        staff_event = AuditEvent.objects.filter(
+            action=AuditEvent.Action.ADMIN_RECORD_CHANGED,
+            target_type='STAFFPROFILE',
+            target_id=str(self.staff_profile.id),
+        ).first()
+        self.assertIsNotNone(staff_event)
+        self.assertEqual(staff_event.actor_username, 'admin_auditor')
+        self.assertEqual(staff_event.hospital_id, self.hospital.id)
+        self.assertIn('role', staff_event.metadata.get('changedFields', []))
+
+        hosp_url = reverse('admin:core_hospital_change', args=[self.hospital.id])
+        hosp_res = self.client.post(
+            hosp_url,
+            {
+                'code': self.hospital.code,
+                'name': 'Admin Test Hospital Updated',
+                'area': self.hospital.area,
+                'city': self.hospital.city,
+                'distance_km': str(self.hospital.distance_km),
+                'latitude': '',
+                'longitude': '',
+                'emergency_phone': self.hospital.emergency_phone,
+                'avg_opd_wait_mins': '25',
+                'is_active': 'on',
+                'public_status_paused': '',
+                'public_pause_reason': '',
+                'public_paused_at_0': '',
+                'public_paused_at_1': '',
+                'public_paused_by': '',
+            },
+        )
+        self.assertEqual(hosp_res.status_code, 302)
+
+        hosp_event = AuditEvent.objects.filter(
+            action=AuditEvent.Action.ADMIN_RECORD_CHANGED,
+            target_type='HOSPITAL',
+            target_id=str(self.hospital.id),
+        ).first()
+        self.assertIsNotNone(hosp_event)
+        self.assertEqual(hosp_event.hospital_id, self.hospital.id)
+        self.assertIn('name', hosp_event.metadata.get('changedFields', []))
+        self.assertIn('avg_opd_wait_mins', hosp_event.metadata.get('changedFields', []))
+
+    def test_admin_edit_opd_token_and_admission_never_leaks_pii_values(self):
+        token_url = reverse('admin:core_opdtoken_change', args=[self.token.id])
+        token_res = self.client.post(
+            token_url,
+            {
+                'queue': str(self.queue.id),
+                'service_date': self.token.service_date.isoformat(),
+                'sequence_number': str(self.token.sequence_number),
+                'display_number': self.token.display_number,
+                'tracking_code': 'CG-ADMN-9002',
+                'patient_reference': 'PAT-ADMIN-NEW-SECRET',
+                'priority': str(OpdToken.Priority.URGENT),
+                'status': OpdToken.Status.WAITING,
+                'missed_call_count': '0',
+                'created_by': str(self.staff_user.id),
+                'updated_by': str(self.staff_user.id),
+                'called_at_0': '',
+                'called_at_1': '',
+                'completed_at_0': '',
+                'completed_at_1': '',
+            },
+        )
+        self.assertEqual(token_res.status_code, 302)
+
+        token_event = AuditEvent.objects.filter(
+            action=AuditEvent.Action.ADMIN_RECORD_CHANGED,
+            target_type='OPDTOKEN',
+            target_id=str(self.token.id),
+        ).first()
+        self.assertIsNotNone(token_event)
+        self.assertEqual(token_event.hospital_id, self.hospital.id)
+        self.assertIn('patient_reference', token_event.metadata.get('changedFields', []))
+        self.assertIn('tracking_code', token_event.metadata.get('changedFields', []))
+        token_meta_str = str(token_event.metadata)
+        self.assertNotIn('CG-ADMN-9001', token_meta_str)
+        self.assertNotIn('CG-ADMN-9002', token_meta_str)
+        self.assertNotIn('PAT-ADMIN-SECRET-001', token_meta_str)
+        self.assertNotIn('PAT-ADMIN-NEW-SECRET', token_meta_str)
+
+        admission_url = reverse('admin:core_admission_change', args=[self.admission.id])
+        adm_res = self.client.post(
+            admission_url,
+            {
+                'hospital': str(self.hospital.id),
+                'bed': str(self.bed.id),
+                'admitted_by': str(self.staff_user.id),
+                'patient_reference': 'PAT-ADMIT-CHANGED-SECRET',
+                'status': Admission.Status.DISCHARGED,
+                'idempotency_key': self.admission.idempotency_key,
+                'discharged_at_0': '',
+                'discharged_at_1': '',
+                'discharged_by': str(self.superuser.id),
+            },
+        )
+        self.assertEqual(adm_res.status_code, 302)
+
+        adm_event = AuditEvent.objects.filter(
+            action=AuditEvent.Action.ADMIN_RECORD_CHANGED,
+            target_type='ADMISSION',
+            target_id=str(self.admission.id),
+        ).first()
+        self.assertIsNotNone(adm_event)
+        self.assertEqual(adm_event.hospital_id, self.hospital.id)
+        adm_meta_str = str(adm_event.metadata)
+        self.assertNotIn('PAT-ADMIT-SECRET-002', adm_meta_str)
+        self.assertNotIn('PAT-ADMIT-CHANGED-SECRET', adm_meta_str)
+
+    def test_admin_single_and_bulk_delete_create_deleted_audit_events(self):
+        # Single object delete via /admin/.../delete/
+        delete_url = reverse('admin:core_opdtoken_delete', args=[self.token.id])
+        del_res = self.client.post(delete_url, {'post': 'yes'})
+        self.assertEqual(del_res.status_code, 302)
+        self.assertFalse(OpdToken.objects.filter(id=self.token.id).exists())
+
+        del_event = AuditEvent.objects.filter(
+            action=AuditEvent.Action.ADMIN_RECORD_DELETED,
+            target_type='OPDTOKEN',
+            target_id=str(self.token.id),
+        ).first()
+        self.assertIsNotNone(del_event)
+        self.assertEqual(del_event.actor_username, 'admin_auditor')
+        self.assertEqual(del_event.hospital_id, self.hospital.id)
+        self.assertEqual(del_event.metadata.get('adminOperation'), 'delete')
+
+        # Bulk delete via changelist action (delete_selected -> delete_queryset)
+        token2 = OpdToken.objects.create(
+            queue=self.queue,
+            service_date=timezone.localdate(),
+            sequence_number=2,
+            display_number='ADM-002',
+            tracking_code='CG-ADMN-9003',
+            patient_reference='PAT-ADMIN-BULK-1',
+            priority=OpdToken.Priority.NORMAL,
+            status=OpdToken.Status.WAITING,
+            created_by=self.staff_user,
+            updated_by=self.staff_user,
+        )
+        changelist_url = reverse('admin:core_opdtoken_changelist')
+        bulk_res = self.client.post(
+            changelist_url,
+            {
+                'action': 'delete_selected',
+                '_selected_action': [str(token2.id)],
+                'post': 'yes',
+            },
+        )
+        self.assertEqual(bulk_res.status_code, 302)
+        self.assertFalse(OpdToken.objects.filter(id=token2.id).exists())
+
+        bulk_event = AuditEvent.objects.filter(
+            action=AuditEvent.Action.ADMIN_RECORD_DELETED,
+            target_type='OPDTOKEN',
+            target_id=str(token2.id),
+        ).first()
+        self.assertIsNotNone(bulk_event)
+        self.assertEqual(bulk_event.hospital_id, self.hospital.id)
+        self.assertEqual(bulk_event.metadata.get('adminOperation'), 'delete')
+
+    def test_admin_save_model_rolls_back_when_audit_write_fails(self):
+        bed_url = reverse('admin:core_bed_change', args=[self.bed.id])
+        with patch(
+            'core.services.AuditEvent.objects.create',
+            side_effect=DatabaseError('Simulated audit failure'),
+        ):
+            with self.assertRaises(DatabaseError):
+                self.client.post(
+                    bed_url,
+                    {
+                        'ward': str(self.ward.id),
+                        'bed_number': self.bed.bed_number,
+                        'status': Bed.BedStatus.CLEANING,
+                        'held_by': '',
+                        'hold_expires_at_0': '',
+                        'hold_expires_at_1': '',
+                        'version': str(self.bed.version),
+                    },
+                )
+
+        self.bed.refresh_from_db()
+        self.assertEqual(self.bed.status, Bed.BedStatus.AVAILABLE)
+        self.assertFalse(
+            AuditEvent.objects.filter(
+                action=AuditEvent.Action.ADMIN_RECORD_CHANGED,
+                target_type='BED',
+                target_id=str(self.bed.id),
+            ).exists()
+        )
+
+    def test_audit_event_admin_remains_read_only(self):
+        event = AuditEvent.objects.create(
+            hospital=self.hospital,
+            actor=self.superuser,
+            actor_username=self.superuser.username,
+            actor_role='SUPERUSER',
+            action=AuditEvent.Action.ADMIN_RECORD_CHANGED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            target_type='BED',
+            target_id=str(self.bed.id),
+        )
+        add_res = self.client.get(reverse('admin:core_auditevent_add'))
+        self.assertEqual(add_res.status_code, 403)
+        del_res = self.client.get(reverse('admin:core_auditevent_delete', args=[event.id]))
+        self.assertEqual(del_res.status_code, 403)
+        change_post_res = self.client.post(
+            reverse('admin:core_auditevent_change', args=[event.id]),
+            {'reason_code': 'TAMPER'},
+        )
+        self.assertEqual(change_post_res.status_code, 403)
