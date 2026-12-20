@@ -86,6 +86,9 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
     ),
+    'DEFAULT_THROTTLE_RATES': {
+        'public_token_lookup': '60/min',
+    },
 }
 
 SIMPLE_JWT = {

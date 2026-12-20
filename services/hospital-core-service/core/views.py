@@ -2,9 +2,10 @@ import uuid
 
 from django.db import DatabaseError, connection
 from rest_framework import status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from .models import Bed, Hospital
@@ -15,11 +16,17 @@ from .services import (
     BedConflictError,
     BedNotFoundError,
     BedPermissionError,
+    TokenNotFoundError,
     admit_patient,
     format_utc_iso,
     get_city_availability_payload,
+    get_public_token_status,
     hold_bed,
 )
+
+
+class PublicTokenLookupThrottle(AnonRateThrottle):
+    scope = 'public_token_lookup'
 
 
 class CareGridTokenObtainPairView(TokenObtainPairView):
@@ -62,6 +69,19 @@ def healthz(request):
 def city_availability(request):
     """Public read endpoint returning aggregate bed availability across active hospitals."""
     return Response(get_city_availability_payload(), status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+@throttle_classes([PublicTokenLookupThrottle])
+def public_token_status(request, tracking_code):
+    """Public zero-PII endpoint returning live OPD queue position by tracking code."""
+    try:
+        payload = get_public_token_status(tracking_code)
+    except TokenNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+
+    return Response(payload, status=status.HTTP_200_OK)
 
 
 @api_view(['GET'])

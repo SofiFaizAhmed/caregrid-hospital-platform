@@ -4,10 +4,14 @@ from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
 from django.utils import timezone
 
-from .models import Admission, Bed, Hospital, Ward
+from .models import Admission, Bed, Hospital, OpdToken, Ward
 from .permissions import BED_MANAGEMENT_ROLES
 
 HOLD_TTL = timedelta(minutes=15)
+PUBLIC_TOKEN_NOTICE = (
+    'Your position may change if other patients need urgent care. '
+    'Please listen for your token and speak to the reception desk if you need help.'
+)
 
 
 class BedServiceError(Exception):
@@ -27,6 +31,14 @@ class BedPermissionError(BedServiceError):
 
 
 class BedConflictError(BedServiceError):
+    pass
+
+
+class OpdServiceError(Exception):
+    """Base domain error for OPD queue and token workflows."""
+
+
+class TokenNotFoundError(OpdServiceError):
     pass
 
 
@@ -305,3 +317,60 @@ def admit_patient(bed_id, patient_reference, idempotency_key, user, profile, now
         admission.bed = bed
         admission.admitted_by = user
         return admission, True
+
+
+def get_public_token_status(tracking_code: str) -> dict:
+    """Return zero-PII live queue position for a token looked up only by tracking code."""
+    normalized = (tracking_code or '').strip().upper()
+    if not normalized:
+        raise TokenNotFoundError('Token not found.')
+
+    try:
+        token = (
+            OpdToken.objects.select_related('queue', 'queue__hospital')
+            .get(tracking_code=normalized)
+        )
+    except OpdToken.DoesNotExist as exc:
+        raise TokenNotFoundError('Token not found.') from exc
+
+    if token.status == OpdToken.Status.WAITING:
+        strictly_ahead_waiting = (
+            Q(priority__gt=token.priority)
+            | Q(priority=token.priority, created_at__lt=token.created_at)
+            | Q(
+                priority=token.priority,
+                created_at=token.created_at,
+                sequence_number__lt=token.sequence_number,
+            )
+            | Q(
+                priority=token.priority,
+                created_at=token.created_at,
+                sequence_number=token.sequence_number,
+                id__lt=token.id,
+            )
+        )
+        patients_ahead = OpdToken.objects.filter(
+            queue_id=token.queue_id,
+            service_date=token.service_date,
+        ).filter(
+            Q(status__in=(OpdToken.Status.CALLED, OpdToken.Status.IN_CONSULTATION))
+            | (Q(status=OpdToken.Status.WAITING) & strictly_ahead_waiting)
+        ).count()
+    elif token.status in (OpdToken.Status.CALLED, OpdToken.Status.IN_CONSULTATION):
+        patients_ahead = 0
+    else:
+        patients_ahead = None
+
+    return {
+        'trackingCode': token.tracking_code,
+        'displayNumber': token.display_number,
+        'hospitalCode': token.queue.hospital.code,
+        'hospitalName': token.queue.hospital.name,
+        'queueCode': token.queue.code,
+        'department': token.queue.name,
+        'status': token.status,
+        'priority': OpdToken.Priority(token.priority).name,
+        'patientsAhead': patients_ahead,
+        'notice': PUBLIC_TOKEN_NOTICE,
+        'updatedAt': format_utc_iso(token.updated_at),
+    }

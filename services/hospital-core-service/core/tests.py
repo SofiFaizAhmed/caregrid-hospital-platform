@@ -2,8 +2,10 @@ import re
 import threading
 from datetime import datetime, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, connections, transaction
@@ -24,7 +26,13 @@ from core.models import (
     Ward,
     generate_tracking_code,
 )
-from core.services import BedConflictError, compute_hospital_status, hold_bed
+from core.services import (
+    PUBLIC_TOKEN_NOTICE,
+    BedConflictError,
+    compute_hospital_status,
+    hold_bed,
+)
+from core.views import PublicTokenLookupThrottle
 
 
 class HospitalWardBedModelTests(TestCase):
@@ -913,3 +921,271 @@ class OpdQueueAndTokenModelTests(TestCase):
         token.refresh_from_db()
         self.assertEqual(token.status, OpdToken.Status.TEMPORARILY_UNAVAILABLE)
         self.assertEqual(token.missed_call_count, 2)
+
+
+class PublicTokenStatusAPITests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.today = timezone.localdate()
+        self.base_time = timezone.now() - timedelta(hours=1)
+
+        self.hosp = Hospital.objects.create(
+            code='pub-hosp',
+            name='City Central Hospital',
+            area='Central',
+            city='New Delhi',
+            distance_km=Decimal('2.10'),
+            emergency_phone='+91-11-2300-4001',
+            avg_opd_wait_mins=20,
+        )
+        self.queue = OpdQueue.objects.create(
+            hospital=self.hosp,
+            code='GEN-OPD',
+            name='General Medicine',
+        )
+        self.other_queue = OpdQueue.objects.create(
+            hospital=self.hosp,
+            code='ORT-OPD',
+            name='Orthopedics',
+        )
+
+        # Active queue tokens (same queue + service_date)
+        self.in_consult = self._make_token(
+            seq=1,
+            display='GEN-001',
+            code='CG-INCN-1111',
+            status=OpdToken.Status.IN_CONSULTATION,
+            priority=OpdToken.Priority.NORMAL,
+            created_at=self.base_time,
+        )
+        self.called = self._make_token(
+            seq=2,
+            display='GEN-002',
+            code='CG-CALL-2222',
+            status=OpdToken.Status.CALLED,
+            priority=OpdToken.Priority.NORMAL,
+            created_at=self.base_time + timedelta(seconds=10),
+        )
+        self.emergency = self._make_token(
+            seq=6,
+            display='GEN-006',
+            code='CG-EMER-3333',
+            status=OpdToken.Status.WAITING,
+            priority=OpdToken.Priority.EMERGENCY,
+            created_at=self.base_time + timedelta(seconds=60),
+        )
+        self.urgent = self._make_token(
+            seq=5,
+            display='GEN-005',
+            code='CG-URGT-4444',
+            status=OpdToken.Status.WAITING,
+            priority=OpdToken.Priority.URGENT,
+            created_at=self.base_time + timedelta(seconds=50),
+        )
+        # Equal-priority NORMAL tie-breaks:
+        # earlier created_at (seq 10) beats later created_at (seq 3)
+        self.normal_older = self._make_token(
+            seq=10,
+            display='GEN-010',
+            code='CG-NOLD-5555',
+            status=OpdToken.Status.WAITING,
+            priority=OpdToken.Priority.NORMAL,
+            created_at=self.base_time + timedelta(seconds=20),
+        )
+        self.normal_tie_low = self._make_token(
+            seq=3,
+            display='GEN-003',
+            code='CG-NTLA-6666',
+            status=OpdToken.Status.WAITING,
+            priority=OpdToken.Priority.NORMAL,
+            created_at=self.base_time + timedelta(seconds=30),
+        )
+        self.normal_tie_high = self._make_token(
+            seq=4,
+            display='GEN-004',
+            code='CG-NTLB-7777',
+            status=OpdToken.Status.WAITING,
+            priority=OpdToken.Priority.NORMAL,
+            created_at=self.base_time + timedelta(seconds=30),
+        )
+
+        # Excluded statuses (same queue + service_date)
+        self.unavailable = self._make_token(
+            seq=7,
+            display='GEN-007',
+            code='CG-UNAV-8888',
+            status=OpdToken.Status.TEMPORARILY_UNAVAILABLE,
+            priority=OpdToken.Priority.EMERGENCY,
+            created_at=self.base_time,
+            missed_call_count=1,
+        )
+        self.completed = self._make_token(
+            seq=8,
+            display='GEN-008',
+            code='CG-DONE-9999',
+            status=OpdToken.Status.COMPLETED,
+            priority=OpdToken.Priority.EMERGENCY,
+            created_at=self.base_time,
+        )
+        self.cancelled = self._make_token(
+            seq=9,
+            display='GEN-009',
+            code='CG-CANC-AAAA',
+            status=OpdToken.Status.CANCELLED,
+            priority=OpdToken.Priority.EMERGENCY,
+            created_at=self.base_time,
+        )
+
+        # Tokens in another queue or another service_date must not affect patientsAhead
+        self._make_token(
+            queue=self.other_queue,
+            seq=1,
+            display='ORT-001',
+            code='CG-OTHR-BBBB',
+            status=OpdToken.Status.CALLED,
+            priority=OpdToken.Priority.EMERGENCY,
+            created_at=self.base_time,
+        )
+        self._make_token(
+            service_date=self.today - timedelta(days=1),
+            seq=1,
+            display='GEN-001',
+            code='CG-YDAY-CCCC',
+            status=OpdToken.Status.WAITING,
+            priority=OpdToken.Priority.EMERGENCY,
+            created_at=self.base_time,
+        )
+
+    def tearDown(self):
+        cache.clear()
+
+    def _make_token(
+        self,
+        seq,
+        display,
+        code,
+        status,
+        priority,
+        created_at,
+        queue=None,
+        service_date=None,
+        missed_call_count=0,
+    ):
+        token = OpdToken.objects.create(
+            queue=queue or self.queue,
+            service_date=service_date or self.today,
+            sequence_number=seq,
+            display_number=display,
+            tracking_code=code,
+            patient_reference=f'PAT-SECRET-{code}',
+            priority=priority,
+            status=status,
+            missed_call_count=missed_call_count,
+        )
+        OpdToken.objects.filter(id=token.id).update(created_at=created_at)
+        token.refresh_from_db()
+        return token
+
+    def _url(self, code):
+        return reverse('public-token-status', args=[code])
+
+    def test_patients_ahead_priority_tie_breaking_and_statuses(self):
+        # Active IN_CONSULTATION and CALLED tokens -> 0 ahead (1 SQL query)
+        with self.assertNumQueries(1):
+            res_called = self.client.get(self._url(self.called.tracking_code))
+        self.assertEqual(res_called.status_code, 200)
+        self.assertEqual(res_called.json()['patientsAhead'], 0)
+        self.assertEqual(res_called.json()['status'], 'CALLED')
+
+        res_in_consult = self.client.get(self._url(self.in_consult.tracking_code))
+        self.assertEqual(res_in_consult.status_code, 200)
+        self.assertEqual(res_in_consult.json()['patientsAhead'], 0)
+        self.assertEqual(res_in_consult.json()['status'], 'IN_CONSULTATION')
+
+        # WAITING tokens -> exactly 2 SQL queries (token fetch + COUNT)
+        with self.assertNumQueries(2):
+            res_emergency = self.client.get(self._url(self.emergency.tracking_code))
+        self.assertEqual(res_emergency.status_code, 200)
+        # Behind only in_consult and called
+        self.assertEqual(res_emergency.json()['patientsAhead'], 2)
+        self.assertEqual(res_emergency.json()['priority'], 'EMERGENCY')
+
+        res_urgent = self.client.get(self._url(self.urgent.tracking_code))
+        self.assertEqual(res_urgent.json()['patientsAhead'], 3)
+        self.assertEqual(res_urgent.json()['priority'], 'URGENT')
+
+        # Equal priority NORMAL: older created_at (seq=10) beats newer created_at (seq=3)
+        res_old = self.client.get(self._url(self.normal_older.tracking_code))
+        self.assertEqual(res_old.json()['patientsAhead'], 4)
+        self.assertEqual(res_old.json()['priority'], 'NORMAL')
+
+        # Same created_at: lower sequence_number (seq=3) beats higher (seq=4)
+        res_tie_low = self.client.get(self._url(self.normal_tie_low.tracking_code))
+        res_tie_high = self.client.get(self._url(self.normal_tie_high.tracking_code))
+        self.assertEqual(res_tie_low.json()['patientsAhead'], 5)
+        self.assertEqual(res_tie_high.json()['patientsAhead'], 6)
+
+        # Excluded/non-waiting statuses -> None
+        for token in (self.unavailable, self.completed, self.cancelled):
+            res = self.client.get(self._url(token.tracking_code))
+            self.assertEqual(res.status_code, 200)
+            self.assertIsNone(res.json()['patientsAhead'])
+
+    def test_case_insensitive_tracking_code_and_rejects_display_number(self):
+        res_lower = self.client.get(self._url(self.urgent.tracking_code.lower()))
+        self.assertEqual(res_lower.status_code, 200)
+        self.assertEqual(res_lower.json()['trackingCode'], self.urgent.tracking_code)
+
+        res_display = self.client.get(self._url('GEN-001'))
+        self.assertEqual(res_display.status_code, 404)
+        self.assertEqual(res_display.json(), {'detail': 'Token not found.'})
+
+        res_missing = self.client.get(self._url('CG-ZZZZ-9999'))
+        self.assertEqual(res_missing.status_code, 404)
+        self.assertEqual(res_missing.json(), {'detail': 'Token not found.'})
+
+    def test_response_contract_has_zero_pii(self):
+        res = self.client.get(self._url(self.unavailable.tracking_code))
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+
+        expected_keys = {
+            'trackingCode',
+            'displayNumber',
+            'hospitalCode',
+            'hospitalName',
+            'queueCode',
+            'department',
+            'status',
+            'priority',
+            'patientsAhead',
+            'notice',
+            'updatedAt',
+        }
+        self.assertEqual(set(data.keys()), expected_keys)
+        for forbidden in (
+            'patientReference',
+            'createdBy',
+            'updatedBy',
+            'missedCallCount',
+            'estimatedWaitMins',
+        ):
+            self.assertNotIn(forbidden, data)
+
+        self.assertEqual(data['notice'], PUBLIC_TOKEN_NOTICE)
+        self.assertTrue(data['updatedAt'].endswith('Z'))
+        parsed_ts = datetime.fromisoformat(data['updatedAt'].replace('Z', '+00:00'))
+        self.assertIsNotNone(parsed_ts.tzinfo)
+
+    def test_rate_limiting_returns_429_when_exceeded(self):
+        with patch.dict(
+            PublicTokenLookupThrottle.THROTTLE_RATES,
+            {'public_token_lookup': '2/min'},
+        ):
+            first = self.client.get(self._url(self.called.tracking_code))
+            second = self.client.get(self._url(self.called.tracking_code))
+            third = self.client.get(self._url(self.called.tracking_code))
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(third.status_code, 429)

@@ -9,11 +9,17 @@ from .views import (
     healthz,
     hold_bed_view,
     hospital_beds,
+    public_token_status,
 )
 
 urlpatterns = [
     path('healthz', healthz, name='healthz'),
     path('public/city-availability', city_availability, name='city-availability'),
+    path(
+        'public/tokens/<str:tracking_code>',
+        public_token_status,
+        name='public-token-status',
+    ),
     path('auth/login', CareGridTokenObtainPairView.as_view(), name='auth-login'),
     path('auth/refresh', TokenRefreshView.as_view(), name='auth-refresh'),
     path('auth/me', auth_me, name='auth-me'),
