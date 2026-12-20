@@ -3,21 +3,24 @@ import uuid
 from django.db import DatabaseError, connection
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.views import TokenObtainPairView
 
-from .models import Bed, Hospital
+from .models import AuditEvent, Bed, Hospital
 from .permissions import (
     CanManageHospitalBeds,
     CanManageHospitalQueue,
     CanMarkBedReady,
     HasHospitalScope,
+    IsHospitalAdminForHospital,
     get_staff_profile,
 )
 from .serializers import CareGridTokenObtainPairSerializer
 from .services import (
+    AuditValidationError,
     BadRequestError,
     BedConflictError,
     BedNotFoundError,
@@ -31,14 +34,17 @@ from .services import (
     call_next_opd_token,
     create_opd_queue,
     discharge_bed,
+    extract_client_ip,
     format_utc_iso,
     get_city_availability_payload,
     get_public_token_status,
     hold_bed,
     issue_opd_token,
+    list_hospital_audit_events,
     list_hospital_opd_queues,
     list_queue_tokens,
     mark_bed_ready,
+    record_security_audit_event,
     release_bed_hold,
     update_opd_token,
 )
@@ -48,11 +54,68 @@ class PublicTokenLookupThrottle(AnonRateThrottle):
     scope = 'public_token_lookup'
 
 
+def _request_meta(request):
+    return {
+        'request_path': request.path,
+        'source_ip': extract_client_ip(request),
+    }
+
+
+def _log_service_access_denied(request, profile, exc, *, target_type='', target_id=''):
+    record_security_audit_event(
+        action=AuditEvent.Action.ACCESS_DENIED,
+        outcome=AuditEvent.Outcome.DENIED,
+        hospital=getattr(exc, 'target_hospital', None) or (profile.hospital if profile else None),
+        actor=request.user if (request.user and request.user.is_authenticated) else None,
+        profile=profile,
+        reason_code=getattr(exc, 'reason_code', 'FORBIDDEN'),
+        target_type=target_type,
+        target_id=str(target_id or ''),
+        request_path=request.path,
+        source_ip=extract_client_ip(request),
+    )
+
+
 class CareGridTokenObtainPairView(TokenObtainPairView):
     """Public login endpoint returning access and refresh JWTs with RBAC claims."""
 
     permission_classes = [AllowAny]
     serializer_class = CareGridTokenObtainPairSerializer
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except AuthenticationFailed:
+            raw_username = ''
+            if hasattr(request.data, 'get'):
+                raw_username = str(request.data.get('username') or '').strip()[:150]
+            record_security_audit_event(
+                action=AuditEvent.Action.LOGIN_FAILED,
+                outcome=AuditEvent.Outcome.FAILED,
+                actor=None,
+                actor_username=raw_username,
+                actor_role='ANONYMOUS',
+                reason_code='INVALID_CREDENTIALS',
+                request_path=request.path,
+                source_ip=extract_client_ip(request),
+            )
+            raise
+
+        user = serializer.user
+        profile = get_staff_profile(user)
+        record_security_audit_event(
+            action=AuditEvent.Action.LOGIN_SUCCESS,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=profile.hospital if profile else None,
+            actor=user,
+            profile=profile,
+            target_type='USER',
+            target_id=str(user.id),
+            request_path=request.path,
+            source_ip=extract_client_ip(request),
+        )
+        return Response(serializer.validated_data, status=status.HTTP_200_OK)
 
 
 @api_view(['GET'])
@@ -168,10 +231,18 @@ def hold_bed_view(request, bed_id):
     """Atomically place a 15-minute hold on an available or expired-hold bed."""
     profile = get_staff_profile(request.user)
     try:
-        bed = hold_bed(bed_id=bed_id, user=request.user, profile=profile)
+        bed = hold_bed(
+            bed_id=bed_id,
+            user=request.user,
+            profile=profile,
+            request_meta=_request_meta(request),
+        )
     except BedNotFoundError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
     except BedPermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='BED', target_id=bed_id
+        )
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     except BedConflictError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
@@ -197,10 +268,18 @@ def release_bed_hold_view(request, bed_id):
     """Release a HELD bed back to AVAILABLE (owner, admin, or expired hold)."""
     profile = get_staff_profile(request.user)
     try:
-        bed = release_bed_hold(bed_id=bed_id, user=request.user, profile=profile)
+        bed = release_bed_hold(
+            bed_id=bed_id,
+            user=request.user,
+            profile=profile,
+            request_meta=_request_meta(request),
+        )
     except BedNotFoundError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
     except BedPermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='BED', target_id=bed_id
+        )
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     except BedConflictError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
@@ -230,10 +309,14 @@ def discharge_bed_view(request, bed_id):
             bed_id=bed_id,
             user=request.user,
             profile=profile,
+            request_meta=_request_meta(request),
         )
     except BedNotFoundError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
     except BedPermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='BED', target_id=bed_id
+        )
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     except BedConflictError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
@@ -266,12 +349,16 @@ def mark_bed_ready_view(request, bed_id):
             staff_and_equipment_ready=request.data.get('staffAndEquipmentReady'),
             user=request.user,
             profile=profile,
+            request_meta=_request_meta(request),
         )
     except BadRequestError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except BedNotFoundError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
     except BedPermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='BED', target_id=bed_id
+        )
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     except BedConflictError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
@@ -326,12 +413,16 @@ def create_admission_view(request):
             idempotency_key=idempotency_key,
             user=request.user,
             profile=profile,
+            request_meta=_request_meta(request),
         )
     except BadRequestError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except BedNotFoundError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
     except BedPermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='BED', target_id=bed_uuid
+        )
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     except BedConflictError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
@@ -371,13 +462,18 @@ def hospital_opd_queues(request, hospital_code):
             hospital_code,
             code=request.data.get('code'),
             name=request.data.get('name'),
+            user=request.user,
             profile=profile,
+            request_meta=_request_meta(request),
         )
     except QueueValidationError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except QueueNotFoundError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
     except QueuePermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='HOSPITAL', target_id=hospital_code
+        )
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     except QueueConflictError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
@@ -404,6 +500,9 @@ def queue_tokens_view(request, queue_id):
         except QueueNotFoundError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
         except QueuePermissionError as exc:
+            _log_service_access_denied(
+                request, profile, exc, target_type='OPD_QUEUE', target_id=queue_id
+            )
             return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
         return Response(payload, status=status.HTTP_200_OK)
 
@@ -414,12 +513,16 @@ def queue_tokens_view(request, queue_id):
             priority=request.data.get('priority'),
             user=request.user,
             profile=profile,
+            request_meta=_request_meta(request),
         )
     except QueueValidationError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except QueueNotFoundError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
     except QueuePermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='OPD_QUEUE', target_id=queue_id
+        )
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     except QueueConflictError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
@@ -437,10 +540,14 @@ def call_next_token_view(request, queue_id):
             queue_id,
             user=request.user,
             profile=profile,
+            request_meta=_request_meta(request),
         )
     except QueueNotFoundError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
     except QueuePermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='OPD_QUEUE', target_id=queue_id
+        )
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     except QueueConflictError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
@@ -463,14 +570,35 @@ def update_opd_token_view(request, token_id):
             priority=raw_priority,
             user=request.user,
             profile=profile,
+            request_meta=_request_meta(request),
         )
     except QueueValidationError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except QueueNotFoundError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
     except QueuePermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='OPD_TOKEN', target_id=token_id
+        )
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     except QueueConflictError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
 
     return Response(token_payload, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, HasHospitalScope, IsHospitalAdminForHospital])
+def hospital_audit_events(request, hospital_code):
+    """Read-only hospital-scoped AuditEvent trail (HOSPITAL_ADMIN of that hospital only)."""
+    try:
+        payload = list_hospital_audit_events(
+            hospital_code,
+            action=request.query_params.get('action'),
+            outcome=request.query_params.get('outcome'),
+            limit=request.query_params.get('limit'),
+        )
+    except AuditValidationError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    return Response(payload, status=status.HTTP_200_OK)

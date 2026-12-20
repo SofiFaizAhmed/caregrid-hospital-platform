@@ -336,3 +336,101 @@ class OpdToken(models.Model):
 
     def __str__(self):
         return f'{self.display_number} ({self.tracking_code} - {self.status})'
+
+
+class AuditEventQuerySet(models.QuerySet):
+    """App-layer guard blocking bulk updates/deletes on AuditEvent rows."""
+
+    def update(self, **kwargs):
+        raise ValueError('AuditEvent records are append-only and cannot be updated.')
+
+    def delete(self):
+        raise ValueError('AuditEvent records are append-only and cannot be deleted.')
+
+
+class AuditEventManager(models.Manager.from_queryset(AuditEventQuerySet)):
+    """Manager exposing append-only queryset guards for AuditEvent."""
+
+
+class AuditEvent(models.Model):
+    """Append-only operational and security audit log entry.
+
+    Note: The save()/delete()/QuerySet guards and read-only Admin configuration
+    provide application-layer protections only — they are NOT tamper-proof.
+    Real-world tamper-evidence also requires restricted PostgreSQL roles
+    (revoking UPDATE/DELETE/TRUNCATE) and external append-only/WORM log shipping.
+    """
+
+    class Action(models.TextChoices):
+        LOGIN_SUCCESS = 'LOGIN_SUCCESS', 'Login Success'
+        LOGIN_FAILED = 'LOGIN_FAILED', 'Login Failed'
+        ACCESS_DENIED = 'ACCESS_DENIED', 'Access Denied'
+        BED_HELD = 'BED_HELD', 'Bed Held'
+        BED_HOLD_RELEASED = 'BED_HOLD_RELEASED', 'Bed Hold Released'
+        PATIENT_ADMITTED = 'PATIENT_ADMITTED', 'Patient Admitted'
+        BED_DISCHARGED = 'BED_DISCHARGED', 'Bed Discharged'
+        BED_MARKED_READY = 'BED_MARKED_READY', 'Bed Marked Ready'
+        OPD_QUEUE_CREATED = 'OPD_QUEUE_CREATED', 'OPD Queue Created'
+        OPD_TOKEN_ISSUED = 'OPD_TOKEN_ISSUED', 'OPD Token Issued'
+        OPD_TOKEN_CALLED = 'OPD_TOKEN_CALLED', 'OPD Token Called'
+        OPD_TOKEN_UPDATED = 'OPD_TOKEN_UPDATED', 'OPD Token Updated'
+        PUBLIC_PORTAL_PAUSED = 'PUBLIC_PORTAL_PAUSED', 'Public Portal Paused'
+        PUBLIC_PORTAL_RESUMED = 'PUBLIC_PORTAL_RESUMED', 'Public Portal Resumed'
+
+    class Outcome(models.TextChoices):
+        SUCCESS = 'SUCCESS', 'Success'
+        DENIED = 'DENIED', 'Denied'
+        FAILED = 'FAILED', 'Failed'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    hospital = models.ForeignKey(
+        Hospital,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name='audit_events',
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='audit_events',
+    )
+    actor_username = models.CharField(max_length=150, blank=True, default='')
+    actor_role = models.CharField(max_length=32, blank=True, default='ANONYMOUS')
+    action = models.CharField(max_length=40, choices=Action.choices)
+    outcome = models.CharField(max_length=16, choices=Outcome.choices)
+    reason_code = models.CharField(max_length=64, blank=True, default='')
+    target_type = models.CharField(max_length=32, blank=True, default='')
+    target_id = models.CharField(max_length=64, blank=True, default='')
+    request_path = models.CharField(max_length=255, blank=True, default='')
+    source_ip = models.GenericIPAddressField(null=True, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+
+    objects = AuditEventManager()
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(
+                fields=['hospital', '-created_at'],
+                name='idx_audit_hospital_created',
+            ),
+            models.Index(
+                fields=['action', '-created_at'],
+                name='idx_audit_action_created',
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValueError('AuditEvent records are append-only and cannot be modified.')
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError('AuditEvent records are append-only and cannot be deleted.')
+
+    def __str__(self):
+        return f'{self.action} ({self.outcome}) by {self.actor_username or "anonymous"}'

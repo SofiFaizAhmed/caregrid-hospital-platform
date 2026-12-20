@@ -10,6 +10,7 @@ from .views import (
     discharge_bed_view,
     healthz,
     hold_bed_view,
+    hospital_audit_events,
     hospital_beds,
     hospital_opd_queues,
     mark_bed_ready_view,
@@ -67,5 +68,10 @@ urlpatterns = [
         'opd-tokens/<uuid:token_id>',
         update_opd_token_view,
         name='opd-token-update',
+    ),
+    path(
+        'hospitals/<str:hospital_code>/audit-events',
+        hospital_audit_events,
+        name='hospital-audit-events',
     ),
 ]

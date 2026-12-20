@@ -4,12 +4,13 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.db import IntegrityError, connections, transaction
-from django.test import TestCase, TransactionTestCase
+from django.db import DatabaseError, IntegrityError, connections, transaction
+from django.test import RequestFactory, TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework_simplejwt.tokens import AccessToken
@@ -18,6 +19,7 @@ from core.management.commands.seed_caregrid import LOCAL_FALLBACK_DEMO_PASSWORD
 from core.models import (
     TRACKING_CODE_ALPHABET,
     Admission,
+    AuditEvent,
     Bed,
     Hospital,
     OpdQueue,
@@ -36,6 +38,7 @@ from core.services import (
     discharge_bed,
     hold_bed,
     issue_opd_token,
+    record_audit_event,
     release_bed_hold,
     update_opd_token,
 )
@@ -2092,3 +2095,317 @@ class CorsPreflightTests(TestCase):
             res.headers.get('Access-Control-Allow-Origin'),
             'http://localhost:5174',
         )
+
+
+class AuditTrailTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        call_command('seed_caregrid')
+        self.login_url = reverse('auth-login')
+        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.hosp1 = Hospital.objects.get(code='hosp-001')
+        self.hosp2 = Hospital.objects.get(code='hosp-002')
+        self.icu_bed = Bed.objects.filter(
+            ward__hospital=self.hosp1,
+            ward__ward_type=Ward.WardType.ICU,
+            status=Bed.BedStatus.AVAILABLE,
+        ).order_by('bed_number').first()
+        self.queue = OpdQueue.objects.get(hospital=self.hosp1, code='GEN-OPD')
+
+        user_model = get_user_model()
+        self.admin_hosp1 = user_model.objects.create_user(
+            username='audit_admin_hosp001',
+            password=self.demo_password,
+        )
+        self.admin_hosp1_profile = StaffProfile.objects.create(
+            user=self.admin_hosp1,
+            role=StaffProfile.Role.HOSPITAL_ADMIN,
+            hospital=self.hosp1,
+        )
+        self.admin_hosp2 = user_model.objects.create_user(
+            username='audit_admin_hosp002',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.admin_hosp2,
+            role=StaffProfile.Role.HOSPITAL_ADMIN,
+            hospital=self.hosp2,
+        )
+        self.doctor_hosp1 = user_model.objects.create_user(
+            username='audit_doctor_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.doctor_hosp1,
+            role=StaffProfile.Role.DOCTOR,
+            hospital=self.hosp1,
+        )
+        self.pharmacy_hosp1 = user_model.objects.create_user(
+            username='audit_pharmacy_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.pharmacy_hosp1,
+            role=StaffProfile.Role.PHARMACY_MANAGER,
+            hospital=self.hosp1,
+        )
+
+    def tearDown(self):
+        cache.clear()
+
+    def _login_and_header(self, username):
+        res = self.client.post(
+            self.login_url,
+            {'username': username, 'password': self.demo_password},
+            content_type='application/json',
+        )
+        self.assertEqual(res.status_code, 200)
+        token = res.json()['access']
+        return {'HTTP_AUTHORIZATION': f'Bearer {token}'}, token
+
+    def test_full_audit_coverage_and_zero_sensitive_data(self):
+        # Failed login (must never store submitted password)
+        bad_login = self.client.post(
+            self.login_url,
+            {'username': 'ghost_user', 'password': 'TopSecretPassword!99'},
+            content_type='application/json',
+        )
+        self.assertEqual(bad_login.status_code, 401)
+
+        nurse_h, nurse_jwt = self._login_and_header('nurse_hosp001')
+        admin_h, _ = self._login_and_header('audit_admin_hosp001')
+
+        # Bed lifecycle: hold -> release -> hold -> admit -> discharge -> mark-ready
+        hold_url = reverse('bed-hold', args=[self.icu_bed.id])
+        release_url = reverse('bed-release-hold', args=[self.icu_bed.id])
+        discharge_url = reverse('bed-discharge', args=[self.icu_bed.id])
+        ready_url = reverse('bed-mark-ready', args=[self.icu_bed.id])
+
+        self.assertEqual(self.client.post(hold_url, **nurse_h).status_code, 200)
+        self.assertEqual(self.client.post(release_url, **nurse_h).status_code, 200)
+        self.assertEqual(self.client.post(hold_url, **nurse_h).status_code, 200)
+        admit_res = self.client.post(
+            reverse('create-admission'),
+            {'bedId': str(self.icu_bed.id), 'patientReference': 'PAT-PRIVATE-888'},
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='audit-adm-001',
+            **nurse_h,
+        )
+        self.assertEqual(admit_res.status_code, 201)
+        self.assertEqual(self.client.post(discharge_url, **nurse_h).status_code, 200)
+        self.assertEqual(
+            self.client.post(
+                ready_url,
+                {'cleaningConfirmed': True, 'staffAndEquipmentReady': True},
+                content_type='application/json',
+                **nurse_h,
+            ).status_code,
+            200,
+        )
+
+        # OPD lifecycle: create queue -> issue -> escalate -> call-next
+        q_res = self.client.post(
+            reverse('hospital-opd-queues', args=['hosp-001']),
+            {'code': 'EYE-OPD', 'name': 'Ophthalmology OPD'},
+            content_type='application/json',
+            **admin_h,
+        )
+        self.assertEqual(q_res.status_code, 201)
+        eye_queue_id = q_res.json()['id']
+
+        tok_res = self.client.post(
+            reverse('queue-tokens', args=[eye_queue_id]),
+            {'patientReference': 'PAT-EYE-SECRET', 'priority': 'NORMAL'},
+            content_type='application/json',
+            **nurse_h,
+        )
+        self.assertEqual(tok_res.status_code, 201)
+        issued_tok = tok_res.json()
+
+        upd_res = self.client.patch(
+            reverse('opd-token-update', args=[issued_tok['id']]),
+            {'priority': 'EMERGENCY'},
+            content_type='application/json',
+            **nurse_h,
+        )
+        self.assertEqual(upd_res.status_code, 200)
+
+        call_res = self.client.post(
+            reverse('queue-call-next', args=[eye_queue_id]),
+            **nurse_h,
+        )
+        self.assertEqual(call_res.status_code, 200)
+
+        actions_recorded = set(
+            AuditEvent.objects.values_list('action', flat=True)
+        )
+        expected_actions = {
+            AuditEvent.Action.LOGIN_FAILED,
+            AuditEvent.Action.LOGIN_SUCCESS,
+            AuditEvent.Action.BED_HELD,
+            AuditEvent.Action.BED_HOLD_RELEASED,
+            AuditEvent.Action.PATIENT_ADMITTED,
+            AuditEvent.Action.BED_DISCHARGED,
+            AuditEvent.Action.BED_MARKED_READY,
+            AuditEvent.Action.OPD_QUEUE_CREATED,
+            AuditEvent.Action.OPD_TOKEN_ISSUED,
+            AuditEvent.Action.OPD_TOKEN_UPDATED,
+            AuditEvent.Action.OPD_TOKEN_CALLED,
+        }
+        self.assertTrue(expected_actions.issubset(actions_recorded))
+
+        # Forbidden keys are stripped by sanitize_audit_metadata
+        custom_event = record_audit_event(
+            action=AuditEvent.Action.BED_HELD,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=self.hosp1,
+            metadata={
+                'bedNumber': 'ICU-999',
+                'password': 'nope',
+                'Authorization': 'Bearer secret',
+                'tracking_code': issued_tok['trackingCode'],
+                'patient_reference': 'PAT-NOPE',
+            },
+        )
+        self.assertEqual(custom_event.metadata, {'bedNumber': 'ICU-999'})
+
+        # Verify /audit-events JSON never leaks secrets, JWTs, tracking codes, or patient refs
+        audit_res = self.client.get(
+            reverse('hospital-audit-events', args=['hosp-001']),
+            **admin_h,
+        )
+        self.assertEqual(audit_res.status_code, 200)
+        body_text = audit_res.content.decode('utf-8')
+        for secret in (
+            'TopSecretPassword!99',
+            self.demo_password,
+            nurse_jwt,
+            'PAT-PRIVATE-888',
+            'PAT-EYE-SECRET',
+            issued_tok['trackingCode'],
+        ):
+            self.assertNotIn(secret, body_text)
+
+        # System events with hospital=None (LOGIN_FAILED) must NOT appear in hospital audit API
+        for event in audit_res.json()['events']:
+            self.assertEqual(event['hospitalCode'], 'hosp-001')
+
+        # Filtering and limit validation
+        filtered = self.client.get(
+            reverse('hospital-audit-events', args=['hosp-001']),
+            {'action': 'BED_HELD', 'outcome': 'SUCCESS', 'limit': '2'},
+            **admin_h,
+        )
+        self.assertEqual(filtered.status_code, 200)
+        self.assertLessEqual(filtered.json()['count'], 2)
+        for event in filtered.json()['events']:
+            self.assertEqual(event['action'], 'BED_HELD')
+            self.assertEqual(event['outcome'], 'SUCCESS')
+
+        bad_filter = self.client.get(
+            reverse('hospital-audit-events', args=['hosp-001']),
+            {'limit': '999'},
+            **admin_h,
+        )
+        self.assertEqual(bad_filter.status_code, 400)
+
+    def test_audit_write_failure_rolls_back_mutation_but_preserves_401_403(self):
+        nurse_h, _ = self._login_and_header('nurse_hosp001')
+        nurse_profile = StaffProfile.objects.get(user__username='nurse_hosp001')
+
+        # Operational mutation failure rolls back bed state change completely
+        with patch(
+            'core.services.AuditEvent.objects.create',
+            side_effect=DatabaseError('simulated audit disk full'),
+        ):
+            with self.assertRaises(DatabaseError):
+                hold_bed(
+                    bed_id=self.icu_bed.id,
+                    user=nurse_profile.user,
+                    profile=nurse_profile,
+                )
+
+        self.icu_bed.refresh_from_db()
+        self.assertEqual(self.icu_bed.status, Bed.BedStatus.AVAILABLE)
+        self.assertEqual(
+            AuditEvent.objects.filter(action=AuditEvent.Action.BED_HELD).count(),
+            0,
+        )
+
+        # Security audit write failure still returns 401 and 403 cleanly
+        with patch(
+            'core.services.AuditEvent.objects.create',
+            side_effect=DatabaseError('simulated audit outage'),
+        ):
+            with self.assertLogs('core.services', level='ERROR'):
+                failed_login = self.client.post(
+                    self.login_url,
+                    {'username': 'bad', 'password': 'bad'},
+                    content_type='application/json',
+                )
+            self.assertEqual(failed_login.status_code, 401)
+
+            with self.assertLogs('core.services', level='ERROR'):
+                denied_res = self.client.get(
+                    reverse('hospital-audit-events', args=['hosp-001']),
+                    **nurse_h,
+                )
+            self.assertEqual(denied_res.status_code, 403)
+
+    def test_audit_api_rbac_and_logs_access_denied(self):
+        audit_url = reverse('hospital-audit-events', args=['hosp-001'])
+        for username in (
+            'nurse_hosp001',
+            'audit_doctor_hosp001',
+            'audit_pharmacy_hosp001',
+            'city_admin',
+            'audit_admin_hosp002',
+        ):
+            headers, _ = self._login_and_header(username)
+            res = self.client.get(audit_url, **headers)
+            self.assertEqual(res.status_code, 403, f'{username} should get 403')
+
+        denied_usernames = set(
+            AuditEvent.objects.filter(action=AuditEvent.Action.ACCESS_DENIED)
+            .values_list('actor_username', flat=True)
+        )
+        self.assertTrue(
+            {
+                'nurse_hosp001',
+                'audit_doctor_hosp001',
+                'audit_pharmacy_hosp001',
+                'city_admin',
+                'audit_admin_hosp002',
+            }.issubset(denied_usernames)
+        )
+
+    def test_audit_event_is_append_only_in_app_layer_and_admin(self):
+        event = record_audit_event(
+            action=AuditEvent.Action.BED_HELD,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=self.hosp1,
+            actor=self.admin_hosp1,
+            profile=self.admin_hosp1_profile,
+        )
+
+        event.reason_code = 'TAMPERED'
+        with self.assertRaises(ValueError):
+            event.save()
+
+        with self.assertRaises(ValueError):
+            event.delete()
+
+        with self.assertRaises(ValueError):
+            AuditEvent.objects.filter(id=event.id).update(reason_code='TAMPERED')
+
+        with self.assertRaises(ValueError):
+            AuditEvent.objects.filter(id=event.id).delete()
+
+        rf = RequestFactory()
+        req = rf.get('/admin/core/auditevent/')
+        req.user = self.admin_hosp1
+        model_admin = admin.site._registry[AuditEvent]
+        self.assertFalse(model_admin.has_add_permission(req))
+        self.assertFalse(model_admin.has_change_permission(req, event))
+        self.assertFalse(model_admin.has_delete_permission(req, event))
+        self.assertIsNone(model_admin.actions)

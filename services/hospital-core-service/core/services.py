@@ -1,10 +1,21 @@
+import ipaddress
+import logging
 from datetime import date, timedelta, timezone as dt_timezone
 
 from django.db import IntegrityError, transaction
 from django.db.models import Count, OuterRef, Q, Subquery
 from django.utils import timezone
 
-from .models import Admission, Bed, Hospital, OpdQueue, OpdToken, StaffProfile, Ward
+from .models import (
+    Admission,
+    AuditEvent,
+    Bed,
+    Hospital,
+    OpdQueue,
+    OpdToken,
+    StaffProfile,
+    Ward,
+)
 from .permissions import (
     BED_MANAGEMENT_ROLES,
     BED_READY_ROLES,
@@ -12,11 +23,31 @@ from .permissions import (
     QUEUE_MANAGEMENT_ROLES,
 )
 
+logger = logging.getLogger(__name__)
+
 HOLD_TTL = timedelta(minutes=15)
 PUBLIC_TOKEN_NOTICE = (
     'Your position may change if other patients need urgent care. '
     'Please listen for your token and speak to the reception desk if you need help.'
 )
+
+AUDIT_METADATA_ALLOWLIST = frozenset({
+    'bedNumber',
+    'wardType',
+    'admissionId',
+    'replayed',
+    'queueCode',
+    'displayNumber',
+    'fromStatus',
+    'toStatus',
+    'fromPriority',
+    'toPriority',
+    'version',
+    'cleaningConfirmed',
+    'staffAndEquipmentReady',
+    'missedCallCount',
+    'dischargedAdmissionCount',
+})
 
 PRIORITY_NAME_TO_VALUE = {
     choice.name: choice.value for choice in OpdToken.Priority
@@ -64,7 +95,10 @@ class BedNotFoundError(BedServiceError):
 
 
 class BedPermissionError(BedServiceError):
-    pass
+    def __init__(self, message, *, reason_code='FORBIDDEN', target_hospital=None):
+        super().__init__(message)
+        self.reason_code = reason_code
+        self.target_hospital = target_hospital
 
 
 class BedConflictError(BedServiceError):
@@ -88,11 +122,168 @@ class QueueConflictError(OpdServiceError):
 
 
 class QueuePermissionError(OpdServiceError):
-    pass
+    def __init__(self, message, *, reason_code='FORBIDDEN', target_hospital=None):
+        super().__init__(message)
+        self.reason_code = reason_code
+        self.target_hospital = target_hospital
 
 
 class QueueValidationError(OpdServiceError):
     pass
+
+
+class AuditValidationError(Exception):
+    pass
+
+
+def extract_client_ip(request):
+    """Extract a valid REMOTE_ADDR IP string, or None if unavailable/invalid."""
+    if request is None:
+        return None
+    raw_ip = (request.META.get('REMOTE_ADDR') or '').strip()
+    if not raw_ip:
+        return None
+    try:
+        return str(ipaddress.ip_address(raw_ip))
+    except ValueError:
+        return None
+
+
+def sanitize_audit_metadata(metadata):
+    """Strip every key outside AUDIT_METADATA_ALLOWLIST so PII/secrets never enter AuditEvent."""
+    if not isinstance(metadata, dict):
+        return {}
+    return {
+        key: value
+        for key, value in metadata.items()
+        if key in AUDIT_METADATA_ALLOWLIST
+    }
+
+
+def record_audit_event(
+    *,
+    action,
+    outcome,
+    hospital=None,
+    actor=None,
+    profile=None,
+    actor_username=None,
+    actor_role=None,
+    reason_code='',
+    target_type='',
+    target_id='',
+    request_path='',
+    source_ip=None,
+    metadata=None,
+):
+    """Create an append-only AuditEvent (fail-closed when called inside atomic())."""
+    resolved_username = (
+        actor_username
+        if actor_username is not None
+        else (getattr(actor, 'username', '') if actor is not None else '')
+    )
+    resolved_role = (
+        actor_role
+        if actor_role is not None
+        else (profile.role if profile is not None else 'ANONYMOUS')
+    )
+    resolved_hospital = (
+        hospital
+        if hospital is not None
+        else (profile.hospital if profile is not None else None)
+    )
+
+    return AuditEvent.objects.create(
+        hospital=resolved_hospital,
+        actor=actor if (actor is not None and getattr(actor, 'is_authenticated', False)) else None,
+        actor_username=str(resolved_username or '')[:150],
+        actor_role=str(resolved_role or 'ANONYMOUS')[:32],
+        action=action,
+        outcome=outcome,
+        reason_code=str(reason_code or '')[:64],
+        target_type=str(target_type or '')[:32],
+        target_id=str(target_id or '')[:64],
+        request_path=str(request_path or '')[:255],
+        source_ip=source_ip,
+        metadata=sanitize_audit_metadata(metadata),
+    )
+
+
+def record_security_audit_event(**kwargs):
+    """Best-effort security audit logger for LOGIN_FAILED and ACCESS_DENIED.
+
+    Failures are logged server-side without changing the HTTP 401/403 decision.
+    """
+    try:
+        return record_audit_event(**kwargs)
+    except Exception:
+        logger.exception(
+            'Failed to persist security audit event action=%s outcome=%s',
+            kwargs.get('action'),
+            kwargs.get('outcome'),
+        )
+        return None
+
+
+def list_hospital_audit_events(hospital_code, *, action=None, outcome=None, limit=50):
+    """Return newest-first AuditEvent rows scoped strictly to one hospital."""
+    cleaned_action = None
+    if action is not None and str(action).strip() != '':
+        normalized = str(action).strip().upper()
+        if normalized not in AuditEvent.Action.values:
+            raise AuditValidationError('Invalid action filter.')
+        cleaned_action = normalized
+
+    cleaned_outcome = None
+    if outcome is not None and str(outcome).strip() != '':
+        normalized = str(outcome).strip().upper()
+        if normalized not in AuditEvent.Outcome.values:
+            raise AuditValidationError('Invalid outcome filter.')
+        cleaned_outcome = normalized
+
+    if limit is None or str(limit).strip() == '':
+        resolved_limit = 50
+    else:
+        try:
+            resolved_limit = int(limit)
+        except (TypeError, ValueError) as exc:
+            raise AuditValidationError('limit must be an integer between 1 and 200.') from exc
+        if resolved_limit < 1 or resolved_limit > 200:
+            raise AuditValidationError('limit must be an integer between 1 and 200.')
+
+    qs = (
+        AuditEvent.objects.select_related('hospital')
+        .filter(hospital__code=hospital_code, hospital__isnull=False)
+        .order_by('-created_at', '-id')
+    )
+    if cleaned_action:
+        qs = qs.filter(action=cleaned_action)
+    if cleaned_outcome:
+        qs = qs.filter(outcome=cleaned_outcome)
+
+    events = list(qs[:resolved_limit])
+    return {
+        'hospitalCode': hospital_code,
+        'count': len(events),
+        'events': [
+            {
+                'id': str(event.id),
+                'createdAt': format_utc_iso(event.created_at),
+                'hospitalCode': event.hospital.code,
+                'actorUsername': event.actor_username,
+                'actorRole': event.actor_role,
+                'action': event.action,
+                'outcome': event.outcome,
+                'reasonCode': event.reason_code,
+                'targetType': event.target_type,
+                'targetId': event.target_id,
+                'requestPath': event.request_path,
+                'sourceIp': event.source_ip,
+                'metadata': event.metadata,
+            }
+            for event in events
+        ],
+    }
 
 
 def format_utc_iso(dt):
@@ -230,10 +421,11 @@ def _is_hold_expired(bed, current_time):
     )
 
 
-def hold_bed(bed_id, user, profile, now=None):
+def hold_bed(bed_id, user, profile, now=None, request_meta=None):
     """Atomically place a 15-minute hold on a bed using PostgreSQL FOR UPDATE."""
     _assert_can_manage_beds(profile)
     current_time = now or timezone.now()
+    meta = request_meta or {}
 
     with transaction.atomic():
         try:
@@ -249,7 +441,9 @@ def hold_bed(bed_id, user, profile, now=None):
         # Enforce hospital scope before checking status so 403 always beats 409.
         if bed.ward.hospital_id != profile.hospital_id:
             raise BedPermissionError(
-                'You do not have permission to hold a bed at another hospital.'
+                'You do not have permission to hold a bed at another hospital.',
+                reason_code='HOSPITAL_SCOPE_DENIED',
+                target_hospital=bed.ward.hospital,
             )
 
         if bed.status != Bed.BedStatus.AVAILABLE and not _is_hold_expired(bed, current_time):
@@ -257,6 +451,7 @@ def hold_bed(bed_id, user, profile, now=None):
                 f'Bed {bed.bed_number} is currently {bed.status} and cannot be held.'
             )
 
+        from_status = bed.status
         bed.status = Bed.BedStatus.HELD
         bed.held_by = user
         bed.hold_expires_at = current_time + HOLD_TTL
@@ -270,12 +465,30 @@ def hold_bed(bed_id, user, profile, now=None):
                 'updated_at',
             ]
         )
+        record_audit_event(
+            action=AuditEvent.Action.BED_HELD,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=bed.ward.hospital,
+            actor=user,
+            profile=profile,
+            target_type='BED',
+            target_id=str(bed.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'bedNumber': bed.bed_number,
+                'wardType': bed.ward.ward_type,
+                'fromStatus': from_status,
+                'toStatus': bed.status,
+                'version': bed.version,
+            },
+        )
         return bed
 
 
 def _fetch_existing_admission(idempotency_key, profile):
     existing = (
-        Admission.objects.select_related('hospital', 'bed', 'admitted_by')
+        Admission.objects.select_related('hospital', 'bed', 'bed__ward', 'admitted_by')
         .filter(idempotency_key=idempotency_key)
         .first()
     )
@@ -283,12 +496,22 @@ def _fetch_existing_admission(idempotency_key, profile):
         return None
     if existing.hospital_id != profile.hospital_id:
         raise BedPermissionError(
-            'This Idempotency-Key belongs to another hospital.'
+            'This Idempotency-Key belongs to another hospital.',
+            reason_code='HOSPITAL_SCOPE_DENIED',
+            target_hospital=existing.hospital,
         )
     return existing
 
 
-def admit_patient(bed_id, patient_reference, idempotency_key, user, profile, now=None):
+def admit_patient(
+    bed_id,
+    patient_reference,
+    idempotency_key,
+    user,
+    profile,
+    now=None,
+    request_meta=None,
+):
     """Idempotently admit a patient onto an available, own-held, or expired-hold bed.
 
     Returns (admission, created). created=False indicates an idempotent replay.
@@ -304,10 +527,29 @@ def admit_patient(bed_id, patient_reference, idempotency_key, user, profile, now
         raise BadRequestError('patientReference is required.')
 
     current_time = now or timezone.now()
+    meta = request_meta or {}
 
     with transaction.atomic():
         existing = _fetch_existing_admission(cleaned_key, profile)
         if existing is not None:
+            record_audit_event(
+                action=AuditEvent.Action.PATIENT_ADMITTED,
+                outcome=AuditEvent.Outcome.SUCCESS,
+                hospital=existing.hospital,
+                actor=user,
+                profile=profile,
+                target_type='ADMISSION',
+                target_id=str(existing.id),
+                request_path=meta.get('request_path', ''),
+                source_ip=meta.get('source_ip'),
+                metadata={
+                    'bedNumber': existing.bed.bed_number,
+                    'wardType': existing.bed.ward.ward_type,
+                    'admissionId': str(existing.id),
+                    'replayed': True,
+                    'version': existing.bed.version,
+                },
+            )
             return existing, False
 
         try:
@@ -321,7 +563,9 @@ def admit_patient(bed_id, patient_reference, idempotency_key, user, profile, now
 
         if bed.ward.hospital_id != profile.hospital_id:
             raise BedPermissionError(
-                'You do not have permission to admit a patient at another hospital.'
+                'You do not have permission to admit a patient at another hospital.',
+                reason_code='HOSPITAL_SCOPE_DENIED',
+                target_hospital=bed.ward.hospital,
             )
 
         is_available = bed.status == Bed.BedStatus.AVAILABLE
@@ -335,6 +579,7 @@ def admit_patient(bed_id, patient_reference, idempotency_key, user, profile, now
                 f'Bed {bed.bed_number} is currently {bed.status} and cannot be admitted.'
             )
 
+        from_status = bed.status
         try:
             # Savepoint protects against simultaneous requests racing with the same key.
             with transaction.atomic():
@@ -365,6 +610,26 @@ def admit_patient(bed_id, patient_reference, idempotency_key, user, profile, now
                 'updated_at',
             ]
         )
+        record_audit_event(
+            action=AuditEvent.Action.PATIENT_ADMITTED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=bed.ward.hospital,
+            actor=user,
+            profile=profile,
+            target_type='ADMISSION',
+            target_id=str(admission.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'bedNumber': bed.bed_number,
+                'wardType': bed.ward.ward_type,
+                'admissionId': str(admission.id),
+                'replayed': False,
+                'fromStatus': from_status,
+                'toStatus': bed.status,
+                'version': bed.version,
+            },
+        )
         # Keep related objects attached for response serialization without extra queries.
         admission.hospital = bed.ward.hospital
         admission.bed = bed
@@ -379,11 +644,12 @@ def _assert_can_mark_bed_ready(profile):
         or profile.hospital_id is None
     ):
         raise BedPermissionError(
-            'Only a triage nurse or hospital administrator can mark a bed ready.'
+            'Only a triage nurse or hospital administrator can mark a bed ready.',
+            reason_code='ROLE_NOT_AUTHORIZED',
         )
 
 
-def release_bed_hold(bed_id, user, profile, now=None):
+def release_bed_hold(bed_id, user, profile, now=None, request_meta=None):
     """Release a HELD bed back to AVAILABLE.
 
     Active holds can only be released by the hold owner or HOSPITAL_ADMIN.
@@ -391,6 +657,7 @@ def release_bed_hold(bed_id, user, profile, now=None):
     """
     _assert_can_manage_beds(profile)
     current_time = now or timezone.now()
+    meta = request_meta or {}
 
     with transaction.atomic():
         try:
@@ -405,7 +672,9 @@ def release_bed_hold(bed_id, user, profile, now=None):
         # Enforce hospital scope before inspecting bed status so 403 always beats 409.
         if bed.ward.hospital_id != profile.hospital_id:
             raise BedPermissionError(
-                'You do not have permission to release a bed hold at another hospital.'
+                'You do not have permission to release a bed hold at another hospital.',
+                reason_code='HOSPITAL_SCOPE_DENIED',
+                target_hospital=bed.ward.hospital,
             )
 
         if bed.status != Bed.BedStatus.HELD:
@@ -419,9 +688,12 @@ def release_bed_hold(bed_id, user, profile, now=None):
 
         if not is_expired and not is_owner and not is_hospital_admin:
             raise BedPermissionError(
-                'Only the hold owner or a hospital administrator can release an active hold.'
+                'Only the hold owner or a hospital administrator can release an active hold.',
+                reason_code='HOLD_OWNER_REQUIRED',
+                target_hospital=bed.ward.hospital,
             )
 
+        from_status = bed.status
         bed.status = Bed.BedStatus.AVAILABLE
         bed.held_by = None
         bed.hold_expires_at = None
@@ -435,16 +707,35 @@ def release_bed_hold(bed_id, user, profile, now=None):
                 'updated_at',
             ]
         )
+        record_audit_event(
+            action=AuditEvent.Action.BED_HOLD_RELEASED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=bed.ward.hospital,
+            actor=user,
+            profile=profile,
+            target_type='BED',
+            target_id=str(bed.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'bedNumber': bed.bed_number,
+                'wardType': bed.ward.ward_type,
+                'fromStatus': from_status,
+                'toStatus': bed.status,
+                'version': bed.version,
+            },
+        )
         return bed
 
 
-def discharge_bed(bed_id, user, profile, now=None):
+def discharge_bed(bed_id, user, profile, now=None, request_meta=None):
     """Transition an OCCUPIED bed to CLEANING and close any active Admission rows.
 
     Locks Bed first, then Admission, to keep lock ordering consistent.
     """
     _assert_can_manage_beds(profile)
     current_time = now or timezone.now()
+    meta = request_meta or {}
 
     with transaction.atomic():
         try:
@@ -458,7 +749,9 @@ def discharge_bed(bed_id, user, profile, now=None):
 
         if bed.ward.hospital_id != profile.hospital_id:
             raise BedPermissionError(
-                'You do not have permission to discharge a bed at another hospital.'
+                'You do not have permission to discharge a bed at another hospital.',
+                reason_code='HOSPITAL_SCOPE_DENIED',
+                target_hospital=bed.ward.hospital,
             )
 
         if bed.status != Bed.BedStatus.OCCUPIED:
@@ -482,6 +775,7 @@ def discharge_bed(bed_id, user, profile, now=None):
                 discharged_by=user,
             )
 
+        from_status = bed.status
         bed.status = Bed.BedStatus.CLEANING
         bed.held_by = None
         bed.hold_expires_at = None
@@ -495,6 +789,25 @@ def discharge_bed(bed_id, user, profile, now=None):
                 'updated_at',
             ]
         )
+        record_audit_event(
+            action=AuditEvent.Action.BED_DISCHARGED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=bed.ward.hospital,
+            actor=user,
+            profile=profile,
+            target_type='BED',
+            target_id=str(bed.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'bedNumber': bed.bed_number,
+                'wardType': bed.ward.ward_type,
+                'fromStatus': from_status,
+                'toStatus': bed.status,
+                'version': bed.version,
+                'dischargedAdmissionCount': len(discharged_ids),
+            },
+        )
         return bed, discharged_ids
 
 
@@ -505,9 +818,11 @@ def mark_bed_ready(
     staff_and_equipment_ready,
     user,
     profile,
+    request_meta=None,
 ):
     """Transition a CLEANING bed back to AVAILABLE after explicit staff attestation."""
     _assert_can_mark_bed_ready(profile)
+    meta = request_meta or {}
 
     with transaction.atomic():
         try:
@@ -521,7 +836,9 @@ def mark_bed_ready(
 
         if bed.ward.hospital_id != profile.hospital_id:
             raise BedPermissionError(
-                'You do not have permission to mark a bed ready at another hospital.'
+                'You do not have permission to mark a bed ready at another hospital.',
+                reason_code='HOSPITAL_SCOPE_DENIED',
+                target_hospital=bed.ward.hospital,
             )
 
         if cleaning_confirmed is not True or staff_and_equipment_ready is not True:
@@ -534,6 +851,7 @@ def mark_bed_ready(
                 f'Bed {bed.bed_number} is currently {bed.status} and cannot be marked ready before CLEANING.'
             )
 
+        from_status = bed.status
         bed.status = Bed.BedStatus.AVAILABLE
         bed.held_by = None
         bed.hold_expires_at = None
@@ -546,6 +864,26 @@ def mark_bed_ready(
                 'version',
                 'updated_at',
             ]
+        )
+        record_audit_event(
+            action=AuditEvent.Action.BED_MARKED_READY,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=bed.ward.hospital,
+            actor=user,
+            profile=profile,
+            target_type='BED',
+            target_id=str(bed.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'bedNumber': bed.bed_number,
+                'wardType': bed.ward.ward_type,
+                'fromStatus': from_status,
+                'toStatus': bed.status,
+                'version': bed.version,
+                'cleaningConfirmed': True,
+                'staffAndEquipmentReady': True,
+            },
         )
         return bed
 
@@ -631,7 +969,9 @@ def _lock_queue_for_staff(queue_id, profile):
 
     if queue.hospital_id != profile.hospital_id:
         raise QueuePermissionError(
-            'You do not have permission to access an OPD queue at another hospital.'
+            'You do not have permission to access an OPD queue at another hospital.',
+            reason_code='HOSPITAL_SCOPE_DENIED',
+            target_hospital=queue.hospital,
         )
     return queue
 
@@ -735,7 +1075,7 @@ def list_hospital_opd_queues(hospital_code):
     }
 
 
-def create_opd_queue(hospital_code, *, code, name, profile):
+def create_opd_queue(hospital_code, *, code, name, user=None, profile, request_meta=None):
     """Create a new OPD queue for a hospital (HOSPITAL_ADMIN of that hospital only)."""
     _assert_can_manage_queue(profile)
     if (
@@ -743,7 +1083,8 @@ def create_opd_queue(hospital_code, *, code, name, profile):
         or profile.hospital.code != hospital_code
     ):
         raise QueuePermissionError(
-            'Only a hospital administrator for this hospital can create OPD queues.'
+            'Only a hospital administrator for this hospital can create OPD queues.',
+            reason_code='ROLE_NOT_AUTHORIZED',
         )
 
     cleaned_code = str(code or '').strip().upper()
@@ -761,12 +1102,26 @@ def create_opd_queue(hospital_code, *, code, name, profile):
     if hospital is None:
         raise QueueNotFoundError('Active hospital not found.')
 
+    meta = request_meta or {}
     try:
-        queue = OpdQueue.objects.create(
-            hospital=hospital,
-            code=cleaned_code,
-            name=cleaned_name,
-        )
+        with transaction.atomic():
+            queue = OpdQueue.objects.create(
+                hospital=hospital,
+                code=cleaned_code,
+                name=cleaned_name,
+            )
+            record_audit_event(
+                action=AuditEvent.Action.OPD_QUEUE_CREATED,
+                outcome=AuditEvent.Outcome.SUCCESS,
+                hospital=hospital,
+                actor=user,
+                profile=profile,
+                target_type='OPD_QUEUE',
+                target_id=str(queue.id),
+                request_path=meta.get('request_path', ''),
+                source_ip=meta.get('source_ip'),
+                metadata={'queueCode': queue.code},
+            )
     except IntegrityError as exc:
         raise QueueConflictError(
             f'An OPD queue with code {cleaned_code} already exists for this hospital.'
@@ -794,7 +1149,9 @@ def list_queue_tokens(queue_id, *, profile, service_date=None):
         raise QueueNotFoundError('OPD queue not found.')
     if queue.hospital_id != profile.hospital_id:
         raise QueuePermissionError(
-            'You do not have permission to view tokens for another hospital.'
+            'You do not have permission to view tokens for another hospital.',
+            reason_code='HOSPITAL_SCOPE_DENIED',
+            target_hospital=queue.hospital,
         )
 
     if service_date is None or service_date == '':
@@ -822,7 +1179,15 @@ def list_queue_tokens(queue_id, *, profile, service_date=None):
     }
 
 
-def issue_opd_token(queue_id, *, patient_reference, priority, user, profile):
+def issue_opd_token(
+    queue_id,
+    *,
+    patient_reference,
+    priority,
+    user,
+    profile,
+    request_meta=None,
+):
     """Atomically increment queue sequence and issue a new OPD token."""
     _assert_can_manage_queue(profile)
 
@@ -834,6 +1199,7 @@ def issue_opd_token(queue_id, *, patient_reference, priority, user, profile):
 
     priority_value = _parse_priority(priority if priority is not None else 'NORMAL')
     service_date = timezone.localdate()
+    meta = request_meta or {}
 
     with transaction.atomic():
         queue = _lock_queue_for_staff(queue_id, profile)
@@ -859,14 +1225,32 @@ def issue_opd_token(queue_id, *, patient_reference, priority, user, profile):
             created_by=user,
             updated_by=user,
         )
+        record_audit_event(
+            action=AuditEvent.Action.OPD_TOKEN_ISSUED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=queue.hospital,
+            actor=user,
+            profile=profile,
+            target_type='OPD_TOKEN',
+            target_id=str(token.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'queueCode': queue.code,
+                'displayNumber': token.display_number,
+                'toStatus': token.status,
+                'toPriority': OpdToken.Priority(token.priority).name,
+            },
+        )
         return _serialize_staff_token(token)
 
 
-def call_next_opd_token(queue_id, *, user, profile, now=None):
+def call_next_opd_token(queue_id, *, user, profile, now=None, request_meta=None):
     """Atomically call the highest-priority WAITING token for today."""
     _assert_can_manage_queue(profile)
     current_time = now or timezone.now()
     today = timezone.localdate()
+    meta = request_meta or {}
 
     with transaction.atomic():
         queue = _lock_queue_for_staff(queue_id, profile)
@@ -886,14 +1270,42 @@ def call_next_opd_token(queue_id, *, user, profile, now=None):
         if token is None:
             raise QueueConflictError('No waiting tokens in this queue.')
 
+        from_status = token.status
         token.status = OpdToken.Status.CALLED
         token.called_at = current_time
         token.updated_by = user
         token.save(update_fields=['status', 'called_at', 'updated_by', 'updated_at'])
+        record_audit_event(
+            action=AuditEvent.Action.OPD_TOKEN_CALLED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=queue.hospital,
+            actor=user,
+            profile=profile,
+            target_type='OPD_TOKEN',
+            target_id=str(token.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'queueCode': queue.code,
+                'displayNumber': token.display_number,
+                'fromStatus': from_status,
+                'toStatus': token.status,
+                'toPriority': OpdToken.Priority(token.priority).name,
+            },
+        )
         return _serialize_staff_token(token)
 
 
-def update_opd_token(token_id, *, status=None, priority=None, user, profile, now=None):
+def update_opd_token(
+    token_id,
+    *,
+    status=None,
+    priority=None,
+    user,
+    profile,
+    now=None,
+    request_meta=None,
+):
     """Atomically update token status and/or priority using strict parent-first locking."""
     _assert_can_manage_queue(profile)
 
@@ -909,6 +1321,7 @@ def update_opd_token(token_id, *, status=None, priority=None, user, profile, now
 
     next_priority = _parse_priority(priority) if priority is not None else None
     current_time = now or timezone.now()
+    meta = request_meta or {}
 
     queue_id = (
         OpdToken.objects.filter(id=token_id)
@@ -934,9 +1347,13 @@ def update_opd_token(token_id, *, status=None, priority=None, user, profile, now
             and profile.role not in CLINICAL_CONSULTATION_ROLES
         ):
             raise QueuePermissionError(
-                'Only a doctor or hospital administrator can start or complete consultations.'
+                'Only a doctor or hospital administrator can start or complete consultations.',
+                reason_code='ROLE_NOT_AUTHORIZED',
+                target_hospital=queue.hospital,
             )
 
+        from_status = token.status
+        from_priority = OpdToken.Priority(token.priority).name
         update_fields = ['updated_by', 'updated_at']
 
         if next_priority is not None:
@@ -969,4 +1386,24 @@ def update_opd_token(token_id, *, status=None, priority=None, user, profile, now
 
         token.updated_by = user
         token.save(update_fields=update_fields)
+        record_audit_event(
+            action=AuditEvent.Action.OPD_TOKEN_UPDATED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=queue.hospital,
+            actor=user,
+            profile=profile,
+            target_type='OPD_TOKEN',
+            target_id=str(token.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'queueCode': queue.code,
+                'displayNumber': token.display_number,
+                'fromStatus': from_status,
+                'toStatus': token.status,
+                'fromPriority': from_priority,
+                'toPriority': OpdToken.Priority(token.priority).name,
+                'missedCallCount': token.missed_call_count,
+            },
+        )
         return _serialize_staff_token(token)

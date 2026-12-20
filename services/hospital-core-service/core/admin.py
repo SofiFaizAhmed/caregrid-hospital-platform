@@ -1,6 +1,15 @@
 from django.contrib import admin
 
-from .models import Admission, Bed, Hospital, OpdQueue, OpdToken, StaffProfile, Ward
+from .models import (
+    Admission,
+    AuditEvent,
+    Bed,
+    Hospital,
+    OpdQueue,
+    OpdToken,
+    StaffProfile,
+    Ward,
+)
 
 
 @admin.register(Hospital)
@@ -133,3 +142,56 @@ class OpdTokenAdmin(admin.ModelAdmin):
     )
     list_select_related = ('queue', 'queue__hospital', 'created_by', 'updated_by')
     readonly_fields = ('id', 'created_at', 'updated_at')
+
+
+@admin.register(AuditEvent)
+class AuditEventAdmin(admin.ModelAdmin):
+    """Strictly read-only admin view (app-layer protection only)."""
+
+    list_display = (
+        'created_at',
+        'action',
+        'outcome',
+        'hospital',
+        'actor_username',
+        'actor_role',
+        'target_type',
+        'target_id',
+        'reason_code',
+    )
+    list_filter = ('action', 'outcome', 'actor_role', 'hospital')
+    search_fields = (
+        'actor_username',
+        'reason_code',
+        'target_type',
+        'target_id',
+        'request_path',
+        'hospital__code',
+    )
+    list_select_related = ('hospital', 'actor')
+    readonly_fields = (
+        'id',
+        'created_at',
+        'hospital',
+        'actor',
+        'actor_username',
+        'actor_role',
+        'action',
+        'outcome',
+        'reason_code',
+        'target_type',
+        'target_id',
+        'request_path',
+        'source_ip',
+        'metadata',
+    )
+    actions = None
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

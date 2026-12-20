@@ -1,6 +1,6 @@
 from rest_framework.permissions import BasePermission
 
-from .models import StaffProfile
+from .models import AuditEvent, Hospital, StaffProfile
 
 BED_MANAGEMENT_ROLES = frozenset({
     StaffProfile.Role.TRIAGE_NURSE,
@@ -36,24 +36,73 @@ def get_staff_profile(user):
     )
 
 
+def _log_permission_denied(
+    request,
+    *,
+    reason_code,
+    profile=None,
+    hospital_code=None,
+):
+    from .services import extract_client_ip, record_security_audit_event
+
+    user = getattr(request, 'user', None)
+    target_hospital = None
+    if hospital_code:
+        target_hospital = Hospital.objects.filter(code=hospital_code).first()
+    elif profile is not None and profile.hospital_id is not None:
+        target_hospital = profile.hospital
+
+    record_security_audit_event(
+        action=AuditEvent.Action.ACCESS_DENIED,
+        outcome=AuditEvent.Outcome.DENIED,
+        hospital=target_hospital,
+        actor=user if (user is not None and user.is_authenticated) else None,
+        profile=profile,
+        reason_code=reason_code,
+        target_type='HOSPITAL' if hospital_code else 'ENDPOINT',
+        target_id=str(hospital_code or ''),
+        request_path=getattr(request, 'path', ''),
+        source_ip=extract_client_ip(request),
+    )
+
+
 class HasHospitalScope(BasePermission):
     """Allow CITY_AUTHORITY any hospital; restrict staff strictly to their own."""
 
     message = 'You do not have permission to access records for this hospital.'
 
     def has_permission(self, request, view):
+        hospital_code = view.kwargs.get('hospital_code')
         profile = get_staff_profile(request.user)
         if profile is None:
+            _log_permission_denied(
+                request,
+                reason_code='NO_STAFF_PROFILE',
+                hospital_code=hospital_code,
+            )
             return False
 
         if profile.role == StaffProfile.Role.CITY_AUTHORITY:
             return True
 
-        hospital_code = view.kwargs.get('hospital_code')
         if not hospital_code or profile.hospital_id is None:
+            _log_permission_denied(
+                request,
+                reason_code='HOSPITAL_SCOPE_DENIED',
+                profile=profile,
+                hospital_code=hospital_code,
+            )
             return False
 
-        return profile.hospital.code == hospital_code
+        allowed = profile.hospital.code == hospital_code
+        if not allowed:
+            _log_permission_denied(
+                request,
+                reason_code='HOSPITAL_SCOPE_DENIED',
+                profile=profile,
+                hospital_code=hospital_code,
+            )
+        return allowed
 
 
 class CanManageHospitalBeds(BasePermission):
@@ -63,11 +112,19 @@ class CanManageHospitalBeds(BasePermission):
 
     def has_permission(self, request, view):
         profile = get_staff_profile(request.user)
-        return bool(
+        allowed = bool(
             profile is not None
             and profile.role in BED_MANAGEMENT_ROLES
             and profile.hospital_id is not None
         )
+        if not allowed:
+            _log_permission_denied(
+                request,
+                reason_code='ROLE_NOT_AUTHORIZED' if profile else 'NO_STAFF_PROFILE',
+                profile=profile,
+                hospital_code=view.kwargs.get('hospital_code'),
+            )
+        return allowed
 
 
 class CanMarkBedReady(BasePermission):
@@ -77,11 +134,19 @@ class CanMarkBedReady(BasePermission):
 
     def has_permission(self, request, view):
         profile = get_staff_profile(request.user)
-        return bool(
+        allowed = bool(
             profile is not None
             and profile.role in BED_READY_ROLES
             and profile.hospital_id is not None
         )
+        if not allowed:
+            _log_permission_denied(
+                request,
+                reason_code='ROLE_NOT_AUTHORIZED' if profile else 'NO_STAFF_PROFILE',
+                profile=profile,
+                hospital_code=view.kwargs.get('hospital_code'),
+            )
+        return allowed
 
 
 class CanManageHospitalQueue(BasePermission):
@@ -91,11 +156,19 @@ class CanManageHospitalQueue(BasePermission):
 
     def has_permission(self, request, view):
         profile = get_staff_profile(request.user)
-        return bool(
+        allowed = bool(
             profile is not None
             and profile.role in QUEUE_MANAGEMENT_ROLES
             and profile.hospital_id is not None
         )
+        if not allowed:
+            _log_permission_denied(
+                request,
+                reason_code='ROLE_NOT_AUTHORIZED' if profile else 'NO_STAFF_PROFILE',
+                profile=profile,
+                hospital_code=view.kwargs.get('hospital_code'),
+            )
+        return allowed
 
 
 class IsHospitalAdminForHospital(BasePermission):
@@ -104,12 +177,20 @@ class IsHospitalAdminForHospital(BasePermission):
     message = 'Only a hospital administrator for this hospital can perform this action.'
 
     def has_permission(self, request, view):
-        profile = get_staff_profile(request.user)
         hospital_code = view.kwargs.get('hospital_code')
-        return bool(
+        profile = get_staff_profile(request.user)
+        allowed = bool(
             profile is not None
             and profile.role == StaffProfile.Role.HOSPITAL_ADMIN
             and profile.hospital_id is not None
             and hospital_code
             and profile.hospital.code == hospital_code
         )
+        if not allowed:
+            _log_permission_denied(
+                request,
+                reason_code='ROLE_NOT_AUTHORIZED' if profile else 'NO_STAFF_PROFILE',
+                profile=profile,
+                hospital_code=hospital_code,
+            )
+        return allowed
