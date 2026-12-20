@@ -9,19 +9,34 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from .models import Bed, Hospital
-from .permissions import CanManageHospitalBeds, HasHospitalScope, get_staff_profile
+from .permissions import (
+    CanManageHospitalBeds,
+    CanManageHospitalQueue,
+    HasHospitalScope,
+    get_staff_profile,
+)
 from .serializers import CareGridTokenObtainPairSerializer
 from .services import (
     BadRequestError,
     BedConflictError,
     BedNotFoundError,
     BedPermissionError,
+    QueueConflictError,
+    QueueNotFoundError,
+    QueuePermissionError,
+    QueueValidationError,
     TokenNotFoundError,
     admit_patient,
+    call_next_opd_token,
+    create_opd_queue,
     format_utc_iso,
     get_city_availability_payload,
     get_public_token_status,
     hold_bed,
+    issue_opd_token,
+    list_hospital_opd_queues,
+    list_queue_tokens,
+    update_opd_token,
 )
 
 
@@ -233,3 +248,125 @@ def create_admission_view(request):
         },
         status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
     )
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated, HasHospitalScope, CanManageHospitalQueue])
+def hospital_opd_queues(request, hospital_code):
+    """List OPD queues for a hospital or create one (HOSPITAL_ADMIN only)."""
+    if request.method == 'GET':
+        try:
+            payload = list_hospital_opd_queues(hospital_code)
+        except QueueNotFoundError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        return Response(payload, status=status.HTTP_200_OK)
+
+    profile = get_staff_profile(request.user)
+    try:
+        queue_payload = create_opd_queue(
+            hospital_code,
+            code=request.data.get('code'),
+            name=request.data.get('name'),
+            profile=profile,
+        )
+    except QueueValidationError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except QueueNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except QueuePermissionError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except QueueConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+    return Response(queue_payload, status=status.HTTP_201_CREATED)
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated, CanManageHospitalQueue])
+def queue_tokens_view(request, queue_id):
+    """List tokens for a queue or issue a new sequential OPD token."""
+    profile = get_staff_profile(request.user)
+
+    if request.method == 'GET':
+        service_date = request.query_params.get('serviceDate')
+        try:
+            payload = list_queue_tokens(
+                queue_id,
+                profile=profile,
+                service_date=service_date,
+            )
+        except QueueValidationError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except QueueNotFoundError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except QueuePermissionError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        return Response(payload, status=status.HTTP_200_OK)
+
+    try:
+        token_payload = issue_opd_token(
+            queue_id,
+            patient_reference=request.data.get('patientReference'),
+            priority=request.data.get('priority'),
+            user=request.user,
+            profile=profile,
+        )
+    except QueueValidationError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except QueueNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except QueuePermissionError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except QueueConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+    return Response(token_payload, status=status.HTTP_201_CREATED)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, CanManageHospitalQueue])
+def call_next_token_view(request, queue_id):
+    """Atomically call the highest-priority WAITING token for today."""
+    profile = get_staff_profile(request.user)
+    try:
+        token_payload = call_next_opd_token(
+            queue_id,
+            user=request.user,
+            profile=profile,
+        )
+    except QueueNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except QueuePermissionError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except QueueConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+    return Response(token_payload, status=status.HTTP_200_OK)
+
+
+@api_view(['PATCH'])
+@permission_classes([IsAuthenticated, CanManageHospitalQueue])
+def update_opd_token_view(request, token_id):
+    """Atomically update an OPD token's status and/or priority."""
+    profile = get_staff_profile(request.user)
+    raw_status = request.data.get('status') if 'status' in request.data else None
+    raw_priority = request.data.get('priority') if 'priority' in request.data else None
+
+    try:
+        token_payload = update_opd_token(
+            token_id,
+            status=raw_status,
+            priority=raw_priority,
+            user=request.user,
+            profile=profile,
+        )
+    except QueueValidationError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except QueueNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except QueuePermissionError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except QueueConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+    return Response(token_payload, status=status.HTTP_200_OK)

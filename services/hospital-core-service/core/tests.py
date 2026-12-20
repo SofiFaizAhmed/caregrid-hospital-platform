@@ -29,8 +29,12 @@ from core.models import (
 from core.services import (
     PUBLIC_TOKEN_NOTICE,
     BedConflictError,
+    QueueConflictError,
+    call_next_opd_token,
     compute_hospital_status,
     hold_bed,
+    issue_opd_token,
+    update_opd_token,
 )
 from core.views import PublicTokenLookupThrottle
 
@@ -1189,3 +1193,492 @@ class PublicTokenStatusAPITests(TestCase):
         self.assertEqual(first.status_code, 200)
         self.assertEqual(second.status_code, 200)
         self.assertEqual(third.status_code, 429)
+
+
+class OpdQueueAPITests(TestCase):
+    def setUp(self):
+        cache.clear()
+        call_command('seed_caregrid')
+        self.login_url = reverse('auth-login')
+        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.hosp1 = Hospital.objects.get(code='hosp-001')
+        self.queue = OpdQueue.objects.get(hospital=self.hosp1, code='GEN-OPD')
+
+        user_model = get_user_model()
+        self.admin_hosp1 = user_model.objects.create_user(
+            username='admin_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.admin_hosp1,
+            role=StaffProfile.Role.HOSPITAL_ADMIN,
+            hospital=self.hosp1,
+        )
+        self.doctor_hosp1 = user_model.objects.create_user(
+            username='opd_doctor_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.doctor_hosp1,
+            role=StaffProfile.Role.DOCTOR,
+            hospital=self.hosp1,
+        )
+        self.pharmacy_hosp1 = user_model.objects.create_user(
+            username='opd_pharmacy_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.pharmacy_hosp1,
+            role=StaffProfile.Role.PHARMACY_MANAGER,
+            hospital=self.hosp1,
+        )
+
+    def tearDown(self):
+        cache.clear()
+
+    def _auth(self, username):
+        res = self.client.post(
+            self.login_url,
+            {'username': username, 'password': self.demo_password},
+            content_type='application/json',
+        )
+        self.assertEqual(res.status_code, 200)
+        return {'HTTP_AUTHORIZATION': f"Bearer {res.json()['access']}"}
+
+    def test_hospital_admin_creates_queue_and_nurse_cannot(self):
+        url = reverse('hospital-opd-queues', args=['hosp-001'])
+        admin_headers = self._auth('admin_hosp001')
+        nurse_headers = self._auth('nurse_hosp001')
+
+        # Nurse can list queues (200) with accurate live counts
+        list_res = self.client.get(url, **nurse_headers)
+        self.assertEqual(list_res.status_code, 200)
+        q_data = next(q for q in list_res.json()['queues'] if q['code'] == 'GEN-OPD')
+        self.assertEqual(q_data['waitingCount'], 2)
+        self.assertEqual(q_data['calledCount'], 1)
+        self.assertEqual(q_data['inConsultationCount'], 1)
+        self.assertEqual(q_data['temporarilyUnavailableCount'], 1)
+        self.assertEqual(q_data['currentCalledDisplayNumber'], 'GEN-002')
+
+        # Nurse cannot create queue -> 403
+        nurse_create = self.client.post(
+            url,
+            {'code': 'DERM-OPD', 'name': 'Dermatology OPD'},
+            content_type='application/json',
+            **nurse_headers,
+        )
+        self.assertEqual(nurse_create.status_code, 403)
+
+        # Hospital admin creates queue -> 201
+        admin_create = self.client.post(
+            url,
+            {'code': 'derm-opd', 'name': 'Dermatology OPD'},
+            content_type='application/json',
+            **admin_headers,
+        )
+        self.assertEqual(admin_create.status_code, 201)
+        self.assertEqual(admin_create.json()['code'], 'DERM-OPD')
+
+        # Duplicate queue code -> 409
+        dup_create = self.client.post(
+            url,
+            {'code': 'DERM-OPD', 'name': 'Duplicate Dermatology'},
+            content_type='application/json',
+            **admin_headers,
+        )
+        self.assertEqual(dup_create.status_code, 409)
+
+    def test_cross_hospital_pharmacy_and_city_authority_forbidden(self):
+        queues_url = reverse('hospital-opd-queues', args=['hosp-001'])
+        tokens_url = reverse('queue-tokens', args=[self.queue.id])
+        call_next_url = reverse('queue-call-next', args=[self.queue.id])
+        sample_token = OpdToken.objects.filter(queue=self.queue).first()
+        patch_url = reverse('opd-token-update', args=[sample_token.id])
+
+        for username in ('nurse_hosp002', 'opd_pharmacy_hosp001', 'city_admin'):
+            headers = self._auth(username)
+            self.assertEqual(self.client.get(queues_url, **headers).status_code, 403)
+            self.assertEqual(
+                self.client.post(
+                    queues_url,
+                    {'code': 'ENT-OPD', 'name': 'ENT'},
+                    content_type='application/json',
+                    **headers,
+                ).status_code,
+                403,
+            )
+            self.assertEqual(self.client.get(tokens_url, **headers).status_code, 403)
+            self.assertEqual(
+                self.client.post(
+                    tokens_url,
+                    {'patientReference': 'PAT-X'},
+                    content_type='application/json',
+                    **headers,
+                ).status_code,
+                403,
+            )
+            self.assertEqual(self.client.post(call_next_url, **headers).status_code, 403)
+            self.assertEqual(
+                self.client.patch(
+                    patch_url,
+                    {'status': 'CANCELLED'},
+                    content_type='application/json',
+                    **headers,
+                ).status_code,
+                403,
+            )
+
+    def test_nurse_and_doctor_workflow_and_illegal_transitions(self):
+        nurse_headers = self._auth('nurse_hosp001')
+        doctor_headers = self._auth('opd_doctor_hosp001')
+        tokens_url = reverse('queue-tokens', args=[self.queue.id])
+        call_next_url = reverse('queue-call-next', args=[self.queue.id])
+
+        # Nurse issues a NORMAL token (GEN-006)
+        issue_res = self.client.post(
+            tokens_url,
+            {'patientReference': 'PAT-NEW-006', 'priority': 'NORMAL'},
+            content_type='application/json',
+            **nurse_headers,
+        )
+        self.assertEqual(issue_res.status_code, 201)
+        new_token = issue_res.json()
+        self.assertEqual(new_token['displayNumber'], 'GEN-006')
+        self.assertEqual(new_token['priority'], 'NORMAL')
+        self.assertEqual(new_token['status'], 'WAITING')
+
+        # Public position for GEN-006 before escalation:
+        # behind GEN-001 (IN_CONSULTATION), GEN-002 (CALLED), GEN-005 (EMERGENCY), GEN-004 (URGENT) = 4
+        pub_url = reverse('public-token-status', args=[new_token['trackingCode']])
+        self.assertEqual(self.client.get(pub_url).json()['patientsAhead'], 4)
+
+        # Nurse escalates GEN-006 to EMERGENCY -> jumps behind GEN-005 (3 ahead)
+        patch_new_url = reverse('opd-token-update', args=[new_token['id']])
+        esc_res = self.client.patch(
+            patch_new_url,
+            {'priority': 'EMERGENCY'},
+            content_type='application/json',
+            **nurse_headers,
+        )
+        self.assertEqual(esc_res.status_code, 200)
+        self.assertEqual(esc_res.json()['priority'], 'EMERGENCY')
+        self.assertEqual(self.client.get(pub_url).json()['patientsAhead'], 3)
+
+        # First call-next calls GEN-005 (older EMERGENCY), moving GEN-006 to 3 ahead still?
+        # Wait: GEN-005 moves WAITING -> CALLED, so still in front of GEN-006 (3 ahead).
+        call_1 = self.client.post(call_next_url, **nurse_headers)
+        self.assertEqual(call_1.status_code, 200)
+        self.assertEqual(call_1.json()['displayNumber'], 'GEN-005')
+        self.assertEqual(self.client.get(pub_url).json()['patientsAhead'], 3)
+
+        # Second call-next calls GEN-006 -> patientsAhead becomes 0!
+        call_2 = self.client.post(call_next_url, **nurse_headers)
+        self.assertEqual(call_2.status_code, 200)
+        self.assertEqual(call_2.json()['displayNumber'], 'GEN-006')
+        self.assertEqual(self.client.get(pub_url).json()['patientsAhead'], 0)
+
+        # Nurse cannot mark IN_CONSULTATION or COMPLETED -> 403
+        self.assertEqual(
+            self.client.patch(
+                patch_new_url,
+                {'status': 'IN_CONSULTATION'},
+                content_type='application/json',
+                **nurse_headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(
+                patch_new_url,
+                {'status': 'COMPLETED'},
+                content_type='application/json',
+                **nurse_headers,
+            ).status_code,
+            403,
+        )
+
+        # Nurse marks TEMPORARILY_UNAVAILABLE -> missedCallCount increments
+        miss_res = self.client.patch(
+            patch_new_url,
+            {'status': 'TEMPORARILY_UNAVAILABLE'},
+            content_type='application/json',
+            **nurse_headers,
+        )
+        self.assertEqual(miss_res.status_code, 200)
+        self.assertEqual(miss_res.json()['missedCallCount'], 1)
+        self.assertIsNone(self.client.get(pub_url).json()['patientsAhead'])
+
+        # Nurse re-queues to WAITING then recalls to CALLED
+        requeue_res = self.client.patch(
+            patch_new_url,
+            {'status': 'WAITING'},
+            content_type='application/json',
+            **nurse_headers,
+        )
+        self.assertEqual(requeue_res.status_code, 200)
+        self.assertEqual(requeue_res.json()['status'], 'WAITING')
+
+        recall_res = self.client.patch(
+            patch_new_url,
+            {'status': 'CALLED'},
+            content_type='application/json',
+            **nurse_headers,
+        )
+        self.assertEqual(recall_res.status_code, 200)
+        self.assertEqual(recall_res.json()['status'], 'CALLED')
+
+        # Doctor starts consultation and completes it
+        consult_res = self.client.patch(
+            patch_new_url,
+            {'status': 'IN_CONSULTATION'},
+            content_type='application/json',
+            **doctor_headers,
+        )
+        self.assertEqual(consult_res.status_code, 200)
+        self.assertEqual(consult_res.json()['status'], 'IN_CONSULTATION')
+
+        complete_res = self.client.patch(
+            patch_new_url,
+            {'status': 'COMPLETED'},
+            content_type='application/json',
+            **doctor_headers,
+        )
+        self.assertEqual(complete_res.status_code, 200)
+        self.assertEqual(complete_res.json()['status'], 'COMPLETED')
+        self.assertIsNotNone(complete_res.json()['completedAt'])
+
+        # Illegal transitions from COMPLETED -> 409
+        self.assertEqual(
+            self.client.patch(
+                patch_new_url,
+                {'status': 'WAITING'},
+                content_type='application/json',
+                **doctor_headers,
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.patch(
+                patch_new_url,
+                {'priority': 'URGENT'},
+                content_type='application/json',
+                **doctor_headers,
+            ).status_code,
+            409,
+        )
+
+        # Nurse cancels GEN-004, then CANCELLED -> CALLED is 409
+        gen4 = OpdToken.objects.get(queue=self.queue, display_number='GEN-004')
+        patch_gen4_url = reverse('opd-token-update', args=[gen4.id])
+        cancel_res = self.client.patch(
+            patch_gen4_url,
+            {'status': 'CANCELLED'},
+            content_type='application/json',
+            **nurse_headers,
+        )
+        self.assertEqual(cancel_res.status_code, 200)
+        self.assertEqual(cancel_res.json()['status'], 'CANCELLED')
+
+        self.assertEqual(
+            self.client.patch(
+                patch_gen4_url,
+                {'status': 'CALLED'},
+                content_type='application/json',
+                **nurse_headers,
+            ).status_code,
+            409,
+        )
+
+
+class OpdQueueConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        self.hospital = Hospital.objects.create(
+            code='opd-conc-h',
+            name='OPD Concurrency Hospital',
+            area='Central',
+            city='New Delhi',
+            distance_km=Decimal('1.00'),
+            emergency_phone='+91-11-2300-8001',
+            avg_opd_wait_mins=10,
+        )
+        self.queue = OpdQueue.objects.create(
+            hospital=self.hospital,
+            code='GEN-OPD',
+            name='General Medicine OPD',
+        )
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            username='opd_conc_nurse',
+            password='StrongTestPassword!1',
+        )
+        self.profile = StaffProfile.objects.create(
+            user=self.user,
+            role=StaffProfile.Role.TRIAGE_NURSE,
+            hospital=self.hospital,
+        )
+
+    def test_eight_concurrent_issue_calls_produce_unique_sequences(self):
+        barrier = threading.Barrier(8)
+        lock = threading.Lock()
+        issued = []
+        errors = []
+
+        def worker(idx):
+            try:
+                barrier.wait(timeout=10)
+                token = issue_opd_token(
+                    self.queue.id,
+                    patient_reference=f'PAT-CONC-{idx}',
+                    priority='NORMAL',
+                    user=self.user,
+                    profile=self.profile,
+                )
+                with lock:
+                    issued.append(token)
+            except Exception as exc:  # pragma: no cover - captured for assertion
+                with lock:
+                    errors.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=20)
+            self.assertFalse(t.is_alive())
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(issued), 8)
+        display_numbers = sorted(t['displayNumber'] for t in issued)
+        self.assertEqual(
+            display_numbers,
+            [f'GEN-{i:03d}' for i in range(1, 9)],
+        )
+        self.queue.refresh_from_db()
+        self.assertEqual(self.queue.last_token_seq, 8)
+
+    def test_five_concurrent_call_next_on_three_waiting_tokens(self):
+        for i in range(3):
+            issue_opd_token(
+                self.queue.id,
+                patient_reference=f'PAT-WAIT-{i}',
+                priority='NORMAL',
+                user=self.user,
+                profile=self.profile,
+            )
+
+        barrier = threading.Barrier(5)
+        lock = threading.Lock()
+        winners = []
+        conflicts = []
+        errors = []
+
+        def worker():
+            try:
+                barrier.wait(timeout=10)
+                token = call_next_opd_token(
+                    self.queue.id,
+                    user=self.user,
+                    profile=self.profile,
+                )
+                with lock:
+                    winners.append(token['displayNumber'])
+            except QueueConflictError:
+                with lock:
+                    conflicts.append(1)
+            except Exception as exc:  # pragma: no cover - captured for assertion
+                with lock:
+                    errors.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=worker) for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=20)
+            self.assertFalse(t.is_alive())
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(winners), 3)
+        self.assertEqual(len(set(winners)), 3)
+        self.assertEqual(len(conflicts), 2)
+
+    def test_concurrent_call_next_and_emergency_escalation_no_deadlock(self):
+        first = issue_opd_token(
+            self.queue.id,
+            patient_reference='PAT-FIRST',
+            priority='NORMAL',
+            user=self.user,
+            profile=self.profile,
+        )
+        second = issue_opd_token(
+            self.queue.id,
+            patient_reference='PAT-SECOND',
+            priority='NORMAL',
+            user=self.user,
+            profile=self.profile,
+        )
+
+        barrier = threading.Barrier(2)
+        lock = threading.Lock()
+        outcomes = {}
+        errors = []
+
+        def run_call_next():
+            try:
+                barrier.wait(timeout=10)
+                result = call_next_opd_token(
+                    self.queue.id,
+                    user=self.user,
+                    profile=self.profile,
+                )
+                with lock:
+                    outcomes['called'] = result
+            except Exception as exc:  # pragma: no cover - captured for assertion
+                with lock:
+                    errors.append(exc)
+            finally:
+                connections.close_all()
+
+        def run_escalate():
+            try:
+                barrier.wait(timeout=10)
+                result = update_opd_token(
+                    second['id'],
+                    priority='EMERGENCY',
+                    user=self.user,
+                    profile=self.profile,
+                )
+                with lock:
+                    outcomes['escalated'] = result
+            except QueueConflictError as exc:
+                # Valid serialized outcome if call_next picked second first.
+                with lock:
+                    outcomes['escalate_conflict'] = str(exc)
+            except Exception as exc:  # pragma: no cover - captured for assertion
+                with lock:
+                    errors.append(exc)
+            finally:
+                connections.close_all()
+
+        t1 = threading.Thread(target=run_call_next)
+        t2 = threading.Thread(target=run_escalate)
+        t1.start()
+        t2.start()
+        t1.join(timeout=20)
+        t2.join(timeout=20)
+        self.assertFalse(t1.is_alive())
+        self.assertFalse(t2.is_alive())
+
+        self.assertEqual(errors, [])
+        self.assertIn('called', outcomes)
+        called_display = outcomes['called']['displayNumber']
+        if 'escalated' in outcomes:
+            # Either escalation won the lock first (called second) or call_next won first (called first).
+            self.assertIn(called_display, {first['displayNumber'], second['displayNumber']})
+            refreshed_second = OpdToken.objects.get(id=second['id'])
+            self.assertEqual(refreshed_second.priority, OpdToken.Priority.EMERGENCY)
+        else:
+            self.assertEqual(called_display, second['displayNumber'])
