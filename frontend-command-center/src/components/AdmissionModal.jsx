@@ -8,10 +8,13 @@ function generateIdempotencyKey() {
 }
 
 function AdmissionModal({ bed, isSubmitting, submitError, onConfirm, onClose }) {
-  // Generated once per modal mount so retries reuse the exact same key.
-  const [idempotencyKey] = useState(generateIdempotencyKey)
+  // Generated once per modal mount so retries of the same reference reuse the key.
+  // Rotated automatically if the user edits patientReference after a failed attempt.
+  const [idempotencyKey, setIdempotencyKey] = useState(generateIdempotencyKey)
   const [patientReference, setPatientReference] = useState('')
   const [validationError, setValidationError] = useState(null)
+  const [keyRotatedNotice, setKeyRotatedNotice] = useState(false)
+  const lastFailedRef = useRef(null)
   const inputRef = useRef(null)
 
   useEffect(() => {
@@ -33,6 +36,24 @@ function AdmissionModal({ bed, isSubmitting, submitError, onConfirm, onClose }) 
 
   const inlineError = validationError || submitError
 
+  function handleReferenceChange(event) {
+    const nextValue = event.target.value
+    setPatientReference(nextValue)
+    if (validationError) {
+      setValidationError(null)
+    }
+
+    if (
+      submitError &&
+      lastFailedRef.current !== null &&
+      nextValue.trim() !== lastFailedRef.current
+    ) {
+      setIdempotencyKey(generateIdempotencyKey())
+      lastFailedRef.current = null
+      setKeyRotatedNotice(true)
+    }
+  }
+
   function handleSubmit(event) {
     event.preventDefault()
 
@@ -44,6 +65,7 @@ function AdmissionModal({ bed, isSubmitting, submitError, onConfirm, onClose }) 
     }
 
     setValidationError(null)
+    lastFailedRef.current = trimmedRef
     onConfirm({
       bedId: bed.id,
       patientReference: trimmedRef,
@@ -131,12 +153,7 @@ function AdmissionModal({ bed, isSubmitting, submitError, onConfirm, onClose }) 
                     className="form-control"
                     placeholder="PAT-2026-0042"
                     value={patientReference}
-                    onChange={(event) => {
-                      setPatientReference(event.target.value)
-                      if (validationError) {
-                        setValidationError(null)
-                      }
-                    }}
+                    onChange={handleReferenceChange}
                     maxLength={64}
                     disabled={isSubmitting}
                     required
@@ -145,6 +162,16 @@ function AdmissionModal({ bed, isSubmitting, submitError, onConfirm, onClose }) 
                     Enter an anonymous hospital reference ID only — never patient
                     names or government IDs.
                   </div>
+                  {keyRotatedNotice && (
+                    <p
+                      className="text-primary small mb-0 mt-2"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      Updated reference — generated a new retry key so this is
+                      treated as a fresh admission attempt.
+                    </p>
+                  )}
                 </div>
               </div>
 

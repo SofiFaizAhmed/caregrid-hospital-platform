@@ -2673,6 +2673,177 @@ class StaleDischargeProtectionTests(TestCase):
         )
 
 
+class IdempotencyMismatchAPITests(TestCase):
+    def setUp(self):
+        cache.clear()
+        call_command('seed_caregrid')
+        self.login_url = reverse('auth-login')
+        self.admissions_url = reverse('create-admission')
+        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.hosp1 = Hospital.objects.get(code='hosp-001')
+        icu_beds = list(
+            Bed.objects.filter(
+                ward__hospital=self.hosp1,
+                ward__ward_type=Ward.WardType.ICU,
+                status=Bed.BedStatus.AVAILABLE,
+            ).order_by('bed_number')[:2]
+        )
+        self.bed_1, self.bed_2 = icu_beds
+
+    def tearDown(self):
+        cache.clear()
+
+    def _auth(self, username):
+        res = self.client.post(
+            self.login_url,
+            {'username': username, 'password': self.demo_password},
+            content_type='application/json',
+        )
+        self.assertEqual(res.status_code, 200)
+        return {'HTTP_AUTHORIZATION': f"Bearer {res.json()['access']}"}
+
+    def test_same_key_mismatch_rejected_and_exact_normalized_retry_succeeds(self):
+        nurse_h = self._auth('nurse_hosp001')
+
+        first = self.client.post(
+            self.admissions_url,
+            {'bedId': str(self.bed_1.id), 'patientReference': 'PAT-DEMO-A'},
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='key-1',
+            **nurse_h,
+        )
+        self.assertEqual(first.status_code, 201)
+        orig_id = first.json()['id']
+
+        admit_audits_before = AuditEvent.objects.filter(
+            action=AuditEvent.Action.PATIENT_ADMITTED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+        ).count()
+
+        # Same key + changed patientReference -> 409 Conflict
+        diff_patient = self.client.post(
+            self.admissions_url,
+            {'bedId': str(self.bed_1.id), 'patientReference': 'PAT-DEMO-B'},
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='key-1',
+            **nurse_h,
+        )
+        self.assertEqual(diff_patient.status_code, 409)
+
+        # Same key + changed bedId -> 409 Conflict
+        diff_bed = self.client.post(
+            self.admissions_url,
+            {'bedId': str(self.bed_2.id), 'patientReference': 'PAT-DEMO-A'},
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='key-1',
+            **nurse_h,
+        )
+        self.assertEqual(diff_bed.status_code, 409)
+
+        # Zero false PATIENT_ADMITTED audit rows from rejected mismatches
+        self.assertEqual(
+            AuditEvent.objects.filter(
+                action=AuditEvent.Action.PATIENT_ADMITTED,
+                outcome=AuditEvent.Outcome.SUCCESS,
+            ).count(),
+            admit_audits_before,
+        )
+
+        # Same key + exact same normalized bedId & patientReference (extra whitespace) -> 200 OK
+        retry = self.client.post(
+            self.admissions_url,
+            {'bedId': str(self.bed_1.id), 'patientReference': '  PAT-DEMO-A  '},
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='key-1',
+            **nurse_h,
+        )
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.json()['id'], orig_id)
+
+        # Cross-hospital replay of the same key -> 403 Forbidden (never leaks hosp-001 admission)
+        other_nurse_h = self._auth('nurse_hosp002')
+        cross_hosp = self.client.post(
+            self.admissions_url,
+            {'bedId': str(self.bed_1.id), 'patientReference': 'PAT-DEMO-A'},
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='key-1',
+            **other_nurse_h,
+        )
+        self.assertEqual(cross_hosp.status_code, 403)
+
+
+class IdempotencyConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        self.hospital = Hospital.objects.create(
+            code='idem-conc-h',
+            name='Idempotency Concurrency Hospital',
+            area='Central',
+            city='New Delhi',
+            distance_km=Decimal('1.00'),
+            emergency_phone='+91-11-2300-8855',
+            avg_opd_wait_mins=10,
+        )
+        self.ward = Ward.objects.create(
+            hospital=self.hospital,
+            name='ICU Ward',
+            ward_type=Ward.WardType.ICU,
+        )
+        self.bed = Bed.objects.create(
+            ward=self.ward,
+            bed_number='ICU-001',
+            status=Bed.BedStatus.AVAILABLE,
+        )
+        user_model = get_user_model()
+        self.nurse = user_model.objects.create_user(
+            username='idem_conc_nurse',
+            password='StrongTestPassword!1',
+        )
+        self.profile = StaffProfile.objects.create(
+            user=self.nurse,
+            role=StaffProfile.Role.TRIAGE_NURSE,
+            hospital=self.hospital,
+        )
+
+    def test_two_concurrent_identical_admissions_create_once_and_replay_once(self):
+        barrier = threading.Barrier(2)
+        lock = threading.Lock()
+        results = []
+        errors = []
+
+        def worker():
+            try:
+                barrier.wait(timeout=10)
+                admission, created = admit_patient(
+                    bed_id=self.bed.id,
+                    patient_reference='PAT-SAME-CONC',
+                    idempotency_key='same-race-key-001',
+                    user=self.nurse,
+                    profile=self.profile,
+                )
+                with lock:
+                    results.append((str(admission.id), created))
+            except Exception as exc:  # pragma: no cover - captured for assertion
+                with lock:
+                    errors.append(exc)
+            finally:
+                connections.close_all()
+
+        t1 = threading.Thread(target=worker)
+        t2 = threading.Thread(target=worker)
+        t1.start()
+        t2.start()
+        t1.join(timeout=20)
+        t2.join(timeout=20)
+        self.assertFalse(t1.is_alive())
+        self.assertFalse(t2.is_alive())
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0][0], results[1][0])
+        self.assertEqual(sorted(created for _, created in results), [False, True])
+        self.assertEqual(Admission.objects.count(), 1)
+
+
 class PublicVisibilityPauseTests(TestCase):
     def setUp(self):
         cache.clear()

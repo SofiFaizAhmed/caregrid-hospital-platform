@@ -598,7 +598,13 @@ def hold_bed(bed_id, user, profile, now=None, request_meta=None):
         return bed
 
 
-def _fetch_existing_admission(idempotency_key, profile):
+def _fetch_existing_admission(
+    idempotency_key,
+    profile,
+    *,
+    expected_bed_id,
+    expected_patient_reference,
+):
     existing = (
         Admission.objects.select_related('hospital', 'bed', 'bed__ward', 'admitted_by')
         .filter(idempotency_key=idempotency_key)
@@ -606,13 +612,42 @@ def _fetch_existing_admission(idempotency_key, profile):
     )
     if existing is None:
         return None
+    # Enforce hospital scope first so 403 never leaks another hospital's admission.
     if existing.hospital_id != profile.hospital_id:
         raise BedPermissionError(
             'This Idempotency-Key belongs to another hospital.',
             reason_code='HOSPITAL_SCOPE_DENIED',
             target_hospital=existing.hospital,
         )
+    if (
+        existing.bed_id != expected_bed_id
+        or existing.patient_reference != expected_patient_reference
+    ):
+        raise BedConflictError(
+            'Idempotency-Key has already been used for a different admission request.'
+        )
     return existing
+
+
+def _record_replayed_admission_audit(existing, user, profile, meta):
+    record_audit_event(
+        action=AuditEvent.Action.PATIENT_ADMITTED,
+        outcome=AuditEvent.Outcome.SUCCESS,
+        hospital=existing.hospital,
+        actor=user,
+        profile=profile,
+        target_type='ADMISSION',
+        target_id=str(existing.id),
+        request_path=meta.get('request_path', ''),
+        source_ip=meta.get('source_ip'),
+        metadata={
+            'bedNumber': existing.bed.bed_number,
+            'wardType': existing.bed.ward.ward_type,
+            'admissionId': str(existing.id),
+            'replayed': True,
+            'version': existing.bed.version,
+        },
+    )
 
 
 def admit_patient(
@@ -638,37 +673,31 @@ def admit_patient(
     if not cleaned_ref:
         raise BadRequestError('patientReference is required.')
 
+    try:
+        bed_uuid = bed_id if isinstance(bed_id, uuid.UUID) else uuid.UUID(str(bed_id))
+    except (ValueError, TypeError) as exc:
+        raise BadRequestError('bedId must be a valid UUID.') from exc
+
     current_time = now or timezone.now()
     meta = request_meta or {}
 
     with transaction.atomic():
-        existing = _fetch_existing_admission(cleaned_key, profile)
+        # Fast-path replay check (scope first, then exact bedId + patientReference match).
+        existing = _fetch_existing_admission(
+            cleaned_key,
+            profile,
+            expected_bed_id=bed_uuid,
+            expected_patient_reference=cleaned_ref,
+        )
         if existing is not None:
-            record_audit_event(
-                action=AuditEvent.Action.PATIENT_ADMITTED,
-                outcome=AuditEvent.Outcome.SUCCESS,
-                hospital=existing.hospital,
-                actor=user,
-                profile=profile,
-                target_type='ADMISSION',
-                target_id=str(existing.id),
-                request_path=meta.get('request_path', ''),
-                source_ip=meta.get('source_ip'),
-                metadata={
-                    'bedNumber': existing.bed.bed_number,
-                    'wardType': existing.bed.ward.ward_type,
-                    'admissionId': str(existing.id),
-                    'replayed': True,
-                    'version': existing.bed.version,
-                },
-            )
+            _record_replayed_admission_audit(existing, user, profile, meta)
             return existing, False
 
         try:
             bed = (
                 Bed.objects.select_for_update(of=('self',))
                 .select_related('ward', 'ward__hospital')
-                .get(id=bed_id)
+                .get(id=bed_uuid)
             )
         except Bed.DoesNotExist as exc:
             raise BedNotFoundError('Bed not found.') from exc
@@ -679,6 +708,18 @@ def admit_patient(
                 reason_code='HOSPITAL_SCOPE_DENIED',
                 target_hospital=bed.ward.hospital,
             )
+
+        # Re-check after acquiring the Bed row lock: a concurrent identical request
+        # may have committed its Admission right before releasing this lock.
+        existing = _fetch_existing_admission(
+            cleaned_key,
+            profile,
+            expected_bed_id=bed_uuid,
+            expected_patient_reference=cleaned_ref,
+        )
+        if existing is not None:
+            _record_replayed_admission_audit(existing, user, profile, meta)
+            return existing, False
 
         is_available = bed.status == Bed.BedStatus.AVAILABLE
         is_held_by_caller = (
@@ -704,8 +745,15 @@ def admit_patient(
                     idempotency_key=cleaned_key,
                 )
         except IntegrityError:
-            existing = _fetch_existing_admission(cleaned_key, profile)
+            # Race-recovery replay check validates scope + exact bedId + patientReference too.
+            existing = _fetch_existing_admission(
+                cleaned_key,
+                profile,
+                expected_bed_id=bed_uuid,
+                expected_patient_reference=cleaned_ref,
+            )
             if existing is not None:
+                _record_replayed_admission_audit(existing, user, profile, meta)
                 return existing, False
             raise
 
