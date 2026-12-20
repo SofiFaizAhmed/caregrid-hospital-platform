@@ -272,3 +272,153 @@ export async function refreshAccessToken(refreshToken) {
     refresh: typeof data.refresh === 'string' ? data.refresh : null,
   }
 }
+
+/**
+ * Fetch all OPD queues and live today counts for a hospital.
+ * Returns { hospitalCode, serviceDate, queues }.
+ */
+export async function fetchHospitalOpdQueues(hospitalCode, accessToken, signal) {
+  const encodedCode = encodeURIComponent(hospitalCode)
+  const data = await requestJson(
+    `/api/core/hospitals/${encodedCode}/opd-queues`,
+    {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal,
+    }
+  )
+
+  if (!data || !Array.isArray(data.queues)) {
+    throw new ApiError(
+      'OPD queues endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Fetch ordered staff token list for a single OPD queue.
+ * Returns { queueId, queueCode, queueName, hospitalCode, serviceDate, tokens }.
+ */
+export async function fetchQueueTokens(queueId, accessToken, signal) {
+  const encodedId = encodeURIComponent(queueId)
+  const data = await requestJson(`/api/core/opd-queues/${encodedId}/tokens`, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    signal,
+  })
+
+  if (!data || !Array.isArray(data.tokens)) {
+    throw new ApiError(
+      'OPD tokens endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Issue a new sequential OPD token inside a queue.
+ */
+export async function issueOpdToken({
+  queueId,
+  patientReference,
+  priority,
+  accessToken,
+}) {
+  const encodedId = encodeURIComponent(queueId)
+  const data = await requestJson(`/api/core/opd-queues/${encodedId}/tokens`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      patientReference,
+      priority,
+    }),
+  })
+
+  if (!data || typeof data.id !== 'string' || typeof data.trackingCode !== 'string') {
+    throw new ApiError(
+      'Issue token endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Atomically call the highest-priority WAITING token for today in a queue.
+ */
+export async function callNextOpdToken(queueId, accessToken) {
+  const encodedId = encodeURIComponent(queueId)
+  const data = await requestJson(
+    `/api/core/opd-queues/${encodedId}/call-next`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  )
+
+  if (!data || typeof data.id !== 'string' || typeof data.displayNumber !== 'string') {
+    throw new ApiError(
+      'Call next endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Atomically update an OPD token's status and/or priority.
+ */
+export async function updateOpdToken({
+  tokenId,
+  status,
+  priority,
+  accessToken,
+}) {
+  const encodedId = encodeURIComponent(tokenId)
+  const body = {}
+  if (status !== undefined) {
+    body.status = status
+  }
+  if (priority !== undefined) {
+    body.priority = priority
+  }
+
+  const data = await requestJson(`/api/core/opd-tokens/${encodedId}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(body),
+  })
+
+  if (!data || typeof data.id !== 'string' || typeof data.status !== 'string') {
+    throw new ApiError(
+      'Update token endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}

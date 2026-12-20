@@ -1,7 +1,8 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import BedGrid from '../components/BedGrid.jsx'
 import CityOverview from '../components/CityOverview.jsx'
+import OpdQueuePanel from '../components/OpdQueuePanel.jsx'
 import StaffNavbar from '../components/StaffNavbar.jsx'
 import {
   admitPatientThunk,
@@ -27,6 +28,7 @@ function DashboardPage() {
 
   const isCityAuthority = user?.role === 'CITY_AUTHORITY'
   const hospitalCode = user?.hospitalCode || null
+  const [activeTab, setActiveTab] = useState('beds')
 
   useEffect(() => {
     if (!user) {
@@ -95,56 +97,126 @@ function DashboardPage() {
               </div>
             )}
 
-            {isInitialLoading ? (
-              <section
-                className="card border-0 shadow-sm"
-                role="status"
-                aria-live="polite"
-                aria-busy="true"
-              >
-                <div className="card-body py-5 d-flex flex-column align-items-center text-center gap-3">
-                  <div
-                    className="spinner-border text-primary"
-                    aria-hidden="true"
-                  />
-                  <div>
-                    <h1 className="h6 fw-semibold text-dark mb-1">
-                      {isCityAuthority
-                        ? 'Loading citywide hospital availability…'
-                        : `Loading beds for ${hospitalCode}…`}
-                    </h1>
-                    <p className="text-secondary small mb-0">
-                      Fetching live capacity records from the CareGrid Core API.
-                    </p>
+            {!isCityAuthority && (
+              <ul className="nav nav-tabs mb-4" role="tablist">
+                <li className="nav-item" role="presentation">
+                  <button
+                    type="button"
+                    role="tab"
+                    id="tab-beds"
+                    aria-selected={activeTab === 'beds'}
+                    aria-controls="panel-beds"
+                    className={`nav-link fw-semibold ${
+                      activeTab === 'beds' ? 'active' : ''
+                    }`}
+                    onClick={() => setActiveTab('beds')}
+                  >
+                    Bed Grid
+                  </button>
+                </li>
+                <li className="nav-item" role="presentation">
+                  <button
+                    type="button"
+                    role="tab"
+                    id="tab-opd"
+                    aria-selected={activeTab === 'opd'}
+                    aria-controls="panel-opd"
+                    className={`nav-link fw-semibold ${
+                      activeTab === 'opd' ? 'active' : ''
+                    }`}
+                    onClick={() => setActiveTab('opd')}
+                  >
+                    OPD Queue
+                  </button>
+                </li>
+              </ul>
+            )}
+
+            {isCityAuthority ? (
+              isInitialLoading ? (
+                <section
+                  className="card border-0 shadow-sm"
+                  role="status"
+                  aria-live="polite"
+                  aria-busy="true"
+                >
+                  <div className="card-body py-5 d-flex flex-column align-items-center text-center gap-3">
+                    <div
+                      className="spinner-border text-primary"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <h1 className="h6 fw-semibold text-dark mb-1">
+                        Loading citywide hospital availability…
+                      </h1>
+                      <p className="text-secondary small mb-0">
+                        Fetching live capacity records from the CareGrid Core
+                        API.
+                      </p>
+                    </div>
                   </div>
-                </div>
-              </section>
-            ) : isCityAuthority && cityData ? (
-              <CityOverview
-                hospitals={cityData.hospitals}
-                updatedAt={cityData.updatedAt}
-                isRefreshing={isRefreshing}
-                onRefresh={handleRefresh}
-              />
-            ) : hospitalData ? (
-              <BedGrid
-                hospitalCode={hospitalData.hospitalCode}
-                beds={hospitalData.beds}
-                lastUpdated={lastUpdated}
-                isRefreshing={isRefreshing}
-                onRefresh={handleRefresh}
-                userRole={user?.role}
-                currentUsername={user?.username}
-                holdingBedId={holdingBedId}
-                admittingBedId={admittingBedId}
-                actionFeedback={actionFeedback}
-                onHoldBed={(bedId) => dispatch(holdBed(bedId))}
-                onAdmitPatient={(payload) =>
-                  dispatch(admitPatientThunk(payload))
-                }
-                onDismissFeedback={() => dispatch(clearActionFeedback())}
-              />
-            ) : null}
+                </section>
+              ) : cityData ? (
+                <CityOverview
+                  hospitals={cityData.hospitals}
+                  updatedAt={cityData.updatedAt}
+                  isRefreshing={isRefreshing}
+                  onRefresh={handleRefresh}
+                />
+              ) : null
+            ) : activeTab === 'opd' ? (
+              <div role="tabpanel" id="panel-opd" aria-labelledby="tab-opd">
+                <OpdQueuePanel
+                  hospitalCode={hospitalCode}
+                  userRole={user?.role}
+                />
+              </div>
+            ) : (
+              <div role="tabpanel" id="panel-beds" aria-labelledby="tab-beds">
+                {isInitialLoading ? (
+                  <section
+                    className="card border-0 shadow-sm"
+                    role="status"
+                    aria-live="polite"
+                    aria-busy="true"
+                  >
+                    <div className="card-body py-5 d-flex flex-column align-items-center text-center gap-3">
+                      <div
+                        className="spinner-border text-primary"
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <h1 className="h6 fw-semibold text-dark mb-1">
+                          Loading beds for {hospitalCode}…
+                        </h1>
+                        <p className="text-secondary small mb-0">
+                          Fetching live capacity records from the CareGrid Core
+                          API.
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+                ) : hospitalData ? (
+                  <BedGrid
+                    hospitalCode={hospitalData.hospitalCode}
+                    beds={hospitalData.beds}
+                    lastUpdated={lastUpdated}
+                    isRefreshing={isRefreshing}
+                    onRefresh={handleRefresh}
+                    userRole={user?.role}
+                    currentUsername={user?.username}
+                    holdingBedId={holdingBedId}
+                    admittingBedId={admittingBedId}
+                    actionFeedback={actionFeedback}
+                    onHoldBed={(bedId) => dispatch(holdBed(bedId))}
+                    onAdmitPatient={(payload) =>
+                      dispatch(admitPatientThunk(payload))
+                    }
+                    onDismissFeedback={() => dispatch(clearActionFeedback())}
+                  />
+                ) : null}
+              </div>
+            )}
           </>
         )}
       </main>
@@ -152,7 +224,7 @@ function DashboardPage() {
       <footer className="bg-white border-top py-3 mt-auto">
         <div className="container d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
           <span>CareGrid Staff Command Center</span>
-          <span>Live Core API · Atomic Hold &amp; Idempotent Admit (M3-Step 4)</span>
+          <span>Live Core API · Beds &amp; OPD Queue Operations</span>
         </div>
       </footer>
     </div>
