@@ -2075,3 +2075,20 @@ class BedLifecycleConcurrencyTests(TransactionTestCase):
         self.assertEqual(adm.status, Admission.Status.DISCHARGED)
         self.assertIsNotNone(adm.discharged_at)
         self.assertEqual(adm.discharged_by_id, self.nurse.id)
+
+
+class CorsPreflightTests(TestCase):
+    def test_cors_preflight_allows_idempotency_key_header(self):
+        res = self.client.options(
+            reverse('create-admission'),
+            HTTP_ORIGIN='http://localhost:5174',
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD='POST',
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS='authorization, content-type, idempotency-key',
+        )
+        self.assertEqual(res.status_code, 200)
+        allow_headers = res.headers.get('Access-Control-Allow-Headers', '').lower()
+        self.assertIn('idempotency-key', allow_headers)
+        self.assertEqual(
+            res.headers.get('Access-Control-Allow-Origin'),
+            'http://localhost:5174',
+        )

@@ -14,6 +14,7 @@ import os
 from datetime import timedelta
 from pathlib import Path
 
+from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
@@ -77,6 +78,11 @@ CORS_ALLOWED_ORIGINS = [
         'http://localhost:5173,http://localhost:5174',
     ).split(',')
     if origin.strip()
+]
+
+CORS_ALLOW_HEADERS = [
+    *default_headers,
+    'idempotency-key',
 ]
 
 REST_FRAMEWORK = {
