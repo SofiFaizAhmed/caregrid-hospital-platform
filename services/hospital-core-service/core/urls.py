@@ -13,6 +13,7 @@ from .views import (
     hospital_audit_events,
     hospital_beds,
     hospital_opd_queues,
+    hospital_public_visibility_view,
     mark_bed_ready_view,
     public_token_status,
     queue_tokens_view,
@@ -73,5 +74,10 @@ urlpatterns = [
         'hospitals/<str:hospital_code>/audit-events',
         hospital_audit_events,
         name='hospital-audit-events',
+    ),
+    path(
+        'hospitals/<str:hospital_code>/public-visibility',
+        hospital_public_visibility_view,
+        name='hospital-public-visibility',
     ),
 ]

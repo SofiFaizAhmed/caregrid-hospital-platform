@@ -13,6 +13,7 @@ from .models import AuditEvent, Bed, Hospital
 from .permissions import (
     CanManageHospitalBeds,
     CanManageHospitalQueue,
+    CanManagePublicVisibility,
     CanMarkBedReady,
     HasHospitalScope,
     IsHospitalAdminForHospital,
@@ -46,6 +47,7 @@ from .services import (
     mark_bed_ready,
     record_security_audit_event,
     release_bed_hold,
+    set_hospital_public_visibility,
     update_opd_token,
 )
 
@@ -219,7 +221,52 @@ def hospital_beds(request, hospital_code):
     return Response(
         {
             'hospitalCode': hospital.code,
+            'publicStatusPaused': hospital.public_status_paused,
+            'publicPauseReason': hospital.public_pause_reason,
+            'publicPausedAt': format_utc_iso(hospital.public_paused_at),
             'beds': payload_beds,
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, HasHospitalScope, CanManagePublicVisibility])
+def hospital_public_visibility_view(request, hospital_code):
+    """Pause or resume a hospital's public bed availability feed."""
+    if 'paused' not in request.data or not isinstance(request.data.get('paused'), bool):
+        return Response(
+            {'detail': 'paused must be a boolean (true or false).'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    profile = get_staff_profile(request.user)
+    try:
+        hospital = set_hospital_public_visibility(
+            hospital_code,
+            paused=request.data.get('paused'),
+            reason=request.data.get('reason', ''),
+            user=request.user,
+            profile=profile,
+            request_path=request.path,
+            source_ip=extract_client_ip(request),
+        )
+    except BadRequestError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except BedNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except BedPermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='HOSPITAL', target_id=hospital_code
+        )
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+
+    return Response(
+        {
+            'hospitalCode': hospital.code,
+            'publicStatusPaused': hospital.public_status_paused,
+            'publicPauseReason': hospital.public_pause_reason,
+            'publicPausedAt': format_utc_iso(hospital.public_paused_at),
         },
         status=status.HTTP_200_OK,
     )

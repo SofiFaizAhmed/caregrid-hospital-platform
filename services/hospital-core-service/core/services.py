@@ -20,7 +20,12 @@ from .permissions import (
     BED_MANAGEMENT_ROLES,
     BED_READY_ROLES,
     CLINICAL_CONSULTATION_ROLES,
+    PUBLIC_VISIBILITY_ROLES,
     QUEUE_MANAGEMENT_ROLES,
+)
+
+DEFAULT_PUBLIC_PAUSE_NOTICE = (
+    'Availability temporarily paused — please contact the hospital directly to confirm.'
 )
 
 logger = logging.getLogger(__name__)
@@ -360,6 +365,9 @@ def get_city_availability_payload() -> dict:
         'distance_km',
         'emergency_phone',
         'avg_opd_wait_mins',
+        'public_status_paused',
+        'public_pause_reason',
+        'public_paused_at',
         'icu_available',
         'icu_total',
         'hdu_available',
@@ -368,32 +376,54 @@ def get_city_availability_payload() -> dict:
         'general_total',
     )
 
-    hospitals = [
-        {
-            'id': row['code'],
-            'name': row['name'],
-            'area': row['area'],
-            'distanceKm': float(row['distance_km']),
-            'emergencyPhone': row['emergency_phone'],
-            'beds': {
-                'icu': {
-                    'available': row['icu_available'],
-                    'total': row['icu_total'],
+    hospitals = []
+    for row in bed_counts:
+        is_paused = bool(row['public_status_paused'])
+        if is_paused:
+            hospitals.append({
+                'id': row['code'],
+                'name': row['name'],
+                'area': row['area'],
+                'distanceKm': float(row['distance_km']),
+                'emergencyPhone': row['emergency_phone'],
+                'beds': {
+                    'icu': {'available': None, 'total': None},
+                    'hdu': {'available': None, 'total': None},
+                    'general': {'available': None, 'total': None},
                 },
-                'hdu': {
-                    'available': row['hdu_available'],
-                    'total': row['hdu_total'],
+                'avgOpdWaitMins': row['avg_opd_wait_mins'],
+                'status': 'PAUSED',
+                'publicStatusPaused': True,
+                'publicNotice': (row['public_pause_reason'] or '').strip() or DEFAULT_PUBLIC_PAUSE_NOTICE,
+                'publicPausedAt': format_utc_iso(row['public_paused_at']),
+            })
+        else:
+            hospitals.append({
+                'id': row['code'],
+                'name': row['name'],
+                'area': row['area'],
+                'distanceKm': float(row['distance_km']),
+                'emergencyPhone': row['emergency_phone'],
+                'beds': {
+                    'icu': {
+                        'available': row['icu_available'],
+                        'total': row['icu_total'],
+                    },
+                    'hdu': {
+                        'available': row['hdu_available'],
+                        'total': row['hdu_total'],
+                    },
+                    'general': {
+                        'available': row['general_available'],
+                        'total': row['general_total'],
+                    },
                 },
-                'general': {
-                    'available': row['general_available'],
-                    'total': row['general_total'],
-                },
-            },
-            'avgOpdWaitMins': row['avg_opd_wait_mins'],
-            'status': compute_hospital_status(row['icu_available'], row['icu_total']),
-        }
-        for row in bed_counts
-    ]
+                'avgOpdWaitMins': row['avg_opd_wait_mins'],
+                'status': compute_hospital_status(row['icu_available'], row['icu_total']),
+                'publicStatusPaused': False,
+                'publicNotice': None,
+                'publicPausedAt': None,
+            })
 
     updated_at = format_utc_iso(timezone.now())
 
@@ -401,6 +431,87 @@ def get_city_availability_payload() -> dict:
         'updatedAt': updated_at,
         'hospitals': hospitals,
     }
+
+
+def set_hospital_public_visibility(
+    hospital_code,
+    *,
+    paused,
+    reason='',
+    user,
+    profile,
+    request_path='',
+    source_ip=None,
+):
+    """Atomically pause or resume a hospital's public bed availability feed."""
+    if (
+        profile is None
+        or profile.role not in PUBLIC_VISIBILITY_ROLES
+        or profile.hospital_id is None
+        or profile.hospital.code != hospital_code
+    ):
+        raise BedPermissionError(
+            'Only a hospital administrator or triage nurse can pause or resume public availability.',
+            reason_code='ROLE_NOT_AUTHORIZED',
+        )
+
+    if paused is not True and paused is not False:
+        raise BadRequestError('paused must be a boolean (true or false).')
+
+    cleaned_reason = str(reason or '').strip()
+    if len(cleaned_reason) > 160:
+        raise BadRequestError('reason must be 160 characters or fewer.')
+
+    now = timezone.now()
+    with transaction.atomic():
+        try:
+            hospital = Hospital.objects.select_for_update(of=('self',)).get(
+                code=hospital_code,
+                is_active=True,
+            )
+        except Hospital.DoesNotExist as exc:
+            raise BedNotFoundError('Active hospital not found.') from exc
+
+        previous_paused = hospital.public_status_paused
+        if paused:
+            hospital.public_status_paused = True
+            hospital.public_pause_reason = cleaned_reason
+            hospital.public_paused_at = now
+            hospital.public_paused_by = user
+            audit_action = AuditEvent.Action.PUBLIC_PORTAL_PAUSED
+        else:
+            hospital.public_status_paused = False
+            hospital.public_pause_reason = ''
+            hospital.public_paused_at = None
+            hospital.public_paused_by = None
+            audit_action = AuditEvent.Action.PUBLIC_PORTAL_RESUMED
+
+        hospital.save(
+            update_fields=[
+                'public_status_paused',
+                'public_pause_reason',
+                'public_paused_at',
+                'public_paused_by',
+                'updated_at',
+            ]
+        )
+
+        record_audit_event(
+            action=audit_action,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=hospital,
+            actor=user,
+            profile=profile,
+            target_type='HOSPITAL',
+            target_id=str(hospital.id),
+            request_path=request_path,
+            source_ip=source_ip,
+            metadata={
+                'fromStatus': 'PAUSED' if previous_paused else 'LIVE',
+                'toStatus': 'PAUSED' if hospital.public_status_paused else 'LIVE',
+            },
+        )
+        return hospital
 
 
 def _assert_can_manage_beds(profile):

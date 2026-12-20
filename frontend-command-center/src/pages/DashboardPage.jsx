@@ -13,7 +13,10 @@ import {
   loadHospitalBeds,
   markBedReadyThunk,
   releaseBedHoldThunk,
+  togglePublicVisibilityThunk,
 } from '../store/bedsSlice.js'
+
+const PUBLIC_VISIBILITY_ROLES = new Set(['HOSPITAL_ADMIN', 'TRIAGE_NURSE'])
 
 function DashboardPage() {
   const dispatch = useDispatch()
@@ -29,12 +32,16 @@ function DashboardPage() {
     releasingBedId,
     dischargingBedId,
     markingReadyBedId,
+    isUpdatingVisibility,
     actionFeedback,
   } = useSelector((state) => state.beds)
 
   const isCityAuthority = user?.role === 'CITY_AUTHORITY'
+  const canManagePublicVisibility = PUBLIC_VISIBILITY_ROLES.has(user?.role)
   const hospitalCode = user?.hospitalCode || null
   const [activeTab, setActiveTab] = useState('beds')
+  const [showVisibilityModal, setShowVisibilityModal] = useState(false)
+  const [visibilityError, setVisibilityError] = useState(null)
 
   useEffect(() => {
     if (!user) {
@@ -68,6 +75,30 @@ function DashboardPage() {
   const isInitialLoading =
     (status === 'idle' || status === 'loading') && !hasLoadedData
   const isRefreshing = status === 'loading' && hasLoadedData
+  const isPublicPaused = Boolean(hospitalData?.publicStatusPaused)
+
+  async function handleConfirmVisibilityChange(reason) {
+    if (!hospitalCode) {
+      return
+    }
+    setVisibilityError(null)
+    const nextPaused = !isPublicPaused
+    const resultAction = await dispatch(
+      togglePublicVisibilityThunk({
+        hospitalCode,
+        paused: nextPaused,
+        reason: nextPaused ? reason : '',
+      })
+    )
+    if (togglePublicVisibilityThunk.fulfilled.match(resultAction)) {
+      setShowVisibilityModal(false)
+      return
+    }
+    setVisibilityError(
+      resultAction.payload?.message ||
+        'Unable to update public portal visibility.'
+    )
+  }
 
   return (
     <div className="d-flex flex-column min-vh-100">
@@ -99,6 +130,52 @@ function DashboardPage() {
                   onClick={handleRefresh}
                 >
                   Retry
+                </button>
+              </div>
+            )}
+
+            {!isCityAuthority && canManagePublicVisibility && hospitalData && (
+              <div
+                className={`alert ${
+                  isPublicPaused ? 'alert-warning' : 'alert-light border'
+                } shadow-sm d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 mb-4`}
+                role="status"
+                aria-live="polite"
+              >
+                <div className="d-flex flex-column gap-1">
+                  <div className="d-flex flex-wrap align-items-center gap-2">
+                    <span className="small fw-bold text-dark">
+                      Public Portal Visibility
+                    </span>
+                    <span
+                      className={`badge rounded-pill border ${
+                        isPublicPaused
+                          ? 'bg-warning-subtle text-warning-emphasis border-warning-subtle'
+                          : 'bg-success-subtle text-success-emphasis border-success-subtle'
+                      }`}
+                    >
+                      {isPublicPaused ? 'Paused' : 'Live'}
+                    </span>
+                  </div>
+                  <span className="small text-secondary">
+                    {isPublicPaused
+                      ? hospitalData.publicPauseReason ||
+                        'Public bed counts are hidden until you resume live reporting.'
+                      : 'Public bed counts for this hospital are currently live on the Public Status Portal.'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className={`btn btn-sm fw-semibold flex-shrink-0 ${
+                    isPublicPaused ? 'btn-success' : 'btn-outline-warning'
+                  }`}
+                  onClick={() => {
+                    setVisibilityError(null)
+                    setShowVisibilityModal(true)
+                  }}
+                  disabled={isUpdatingVisibility}
+                >
+                  {isPublicPaused ? 'Resume Public Feed' : 'Pause Public Feed'}
                 </button>
               </div>
             )}
@@ -245,7 +322,168 @@ function DashboardPage() {
           <span>Live Core API · Beds &amp; OPD Queue Operations</span>
         </div>
       </footer>
+
+      {showVisibilityModal && hospitalData && (
+        <PublicVisibilityModal
+          hospitalCode={hospitalCode}
+          isCurrentlyPaused={isPublicPaused}
+          isSubmitting={isUpdatingVisibility}
+          submitError={visibilityError}
+          onConfirm={handleConfirmVisibilityChange}
+          onClose={() => {
+            if (!isUpdatingVisibility) {
+              setVisibilityError(null)
+              setShowVisibilityModal(false)
+            }
+          }}
+        />
+      )}
     </div>
+  )
+}
+
+function PublicVisibilityModal({
+  hospitalCode,
+  isCurrentlyPaused,
+  isSubmitting,
+  submitError,
+  onConfirm,
+  onClose,
+}) {
+  const [reason, setReason] = useState('')
+  const pausing = !isCurrentlyPaused
+
+  useEffect(() => {
+    function handleKeyDown(event) {
+      if (event.key === 'Escape' && !isSubmitting) {
+        onClose()
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [isSubmitting, onClose])
+
+  function handleSubmit(event) {
+    event.preventDefault()
+    onConfirm(reason.trim())
+  }
+
+  return (
+    <>
+      <div className="modal-backdrop fade show" aria-hidden="true" />
+      <div
+        className="modal fade show d-block"
+        tabIndex="-1"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="public-visibility-modal-title"
+        onClick={(event) => {
+          if (event.target === event.currentTarget && !isSubmitting) {
+            onClose()
+          }
+        }}
+      >
+        <div className="modal-dialog modal-dialog-centered">
+          <div className="modal-content border-0 shadow">
+            <form onSubmit={handleSubmit} noValidate>
+              <div className="modal-header">
+                <div>
+                  <h2
+                    id="public-visibility-modal-title"
+                    className="modal-title h5 fw-bold text-dark mb-0"
+                  >
+                    {pausing
+                      ? `Pause Public Feed — ${hospitalCode}`
+                      : `Resume Public Feed — ${hospitalCode}`}
+                  </h2>
+                  <p className="text-secondary small mb-0">
+                    Controls public bed count visibility immediately
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-close"
+                  aria-label="Close public visibility dialog"
+                  onClick={onClose}
+                  disabled={isSubmitting}
+                />
+              </div>
+
+              <div className="modal-body">
+                {submitError && (
+                  <div className="alert alert-danger py-2 px-3 small" role="alert">
+                    {submitError}
+                  </div>
+                )}
+
+                {pausing ? (
+                  <>
+                    <p className="small text-dark mb-3">
+                      Pausing hides numeric bed counts from the Public Status
+                      Portal and excludes this hospital from citywide live
+                      totals until resumed. Emergency phone contact remains
+                      visible.
+                    </p>
+                    <div className="mb-2">
+                      <label
+                        htmlFor="public-pause-reason-input"
+                        className="form-label small fw-semibold text-dark mb-1"
+                      >
+                        Optional public-safe notice (max 160 characters)
+                      </label>
+                      <input
+                        id="public-pause-reason-input"
+                        type="text"
+                        className="form-control"
+                        maxLength={160}
+                        placeholder="e.g. Scheduled bed audit in progress."
+                        value={reason}
+                        onChange={(event) => setReason(event.target.value)}
+                        disabled={isSubmitting}
+                      />
+                      <div className="form-text">
+                        Do not enter patient details, staff names, or internal
+                        incident notes.
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <p className="small text-dark mb-0">
+                    Resuming restores live PostgreSQL bed counts for{' '}
+                    <strong>{hospitalCode}</strong> on the Public Status Portal
+                    and re-includes this hospital in citywide totals.
+                  </p>
+                )}
+              </div>
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  onClick={onClose}
+                  disabled={isSubmitting}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className={`btn btn-sm fw-semibold ${
+                    pausing ? 'btn-warning' : 'btn-success'
+                  }`}
+                  disabled={isSubmitting}
+                >
+                  {isSubmitting
+                    ? 'Saving...'
+                    : pausing
+                      ? 'Confirm Pause'
+                      : 'Confirm Resume'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </>
   )
 }
 

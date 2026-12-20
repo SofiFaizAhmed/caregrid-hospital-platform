@@ -22,10 +22,14 @@ class HospitalAdmin(admin.ModelAdmin):
         'distance_km',
         'avg_opd_wait_mins',
         'is_active',
+        'public_status_paused',
+        'public_paused_at',
+        'public_paused_by',
         'updated_at',
     )
-    list_filter = ('city', 'area', 'is_active')
-    search_fields = ('code', 'name', 'area', 'emergency_phone')
+    list_filter = ('city', 'area', 'is_active', 'public_status_paused')
+    search_fields = ('code', 'name', 'area', 'emergency_phone', 'public_pause_reason')
+    list_select_related = ('public_paused_by',)
     readonly_fields = ('id', 'created_at', 'updated_at')
 
 

@@ -24,6 +24,11 @@ CLINICAL_CONSULTATION_ROLES = frozenset({
     StaffProfile.Role.HOSPITAL_ADMIN,
 })
 
+PUBLIC_VISIBILITY_ROLES = frozenset({
+    StaffProfile.Role.HOSPITAL_ADMIN,
+    StaffProfile.Role.TRIAGE_NURSE,
+})
+
 
 def get_staff_profile(user):
     """Fetch a user's StaffProfile with its Hospital in one query, or None."""
@@ -182,6 +187,31 @@ class IsHospitalAdminForHospital(BasePermission):
         allowed = bool(
             profile is not None
             and profile.role == StaffProfile.Role.HOSPITAL_ADMIN
+            and profile.hospital_id is not None
+            and hospital_code
+            and profile.hospital.code == hospital_code
+        )
+        if not allowed:
+            _log_permission_denied(
+                request,
+                reason_code='ROLE_NOT_AUTHORIZED' if profile else 'NO_STAFF_PROFILE',
+                profile=profile,
+                hospital_code=hospital_code,
+            )
+        return allowed
+
+
+class CanManagePublicVisibility(BasePermission):
+    """Allow only HOSPITAL_ADMIN or TRIAGE_NURSE of the target hospital."""
+
+    message = 'Only a hospital administrator or triage nurse can pause or resume public availability.'
+
+    def has_permission(self, request, view):
+        hospital_code = view.kwargs.get('hospital_code')
+        profile = get_staff_profile(request.user)
+        allowed = bool(
+            profile is not None
+            and profile.role in PUBLIC_VISIBILITY_ROLES
             and profile.hospital_id is not None
             and hospital_code
             and profile.hospital.code == hospital_code

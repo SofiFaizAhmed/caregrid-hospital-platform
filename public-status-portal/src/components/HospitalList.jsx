@@ -3,6 +3,12 @@ import HospitalCard from './HospitalCard.jsx'
 
 const DEFAULT_SORT = 'distance'
 
+function isHospitalPaused(hospital) {
+  return Boolean(
+    hospital?.publicStatusPaused === true || hospital?.status === 'PAUSED'
+  )
+}
+
 function HospitalList({ hospitals = [] }) {
   const [searchQuery, setSearchQuery] = useState('')
   const [icuOnly, setIcuOnly] = useState(false)
@@ -18,8 +24,11 @@ function HospitalList({ hospitals = [] }) {
       hospital.name.toLowerCase().includes(normalizedQuery) ||
       hospital.area.toLowerCase().includes(normalizedQuery)
 
-    const icuAvailable = Number(hospital?.beds?.icu?.available ?? 0)
-    const matchesIcu = !icuOnly || icuAvailable > 0
+    const isPaused = isHospitalPaused(hospital)
+    const rawIcuAvailable = hospital?.beds?.icu?.available
+    const hasConfirmedIcu =
+      !isPaused && rawIcuAvailable != null && Number(rawIcuAvailable) > 0
+    const matchesIcu = !icuOnly || hasConfirmedIcu
 
     return matchesQuery && matchesIcu
   })
@@ -31,8 +40,16 @@ function HospitalList({ hospitals = [] }) {
     }
 
     if (sortBy === 'icu') {
-      const icuA = Number(a?.beds?.icu?.available ?? 0)
-      const icuB = Number(b?.beds?.icu?.available ?? 0)
+      const pausedA = isHospitalPaused(a) || a?.beds?.icu?.available == null
+      const pausedB = isHospitalPaused(b) || b?.beds?.icu?.available == null
+      if (pausedA !== pausedB) {
+        return pausedA ? 1 : -1
+      }
+      if (pausedA && pausedB) {
+        return a.distanceKm - b.distanceKm
+      }
+      const icuA = Number(a.beds.icu.available)
+      const icuB = Number(b.beds.icu.available)
       return icuB - icuA || a.distanceKm - b.distanceKm
     }
 

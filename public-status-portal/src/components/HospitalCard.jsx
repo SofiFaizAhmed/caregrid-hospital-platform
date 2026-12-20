@@ -68,9 +68,80 @@ function getBedRowStyle(available, total) {
   return BED_TIER_STYLES[tier]
 }
 
+const DEFAULT_PAUSE_NOTICE =
+  'Availability temporarily paused — please contact the hospital directly to confirm.'
+
 function HospitalCard({ hospital }) {
-  const { name, area, distanceKm, emergencyPhone, beds, avgOpdWaitMins, status } =
-    hospital
+  const {
+    name,
+    area,
+    distanceKm,
+    emergencyPhone,
+    beds,
+    avgOpdWaitMins,
+    status,
+    publicStatusPaused,
+    publicNotice,
+    publicPausedAt,
+  } = hospital
+
+  const isPaused = Boolean(publicStatusPaused === true || status === 'PAUSED')
+  const telHref = `tel:${String(emergencyPhone ?? '').replace(/[^\d+]/g, '')}`
+
+  if (isPaused) {
+    const pausedTime = publicPausedAt
+      ? new Date(publicPausedAt).toLocaleTimeString(undefined, {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : null
+
+    return (
+      <article
+        className="card shadow-sm h-100 border border-warning-subtle"
+        aria-label={`${name}, availability paused`}
+      >
+        <div className="card-body d-flex flex-column gap-3">
+          <div className="d-flex align-items-start justify-content-between gap-2">
+            <div>
+              <h3 className="h6 fw-bold text-dark mb-1">{name}</h3>
+              <p className="text-secondary small mb-0">
+                {area} &middot; {distanceKm} km away
+              </p>
+            </div>
+            <span className="badge rounded-pill border flex-shrink-0 bg-warning-subtle text-warning-emphasis border-warning-subtle">
+              Availability Paused
+            </span>
+          </div>
+
+          <div
+            className="alert alert-warning mb-0 py-2 px-3 small"
+            role="status"
+          >
+            <p className="mb-0">{publicNotice || DEFAULT_PAUSE_NOTICE}</p>
+            {pausedTime && (
+              <p className="text-secondary mb-0 mt-1">
+                Paused at {pausedTime}
+              </p>
+            )}
+          </div>
+
+          <div className="mt-auto pt-2 border-top d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <span className="small text-secondary">
+              Call hospital directly to confirm beds
+            </span>
+            <a
+              href={telHref}
+              className="btn btn-sm btn-outline-primary fw-semibold"
+              aria-label={`Call emergency desk for ${name} at ${emergencyPhone}`}
+            >
+              {emergencyPhone}
+            </a>
+          </div>
+        </div>
+      </article>
+    )
+  }
 
   const effectiveStatus = STATUS_STYLES[status]
     ? status
@@ -78,7 +149,6 @@ function HospitalCard({ hospital }) {
   const statusMeta = STATUS_STYLES[effectiveStatus] ?? UNKNOWN_STATUS
   const icuAvailable = Number(beds?.icu?.available ?? 0)
   const isIcuFull = icuAvailable === 0
-  const telHref = `tel:${String(emergencyPhone ?? '').replace(/[^\d+]/g, '')}`
 
   return (
     <article

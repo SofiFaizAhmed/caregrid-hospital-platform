@@ -8,6 +8,7 @@ import {
   holdHospitalBed,
   markBedReady,
   releaseBedHold,
+  updateHospitalPublicVisibility,
 } from '../services/api.js'
 import { executeWithAuthRefresh } from './authRefresh.js'
 import { expireSession, logout } from './authSlice.js'
@@ -23,6 +24,7 @@ const initialState = {
   releasingBedId: null,
   dischargingBedId: null,
   markingReadyBedId: null,
+  isUpdatingVisibility: false,
   actionFeedback: null, // { type: 'success' | 'conflict' | 'error', message: string } | null
 }
 
@@ -243,6 +245,41 @@ export const markBedReadyThunk = createAsyncThunk(
         status: 0,
         type: 'network',
         message: 'Unable to mark this bed ready right now.',
+      })
+    }
+  }
+)
+
+export const togglePublicVisibilityThunk = createAsyncThunk(
+  'beds/togglePublicVisibility',
+  async (
+    { hospitalCode, paused, reason = '' },
+    { getState, dispatch, rejectWithValue }
+  ) => {
+    try {
+      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
+        updateHospitalPublicVisibility({
+          hospitalCode,
+          paused,
+          reason,
+          accessToken: token,
+        })
+      )
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        throw error
+      }
+      if (error instanceof ApiError) {
+        return rejectWithValue({
+          status: error.status,
+          type: error.type,
+          message: error.message,
+        })
+      }
+      return rejectWithValue({
+        status: 0,
+        type: 'network',
+        message: 'Unable to update public portal visibility right now.',
       })
     }
   }
@@ -508,6 +545,36 @@ const bedsSlice = createSlice({
             status === 409
               ? `${detail || 'Bed is no longer in CLEANING state.'} Grid refreshed with latest PostgreSQL state.`
               : detail || 'Unable to mark this bed ready.',
+        }
+      })
+
+      .addCase(togglePublicVisibilityThunk.pending, (state) => {
+        state.isUpdatingVisibility = true
+        state.actionFeedback = null
+      })
+      .addCase(togglePublicVisibilityThunk.fulfilled, (state, action) => {
+        const updated = action.payload
+        state.isUpdatingVisibility = false
+        if (state.hospitalData) {
+          state.hospitalData.publicStatusPaused = updated.publicStatusPaused
+          state.hospitalData.publicPauseReason = updated.publicPauseReason || ''
+          state.hospitalData.publicPausedAt = updated.publicPausedAt || null
+        }
+        state.lastUpdated = new Date().toISOString()
+        state.actionFeedback = {
+          type: 'success',
+          message: updated.publicStatusPaused
+            ? `Public bed availability for ${updated.hospitalCode} is now PAUSED.`
+            : `Public bed availability for ${updated.hospitalCode} is now LIVE.`,
+        }
+      })
+      .addCase(togglePublicVisibilityThunk.rejected, (state, action) => {
+        state.isUpdatingVisibility = false
+        state.actionFeedback = {
+          type: 'error',
+          message:
+            action.payload?.message ||
+            'Unable to update public portal visibility.',
         }
       })
   },

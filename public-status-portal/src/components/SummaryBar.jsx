@@ -33,12 +33,27 @@ const TIER_STYLES = {
   },
 }
 
+function isHospitalPaused(hospital) {
+  return Boolean(
+    hospital?.publicStatusPaused === true || hospital?.status === 'PAUSED'
+  )
+}
+
 function getCategoryTotals(hospitals, bedKey) {
   return hospitals.reduce(
     (totals, hospital) => {
+      if (isHospitalPaused(hospital)) {
+        return totals
+      }
       const category = hospital?.beds?.[bedKey]
-      const available = Number(category?.available ?? 0)
-      const total = Number(category?.total ?? 0)
+      if (category?.available == null || category?.total == null) {
+        return totals
+      }
+      const available = Number(category.available)
+      const total = Number(category.total)
+      if (!Number.isFinite(available) || !Number.isFinite(total)) {
+        return totals
+      }
 
       return {
         available: totals.available + available,
@@ -50,6 +65,9 @@ function getCategoryTotals(hospitals, bedKey) {
 }
 
 function SummaryBar({ hospitals = [] }) {
+  const pausedCount = hospitals.filter(isHospitalPaused).length
+  const liveCount = hospitals.length - pausedCount
+
   return (
     <section className="mb-4" aria-labelledby="summary-heading">
       <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-3">
@@ -57,8 +75,11 @@ function SummaryBar({ hospitals = [] }) {
           City-Wide Bed Summary
         </h2>
         <span className="text-secondary small">
-          Aggregated across {hospitals.length}{' '}
-          {hospitals.length === 1 ? 'hospital' : 'hospitals'}
+          {pausedCount > 0
+            ? `${liveCount} of ${hospitals.length} hospitals reporting live (${pausedCount} paused)`
+            : `Aggregated across ${hospitals.length} ${
+                hospitals.length === 1 ? 'hospital' : 'hospitals'
+              }`}
         </span>
       </div>
 

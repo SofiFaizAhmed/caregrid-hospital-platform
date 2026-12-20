@@ -235,6 +235,9 @@ class CityAvailabilityAPITests(TestCase):
             'beds',
             'avgOpdWaitMins',
             'status',
+            'publicStatusPaused',
+            'publicNotice',
+            'publicPausedAt',
         }
         for item in hospitals:
             self.assertEqual(set(item.keys()), expected_hospital_keys)
@@ -244,7 +247,10 @@ class CityAvailabilityAPITests(TestCase):
             self.assertIsInstance(item['distanceKm'], float)
             self.assertIsInstance(item['emergencyPhone'], str)
             self.assertIsInstance(item['avgOpdWaitMins'], int)
-            self.assertIn(item['status'], {'NORMAL', 'HIGH_LOAD', 'DIVERSION'})
+            self.assertIn(item['status'], {'NORMAL', 'HIGH_LOAD', 'DIVERSION', 'PAUSED'})
+            self.assertIs(item['publicStatusPaused'], False)
+            self.assertIsNone(item['publicNotice'])
+            self.assertIsNone(item['publicPausedAt'])
             self.assertEqual(set(item['beds'].keys()), {'icu', 'hdu', 'general'})
             for ward_counts in item['beds'].values():
                 self.assertEqual(set(ward_counts.keys()), {'available', 'total'})
@@ -2409,3 +2415,184 @@ class AuditTrailTests(TestCase):
         self.assertFalse(model_admin.has_change_permission(req, event))
         self.assertFalse(model_admin.has_delete_permission(req, event))
         self.assertIsNone(model_admin.actions)
+
+
+class PublicVisibilityPauseTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        call_command('seed_caregrid')
+        self.login_url = reverse('auth-login')
+        self.public_url = reverse('city-availability')
+        self.vis_url = reverse('hospital-public-visibility', args=['hosp-001'])
+        self.beds_url = reverse('hospital-beds', args=['hosp-001'])
+        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.hosp1 = Hospital.objects.get(code='hosp-001')
+
+        user_model = get_user_model()
+        self.admin_hosp1 = user_model.objects.create_user(
+            username='pv_admin_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.admin_hosp1,
+            role=StaffProfile.Role.HOSPITAL_ADMIN,
+            hospital=self.hosp1,
+        )
+        self.doctor_hosp1 = user_model.objects.create_user(
+            username='pv_doctor_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.doctor_hosp1,
+            role=StaffProfile.Role.DOCTOR,
+            hospital=self.hosp1,
+        )
+        self.pharmacy_hosp1 = user_model.objects.create_user(
+            username='pv_pharmacy_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.pharmacy_hosp1,
+            role=StaffProfile.Role.PHARMACY_MANAGER,
+            hospital=self.hosp1,
+        )
+
+    def tearDown(self):
+        cache.clear()
+
+    def _auth(self, username):
+        res = self.client.post(
+            self.login_url,
+            {'username': username, 'password': self.demo_password},
+            content_type='application/json',
+        )
+        self.assertEqual(res.status_code, 200)
+        return {'HTTP_AUTHORIZATION': f"Bearer {res.json()['access']}"}
+
+    def test_pause_and_resume_with_audit_and_single_public_query(self):
+        admin_h = self._auth('pv_admin_hosp001')
+        nurse_h = self._auth('nurse_hosp001')
+
+        # Initial /beds response exposes live pause metadata
+        initial_beds = self.client.get(self.beds_url, **nurse_h)
+        self.assertEqual(initial_beds.status_code, 200)
+        self.assertIs(initial_beds.json()['publicStatusPaused'], False)
+        self.assertEqual(initial_beds.json()['publicPauseReason'], '')
+        self.assertIsNone(initial_beds.json()['publicPausedAt'])
+
+        # Pause by TRIAGE_NURSE with custom notice
+        pause_res = self.client.post(
+            self.vis_url,
+            {'paused': True, 'reason': 'Scheduled bed audit in progress.'},
+            content_type='application/json',
+            **nurse_h,
+        )
+        self.assertEqual(pause_res.status_code, 200)
+        self.assertIs(pause_res.json()['publicStatusPaused'], True)
+        self.assertEqual(
+            pause_res.json()['publicPauseReason'],
+            'Scheduled bed audit in progress.',
+        )
+        self.assertIsNotNone(pause_res.json()['publicPausedAt'])
+
+        # Public city-availability preserves assertNumQueries(1) and suppresses counts
+        with self.assertNumQueries(1):
+            pub_res = self.client.get(self.public_url)
+        self.assertEqual(pub_res.status_code, 200)
+        hosp1_pub = next(
+            h for h in pub_res.json()['hospitals'] if h['id'] == 'hosp-001'
+        )
+        self.assertIs(hosp1_pub['publicStatusPaused'], True)
+        self.assertEqual(hosp1_pub['status'], 'PAUSED')
+        self.assertEqual(
+            hosp1_pub['publicNotice'],
+            'Scheduled bed audit in progress.',
+        )
+        self.assertIsNotNone(hosp1_pub['publicPausedAt'])
+        self.assertEqual(
+            hosp1_pub['beds'],
+            {
+                'icu': {'available': None, 'total': None},
+                'hdu': {'available': None, 'total': None},
+                'general': {'available': None, 'total': None},
+            },
+        )
+
+        # Resume by HOSPITAL_ADMIN restores live counts
+        resume_res = self.client.post(
+            self.vis_url,
+            {'paused': False},
+            content_type='application/json',
+            **admin_h,
+        )
+        self.assertEqual(resume_res.status_code, 200)
+        self.assertIs(resume_res.json()['publicStatusPaused'], False)
+        self.assertIsNone(resume_res.json()['publicPausedAt'])
+
+        pub_after = self.client.get(self.public_url)
+        hosp1_after = next(
+            h for h in pub_after.json()['hospitals'] if h['id'] == 'hosp-001'
+        )
+        self.assertIs(hosp1_after['publicStatusPaused'], False)
+        self.assertEqual(hosp1_after['status'], 'NORMAL')
+        self.assertEqual(hosp1_after['beds']['icu'], {'available': 6, 'total': 20})
+
+        # Verify both AuditEvent records persisted
+        self.assertEqual(
+            AuditEvent.objects.filter(
+                hospital=self.hosp1,
+                action=AuditEvent.Action.PUBLIC_PORTAL_PAUSED,
+                outcome=AuditEvent.Outcome.SUCCESS,
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            AuditEvent.objects.filter(
+                hospital=self.hosp1,
+                action=AuditEvent.Action.PUBLIC_PORTAL_RESUMED,
+                outcome=AuditEvent.Outcome.SUCCESS,
+            ).count(),
+            1,
+        )
+
+    def test_invalid_payload_returns_400_and_unauthorized_returns_403_with_audit(self):
+        admin_h = self._auth('pv_admin_hosp001')
+
+        for bad_body in ({}, {'paused': 'true'}, {'paused': 1}):
+            res = self.client.post(
+                self.vis_url,
+                bad_body,
+                content_type='application/json',
+                **admin_h,
+            )
+            self.assertEqual(res.status_code, 400)
+
+        for username in (
+            'pv_doctor_hosp001',
+            'pv_pharmacy_hosp001',
+            'city_admin',
+            'nurse_hosp002',
+        ):
+            headers = self._auth(username)
+            res = self.client.post(
+                self.vis_url,
+                {'paused': True},
+                content_type='application/json',
+                **headers,
+            )
+            self.assertEqual(res.status_code, 403, f'{username} should get 403')
+
+        denied_users = set(
+            AuditEvent.objects.filter(
+                action=AuditEvent.Action.ACCESS_DENIED,
+                hospital=self.hosp1,
+            ).values_list('actor_username', flat=True)
+        )
+        self.assertTrue(
+            {
+                'pv_doctor_hosp001',
+                'pv_pharmacy_hosp001',
+                'city_admin',
+                'nurse_hosp002',
+            }.issubset(denied_users)
+        )

@@ -289,6 +289,42 @@ export async function markBedReady({
 }
 
 /**
+ * Pause or resume a hospital's public bed availability feed.
+ */
+export async function updateHospitalPublicVisibility({
+  hospitalCode,
+  paused,
+  reason = '',
+  accessToken,
+}) {
+  const encodedCode = encodeURIComponent(hospitalCode)
+  const data = await requestJson(
+    `/api/core/hospitals/${encodedCode}/public-visibility`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        paused,
+        reason,
+      }),
+    }
+  )
+
+  if (!data || typeof data.publicStatusPaused !== 'boolean') {
+    throw new ApiError(
+      'Public visibility endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
  * Idempotently admit a patient onto an available, own-held, or expired-hold bed.
  * Returns the admission JSON plus `replayed: true` when the server responds 200 OK.
  */
