@@ -1176,6 +1176,7 @@ class PublicTokenStatusAPITests(TestCase):
             'department',
             'status',
             'priority',
+            'serviceDate',
             'patientsAhead',
             'notice',
             'updatedAt',
@@ -1502,6 +1503,209 @@ class OpdQueueAPITests(TestCase):
             ).status_code,
             409,
         )
+
+
+class OpdServiceDayRolloverTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.today = timezone.localdate()
+        self.yesterday = self.today - timedelta(days=1)
+
+        self.hospital = Hospital.objects.create(
+            code='rollover-h',
+            name='Rollover General Hospital',
+            area='Central',
+            city='New Delhi',
+            distance_km=Decimal('1.50'),
+            emergency_phone='+91-11-2300-9101',
+            avg_opd_wait_mins=15,
+        )
+        self.queue = OpdQueue.objects.create(
+            hospital=self.hospital,
+            code='GEN-OPD',
+            name='General Medicine OPD',
+            last_token_seq=2,
+        )
+
+        user_model = get_user_model()
+        self.nurse = user_model.objects.create_user(
+            username='rollover_nurse',
+            password='StrongTestPassword!1',
+        )
+        StaffProfile.objects.create(
+            user=self.nurse,
+            role=StaffProfile.Role.TRIAGE_NURSE,
+            hospital=self.hospital,
+        )
+        self.nurse_headers = self._auth_headers('rollover_nurse', 'StrongTestPassword!1')
+
+        # Fictional Day 1 (yesterday) tokens left open after midnight rollover.
+        self.day1_called = OpdToken.objects.create(
+            queue=self.queue,
+            service_date=self.yesterday,
+            sequence_number=1,
+            display_number='GEN-001',
+            tracking_code='CG-DAY1-1111',
+            patient_reference='PAT-YDAY-001',
+            priority=OpdToken.Priority.NORMAL,
+            status=OpdToken.Status.CALLED,
+            created_by=self.nurse,
+            updated_by=self.nurse,
+            called_at=timezone.now() - timedelta(hours=18),
+        )
+        self.day1_waiting = OpdToken.objects.create(
+            queue=self.queue,
+            service_date=self.yesterday,
+            sequence_number=2,
+            display_number='GEN-002',
+            tracking_code='CG-DAY1-2222',
+            patient_reference='PAT-YDAY-002',
+            priority=OpdToken.Priority.NORMAL,
+            status=OpdToken.Status.WAITING,
+            created_by=self.nurse,
+            updated_by=self.nurse,
+        )
+
+    def _auth_headers(self, username, password):
+        res = self.client.post(
+            reverse('auth-login'),
+            {'username': username, 'password': password},
+            content_type='application/json',
+        )
+        self.assertEqual(res.status_code, 200)
+        return {'HTTP_AUTHORIZATION': f"Bearer {res.json()['access']}"}
+
+    def test_first_token_on_day2_resets_to_seq_1_without_colliding_with_day1(self):
+        res1 = self.client.post(
+            reverse('queue-tokens', args=[self.queue.id]),
+            {'patientReference': 'PAT-TDAY-001', 'priority': 'NORMAL'},
+            content_type='application/json',
+            **self.nurse_headers,
+        )
+        self.assertEqual(res1.status_code, 201)
+        data1 = res1.json()
+        self.assertEqual(data1['displayNumber'], 'GEN-001')
+        self.assertEqual(data1['serviceDate'], self.today.isoformat())
+
+        token1 = OpdToken.objects.get(id=data1['id'])
+        self.assertEqual(token1.sequence_number, 1)
+        self.assertEqual(token1.service_date, self.today)
+
+        self.queue.refresh_from_db()
+        self.assertEqual(self.queue.last_token_seq, 1)
+
+        # Second token on Day 2 increments to GEN-002 cleanly.
+        res2 = self.client.post(
+            reverse('queue-tokens', args=[self.queue.id]),
+            {'patientReference': 'PAT-TDAY-002', 'priority': 'NORMAL'},
+            content_type='application/json',
+            **self.nurse_headers,
+        )
+        self.assertEqual(res2.status_code, 201)
+        self.assertEqual(res2.json()['displayNumber'], 'GEN-002')
+        self.assertEqual(OpdToken.objects.filter(queue=self.queue, service_date=self.yesterday).count(), 2)
+        self.assertEqual(OpdToken.objects.filter(queue=self.queue, service_date=self.today).count(), 2)
+
+    def test_day2_queue_counts_list_and_call_next_exclude_day1_leftovers(self):
+        # Before issuing any Day 2 token, counts must be 0 and call-next must return 409.
+        res_queues = self.client.get(
+            reverse('hospital-opd-queues', args=[self.hospital.code]),
+            **self.nurse_headers,
+        )
+        self.assertEqual(res_queues.status_code, 200)
+        q_info = res_queues.json()['queues'][0]
+        self.assertEqual(res_queues.json()['serviceDate'], self.today.isoformat())
+        self.assertEqual(q_info['waitingCount'], 0)
+        self.assertEqual(q_info['calledCount'], 0)
+        self.assertIsNone(q_info['currentCalledDisplayNumber'])
+
+        res_list = self.client.get(
+            reverse('queue-tokens', args=[self.queue.id]),
+            **self.nurse_headers,
+        )
+        self.assertEqual(res_list.status_code, 200)
+        self.assertEqual(res_list.json()['serviceDate'], self.today.isoformat())
+        self.assertEqual(res_list.json()['tokens'], [])
+
+        res_empty_call = self.client.post(
+            reverse('queue-call-next', args=[self.queue.id]),
+            **self.nurse_headers,
+        )
+        self.assertEqual(res_empty_call.status_code, 409)
+
+        # Issue a Day 2 token and call next — Day 2 token is called, Day 1 stays untouched.
+        res_issue = self.client.post(
+            reverse('queue-tokens', args=[self.queue.id]),
+            {'patientReference': 'PAT-TDAY-001', 'priority': 'NORMAL'},
+            content_type='application/json',
+            **self.nurse_headers,
+        )
+        self.assertEqual(res_issue.status_code, 201)
+        day2_id = res_issue.json()['id']
+
+        res_call = self.client.post(
+            reverse('queue-call-next', args=[self.queue.id]),
+            **self.nurse_headers,
+        )
+        self.assertEqual(res_call.status_code, 200)
+        self.assertEqual(res_call.json()['id'], day2_id)
+
+        self.day1_waiting.refresh_from_db()
+        self.assertEqual(self.day1_waiting.status, OpdToken.Status.WAITING)
+
+    def test_public_lookup_includes_service_date_and_isolates_patients_ahead_by_day(self):
+        res_issue = self.client.post(
+            reverse('queue-tokens', args=[self.queue.id]),
+            {'patientReference': 'PAT-TDAY-001', 'priority': 'NORMAL'},
+            content_type='application/json',
+            **self.nurse_headers,
+        )
+        self.assertEqual(res_issue.status_code, 201)
+        day2_tracking = res_issue.json()['trackingCode']
+
+        # Day 1 waiting token sees only Day 1 called ahead (1), NOT Day 2's token.
+        with self.assertNumQueries(2):
+            res_day1 = self.client.get(
+                reverse('public-token-status', args=[self.day1_waiting.tracking_code])
+            )
+        self.assertEqual(res_day1.status_code, 200)
+        day1_data = res_day1.json()
+        self.assertEqual(day1_data['serviceDate'], self.yesterday.isoformat())
+        self.assertEqual(day1_data['patientsAhead'], 1)
+
+        # Day 2 waiting token sees 0 ahead — Day 1's CALLED/WAITING tokens are excluded.
+        with self.assertNumQueries(2):
+            res_day2 = self.client.get(
+                reverse('public-token-status', args=[day2_tracking])
+            )
+        self.assertEqual(res_day2.status_code, 200)
+        day2_data = res_day2.json()
+        self.assertEqual(day2_data['serviceDate'], self.today.isoformat())
+        self.assertEqual(day2_data['patientsAhead'], 0)
+
+    def test_staff_can_close_leftover_day1_token_without_affecting_day2(self):
+        res_issue = self.client.post(
+            reverse('queue-tokens', args=[self.queue.id]),
+            {'patientReference': 'PAT-TDAY-001', 'priority': 'NORMAL'},
+            content_type='application/json',
+            **self.nurse_headers,
+        )
+        self.assertEqual(res_issue.status_code, 201)
+        day2_id = res_issue.json()['id']
+
+        res_cancel = self.client.patch(
+            reverse('opd-token-update', args=[self.day1_waiting.id]),
+            {'status': 'CANCELLED'},
+            content_type='application/json',
+            **self.nurse_headers,
+        )
+        self.assertEqual(res_cancel.status_code, 200)
+        self.assertEqual(res_cancel.json()['status'], 'CANCELLED')
+        self.assertEqual(res_cancel.json()['serviceDate'], self.yesterday.isoformat())
+
+        day2_token = OpdToken.objects.get(id=day2_id)
+        self.assertEqual(day2_token.status, OpdToken.Status.WAITING)
+        self.assertEqual(day2_token.sequence_number, 1)
 
 
 class OpdQueueConcurrencyTests(TransactionTestCase):

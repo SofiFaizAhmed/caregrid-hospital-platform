@@ -4,7 +4,7 @@ import uuid
 from datetime import date, timedelta, timezone as dt_timezone
 
 from django.db import IntegrityError, transaction
-from django.db.models import Count, OuterRef, Q, Subquery
+from django.db.models import Count, Max, OuterRef, Q, Subquery
 from django.utils import timezone
 
 from .models import (
@@ -1153,6 +1153,7 @@ def get_public_token_status(tracking_code: str) -> dict:
         'department': token.queue.name,
         'status': token.status,
         'priority': OpdToken.Priority(token.priority).name,
+        'serviceDate': token.service_date.isoformat(),
         'patientsAhead': patients_ahead,
         'notice': PUBLIC_TOKEN_NOTICE,
         'updatedAt': format_utc_iso(token.updated_at),
@@ -1422,16 +1423,21 @@ def issue_opd_token(
                 'This OPD queue is inactive and cannot issue new tokens.'
             )
 
-        queue.last_token_seq += 1
+        max_seq = (
+            OpdToken.objects.filter(queue=queue, service_date=service_date)
+            .aggregate(max_seq=Max('sequence_number'))['max_seq']
+        )
+        next_seq = (max_seq or 0) + 1
+        queue.last_token_seq = next_seq
         queue.save(update_fields=['last_token_seq', 'updated_at'])
 
         prefix = queue.code.split('-')[0].upper()
-        display_number = f'{prefix}-{queue.last_token_seq:03d}'
+        display_number = f'{prefix}-{next_seq:03d}'
 
         token = OpdToken.objects.create(
             queue=queue,
             service_date=service_date,
-            sequence_number=queue.last_token_seq,
+            sequence_number=next_seq,
             display_number=display_number,
             patient_reference=cleaned_ref,
             priority=priority_value,
