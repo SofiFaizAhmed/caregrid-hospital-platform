@@ -448,10 +448,12 @@ class JWTAuthAndMultiTenantRBACTests(TestCase):
                 'heldBy',
                 'holdExpiresAt',
                 'version',
+                'activeAdmissionId',
             },
         )
         self.assertIsNone(own_data['beds'][0]['heldBy'])
         self.assertEqual(own_data['beds'][0]['version'], 1)
+        self.assertIsNone(own_data['beds'][0]['activeAdmissionId'])
 
         other_res = self.client.get(self.hosp2_beds_url, **headers)
         self.assertEqual(other_res.status_code, 403)
@@ -1852,7 +1854,16 @@ class BedLifecycleAPITests(TestCase):
         self.assertEqual(skip_res.status_code, 409)
 
         # OCCUPIED -> CLEANING (still excluded from public ICU count = 5)
-        dis_res = self.client.post(discharge_url, **doctor_h)
+        dis_payload = {
+            'expectedBedVersion': admit_res.json()['bedVersion'],
+            'admissionId': adm_id,
+        }
+        dis_res = self.client.post(
+            discharge_url,
+            dis_payload,
+            content_type='application/json',
+            **doctor_h,
+        )
         self.assertEqual(dis_res.status_code, 200)
         self.assertEqual(dis_res.json()['status'], Bed.BedStatus.CLEANING)
         self.assertEqual(dis_res.json()['dischargedAdmissionIds'], [adm_id])
@@ -1864,7 +1875,12 @@ class BedLifecycleAPITests(TestCase):
         self.assertEqual(adm.discharged_by_id, self.doctor_hosp1.id)
 
         # Retried discharge after commit -> 409 Conflict (prevents double-discharge)
-        retry_dis = self.client.post(discharge_url, **doctor_h)
+        retry_dis = self.client.post(
+            discharge_url,
+            dis_payload,
+            content_type='application/json',
+            **doctor_h,
+        )
         self.assertEqual(retry_dis.status_code, 409)
 
         # mark-ready: DOCTOR -> 403
@@ -1907,7 +1923,29 @@ class BedLifecycleAPITests(TestCase):
         nurse_h = self._auth('nurse_hosp001')
         discharge_url = reverse('bed-discharge', args=[self.seeded_occupied_bed.id])
 
-        res = self.client.post(discharge_url, **nurse_h)
+        # Missing explicit confirmation on unlinked occupied bed -> 400
+        missing_confirm = self.client.post(
+            discharge_url,
+            {
+                'expectedBedVersion': self.seeded_occupied_bed.version,
+                'admissionId': None,
+            },
+            content_type='application/json',
+            **nurse_h,
+        )
+        self.assertEqual(missing_confirm.status_code, 400)
+
+        # Explicit confirmation succeeds cleanly
+        res = self.client.post(
+            discharge_url,
+            {
+                'expectedBedVersion': self.seeded_occupied_bed.version,
+                'admissionId': None,
+                'noActiveAdmissionConfirmed': True,
+            },
+            content_type='application/json',
+            **nurse_h,
+        )
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()['status'], Bed.BedStatus.CLEANING)
         self.assertEqual(res.json()['dischargedAdmissionIds'], [])
@@ -2034,13 +2072,15 @@ class BedLifecycleConcurrencyTests(TransactionTestCase):
             self.fail(f'Unexpected concurrent outcome: {outcomes}')
 
     def test_five_concurrent_discharge_calls_only_one_wins(self):
-        admit_patient(
+        adm, _ = admit_patient(
             bed_id=self.bed.id,
             patient_reference='PAT-DIS-CONC',
             idempotency_key='race-dis-001',
             user=self.nurse,
             profile=self.profile,
         )
+        self.bed.refresh_from_db()
+        expected_version = self.bed.version
 
         barrier = threading.Barrier(5)
         lock = threading.Lock()
@@ -2055,6 +2095,8 @@ class BedLifecycleConcurrencyTests(TransactionTestCase):
                     bed_id=self.bed.id,
                     user=self.nurse,
                     profile=self.profile,
+                    expected_bed_version=expected_version,
+                    admission_id=adm.id,
                 )
                 with lock:
                     successes.append(1)
@@ -2198,7 +2240,19 @@ class AuditTrailTests(TestCase):
             **nurse_h,
         )
         self.assertEqual(admit_res.status_code, 201)
-        self.assertEqual(self.client.post(discharge_url, **nurse_h).status_code, 200)
+        adm_data = admit_res.json()
+        self.assertEqual(
+            self.client.post(
+                discharge_url,
+                {
+                    'expectedBedVersion': adm_data['bedVersion'],
+                    'admissionId': adm_data['id'],
+                },
+                content_type='application/json',
+                **nurse_h,
+            ).status_code,
+            200,
+        )
         self.assertEqual(
             self.client.post(
                 ready_url,
@@ -2415,6 +2469,208 @@ class AuditTrailTests(TestCase):
         self.assertFalse(model_admin.has_change_permission(req, event))
         self.assertFalse(model_admin.has_delete_permission(req, event))
         self.assertIsNone(model_admin.actions)
+
+
+class StaleDischargeProtectionTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        call_command('seed_caregrid')
+        self.login_url = reverse('auth-login')
+        self.admissions_url = reverse('create-admission')
+        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.hosp1 = Hospital.objects.get(code='hosp-001')
+        self.icu_bed = Bed.objects.filter(
+            ward__hospital=self.hosp1,
+            ward__ward_type=Ward.WardType.ICU,
+            status=Bed.BedStatus.AVAILABLE,
+        ).order_by('bed_number').first()
+
+    def tearDown(self):
+        cache.clear()
+
+    def _auth(self, username):
+        res = self.client.post(
+            self.login_url,
+            {'username': username, 'password': self.demo_password},
+            content_type='application/json',
+        )
+        self.assertEqual(res.status_code, 200)
+        return {'HTTP_AUTHORIZATION': f"Bearer {res.json()['access']}"}
+
+    def test_replayed_discharge_for_patient_a_does_not_discharge_patient_b(self):
+        nurse_h = self._auth('nurse_hosp001')
+        discharge_url = reverse('bed-discharge', args=[self.icu_bed.id])
+        ready_url = reverse('bed-mark-ready', args=[self.icu_bed.id])
+
+        # Admit Patient A
+        adm_a_res = self.client.post(
+            self.admissions_url,
+            {'bedId': str(self.icu_bed.id), 'patientReference': 'PAT-A-SIM'},
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='stale-dis-a',
+            **nurse_h,
+        )
+        self.assertEqual(adm_a_res.status_code, 201)
+        adm_a = adm_a_res.json()
+        stale_payload = {
+            'expectedBedVersion': adm_a['bedVersion'],
+            'admissionId': adm_a['id'],
+        }
+
+        # Discharge Patient A properly
+        dis_a = self.client.post(
+            discharge_url,
+            stale_payload,
+            content_type='application/json',
+            **nurse_h,
+        )
+        self.assertEqual(dis_a.status_code, 200)
+
+        # Mark bed ready
+        ready_res = self.client.post(
+            ready_url,
+            {'cleaningConfirmed': True, 'staffAndEquipmentReady': True},
+            content_type='application/json',
+            **nurse_h,
+        )
+        self.assertEqual(ready_res.status_code, 200)
+
+        # Admit Patient B into the SAME bed
+        adm_b_res = self.client.post(
+            self.admissions_url,
+            {'bedId': str(self.icu_bed.id), 'patientReference': 'PAT-B-SIM'},
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='stale-dis-b',
+            **nurse_h,
+        )
+        self.assertEqual(adm_b_res.status_code, 201)
+        adm_b = adm_b_res.json()
+        discharged_audit_count_before = AuditEvent.objects.filter(
+            action=AuditEvent.Action.BED_DISCHARGED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            target_id=str(self.icu_bed.id),
+        ).count()
+
+        # Replay Patient A's original discharge request -> MUST be 409 Conflict!
+        replay_res = self.client.post(
+            discharge_url,
+            stale_payload,
+            content_type='application/json',
+            **nurse_h,
+        )
+        self.assertEqual(replay_res.status_code, 409)
+
+        # Patient B must stay ACTIVE, bed stays OCCUPIED, and NO extra BED_DISCHARGED audit row
+        self.icu_bed.refresh_from_db()
+        self.assertEqual(self.icu_bed.status, Bed.BedStatus.OCCUPIED)
+        self.assertEqual(self.icu_bed.version, adm_b['bedVersion'])
+        adm_b_row = Admission.objects.get(id=adm_b['id'])
+        self.assertEqual(adm_b_row.status, Admission.Status.ACTIVE)
+        self.assertIsNone(adm_b_row.discharged_at)
+        self.assertEqual(
+            AuditEvent.objects.filter(
+                action=AuditEvent.Action.BED_DISCHARGED,
+                outcome=AuditEvent.Outcome.SUCCESS,
+                target_id=str(self.icu_bed.id),
+            ).count(),
+            discharged_audit_count_before,
+        )
+
+    def test_discharge_precondition_validation_and_mismatch_matrix(self):
+        nurse_h = self._auth('nurse_hosp001')
+        beds_url = reverse('hospital-beds', args=['hosp-001'])
+
+        # Admit Patient A and verify GET /beds exposes activeAdmissionId
+        adm_res = self.client.post(
+            self.admissions_url,
+            {'bedId': str(self.icu_bed.id), 'patientReference': 'PAT-MATRIX-A'},
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='matrix-adm-a',
+            **nurse_h,
+        )
+        self.assertEqual(adm_res.status_code, 201)
+        adm_a = adm_res.json()
+
+        beds_res = self.client.get(beds_url, **nurse_h)
+        listed_bed = next(
+            b for b in beds_res.json()['beds'] if b['id'] == str(self.icu_bed.id)
+        )
+        self.assertEqual(listed_bed['activeAdmissionId'], adm_a['id'])
+
+        discharge_url = reverse('bed-discharge', args=[self.icu_bed.id])
+        before_audits = AuditEvent.objects.filter(
+            action=AuditEvent.Action.BED_DISCHARGED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+        ).count()
+
+        # Missing / invalid expectedBedVersion -> 400
+        for bad_ver in (None, 0, -1, True, '2'):
+            body = {'admissionId': adm_a['id']}
+            if bad_ver is not None:
+                body['expectedBedVersion'] = bad_ver
+            res = self.client.post(
+                discharge_url, body, content_type='application/json', **nurse_h
+            )
+            self.assertEqual(res.status_code, 400)
+
+        # Missing admissionId when active admission exists -> 400
+        res_no_adm = self.client.post(
+            discharge_url,
+            {'expectedBedVersion': adm_a['bedVersion']},
+            content_type='application/json',
+            **nurse_h,
+        )
+        self.assertEqual(res_no_adm.status_code, 400)
+
+        # Stale expectedBedVersion -> 409
+        res_stale_ver = self.client.post(
+            discharge_url,
+            {
+                'expectedBedVersion': adm_a['bedVersion'] + 1,
+                'admissionId': adm_a['id'],
+            },
+            content_type='application/json',
+            **nurse_h,
+        )
+        self.assertEqual(res_stale_ver.status_code, 409)
+
+        # Mismatched admissionId -> 409
+        res_wrong_adm = self.client.post(
+            discharge_url,
+            {
+                'expectedBedVersion': adm_a['bedVersion'],
+                'admissionId': '00000000-0000-0000-0000-000000000099',
+            },
+            content_type='application/json',
+            **nurse_h,
+        )
+        self.assertEqual(res_wrong_adm.status_code, 409)
+
+        # Non-null admissionId on a simulated OCCUPIED bed with NO linked admission -> 409
+        seeded_occ = Bed.objects.filter(
+            ward__hospital=self.hosp1,
+            ward__ward_type=Ward.WardType.ICU,
+            status=Bed.BedStatus.OCCUPIED,
+        ).exclude(id=self.icu_bed.id).first()
+        res_phantom_adm = self.client.post(
+            reverse('bed-discharge', args=[seeded_occ.id]),
+            {
+                'expectedBedVersion': seeded_occ.version,
+                'admissionId': adm_a['id'],
+            },
+            content_type='application/json',
+            **nurse_h,
+        )
+        self.assertEqual(res_phantom_adm.status_code, 409)
+
+        # Zero false BED_DISCHARGED audit rows written across all rejections
+        self.assertEqual(
+            AuditEvent.objects.filter(
+                action=AuditEvent.Action.BED_DISCHARGED,
+                outcome=AuditEvent.Outcome.SUCCESS,
+            ).count(),
+            before_audits,
+        )
 
 
 class PublicVisibilityPauseTests(TestCase):

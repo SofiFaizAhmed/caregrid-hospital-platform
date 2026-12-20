@@ -188,10 +188,24 @@ export const releaseBedHoldThunk = createAsyncThunk(
 
 export const dischargeBedThunk = createAsyncThunk(
   'beds/dischargeBed',
-  async (bedId, { getState, dispatch, rejectWithValue }) => {
+  async (
+    {
+      bedId,
+      expectedBedVersion,
+      admissionId = null,
+      noActiveAdmissionConfirmed = false,
+    },
+    { getState, dispatch, rejectWithValue }
+  ) => {
     try {
       return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
-        dischargeBed(bedId, token)
+        dischargeBed({
+          bedId,
+          expectedBedVersion,
+          admissionId,
+          noActiveAdmissionConfirmed,
+          accessToken: token,
+        })
       )
     } catch (error) {
       if (error?.name === 'AbortError') {
@@ -398,6 +412,7 @@ const bedsSlice = createSlice({
             match.status = 'OCCUPIED'
             match.holdExpiresAt = null
             match.heldBy = null
+            match.activeAdmissionId = admission.id
             if (typeof admission.bedVersion === 'number') {
               match.version = admission.bedVersion
             }
@@ -469,7 +484,7 @@ const bedsSlice = createSlice({
       })
 
       .addCase(dischargeBedThunk.pending, (state, action) => {
-        state.dischargingBedId = action.meta.arg
+        state.dischargingBedId = action.meta.arg.bedId
         state.actionFeedback = null
       })
       .addCase(dischargeBedThunk.fulfilled, (state, action) => {
@@ -483,6 +498,7 @@ const bedsSlice = createSlice({
             match.status = updated.status
             match.holdExpiresAt = null
             match.heldBy = null
+            match.activeAdmissionId = null
             match.version = updated.version
           }
         }
@@ -507,7 +523,7 @@ const bedsSlice = createSlice({
           type: status === 409 ? 'conflict' : 'error',
           message:
             status === 409
-              ? `${detail || 'Bed was already discharged or updated.'} Grid refreshed with latest PostgreSQL state.`
+              ? 'This bed changed since you opened the dialog. The grid has been refreshed — please verify the current patient and confirm again if needed.'
               : detail || 'Unable to discharge this bed.',
         }
       })

@@ -1,5 +1,6 @@
 import ipaddress
 import logging
+import uuid
 from datetime import date, timedelta, timezone as dt_timezone
 
 from django.db import IntegrityError, transaction
@@ -839,10 +840,21 @@ def release_bed_hold(bed_id, user, profile, now=None, request_meta=None):
         return bed
 
 
-def discharge_bed(bed_id, user, profile, now=None, request_meta=None):
-    """Transition an OCCUPIED bed to CLEANING and close any active Admission rows.
+def discharge_bed(
+    bed_id,
+    user,
+    profile,
+    *,
+    expected_bed_version,
+    admission_id=None,
+    no_active_admission_confirmed=False,
+    now=None,
+    request_meta=None,
+):
+    """Transition an OCCUPIED bed to CLEANING only when version and admission match.
 
     Locks Bed first, then Admission, to keep lock ordering consistent.
+    Hospital scope (403) is always checked before payload/status/version checks.
     """
     _assert_can_manage_beds(profile)
     current_time = now or timezone.now()
@@ -865,9 +877,30 @@ def discharge_bed(bed_id, user, profile, now=None, request_meta=None):
                 target_hospital=bed.ward.hospital,
             )
 
+        if (
+            not isinstance(expected_bed_version, int)
+            or isinstance(expected_bed_version, bool)
+            or expected_bed_version < 1
+        ):
+            raise BadRequestError(
+                'expectedBedVersion is required and must be a positive integer.'
+            )
+
+        expected_admission_uuid = None
+        if admission_id is not None:
+            try:
+                expected_admission_uuid = uuid.UUID(str(admission_id))
+            except (ValueError, TypeError) as exc:
+                raise BadRequestError('admissionId must be a valid UUID or null.') from exc
+
         if bed.status != Bed.BedStatus.OCCUPIED:
             raise BedConflictError(
                 f'Bed {bed.bed_number} is currently {bed.status} and cannot be discharged.'
+            )
+
+        if bed.version != expected_bed_version:
+            raise BedConflictError(
+                f'Bed {bed.bed_number} changed (expected v{expected_bed_version}, current v{bed.version}). Refresh and verify before discharging.'
             )
 
         active_admissions = list(
@@ -876,15 +909,37 @@ def discharge_bed(bed_id, user, profile, now=None, request_meta=None):
                 status=Admission.Status.ACTIVE,
             )
         )
-        discharged_ids = [str(admission.id) for admission in active_admissions]
+
         if active_admissions:
+            if expected_admission_uuid is None:
+                raise BadRequestError(
+                    'admissionId is required to discharge a bed with an active admission.'
+                )
+            matched_admissions = [
+                adm for adm in active_admissions if adm.id == expected_admission_uuid
+            ]
+            if not matched_admissions:
+                raise BedConflictError(
+                    'The active admission for this bed does not match admissionId. Refresh and verify the current patient.'
+                )
+            discharged_ids = [str(adm.id) for adm in matched_admissions]
             Admission.objects.filter(
-                id__in=[admission.id for admission in active_admissions]
+                id__in=[adm.id for adm in matched_admissions]
             ).update(
                 status=Admission.Status.DISCHARGED,
                 discharged_at=current_time,
                 discharged_by=user,
             )
+        else:
+            if expected_admission_uuid is not None:
+                raise BedConflictError(
+                    'This bed no longer has that active admission. Refresh and verify before discharging.'
+                )
+            if no_active_admission_confirmed is not True:
+                raise BadRequestError(
+                    'noActiveAdmissionConfirmed must be true when discharging an occupied bed with no linked active admission.'
+                )
+            discharged_ids = []
 
         from_status = bed.status
         bed.status = Bed.BedStatus.CLEANING

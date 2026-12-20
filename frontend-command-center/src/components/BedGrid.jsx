@@ -80,7 +80,7 @@ function BedGrid({
   const [searchQuery, setSearchQuery] = useState('')
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [selectedBedForAdmit, setSelectedBedForAdmit] = useState(null)
-  const [selectedBedForDischarge, setSelectedBedForDischarge] = useState(null)
+  const [dischargeSnapshot, setDischargeSnapshot] = useState(null)
   const [selectedBedForReady, setSelectedBedForReady] = useState(null)
   const [modalError, setModalError] = useState(null)
   const [lifecycleModalError, setLifecycleModalError] = useState(null)
@@ -195,14 +195,19 @@ function BedGrid({
     )
   }
 
-  async function handleConfirmDischarge(bedId) {
+  async function handleConfirmDischarge(snapshot) {
     setLifecycleModalError(null)
-    const resultAction = await onDischargeBed(bedId)
+    const resultAction = await onDischargeBed({
+      bedId: snapshot.bedId,
+      expectedBedVersion: snapshot.expectedBedVersion,
+      admissionId: snapshot.admissionId,
+      noActiveAdmissionConfirmed: snapshot.admissionId === null,
+    })
     if (
       dischargeBedThunk.fulfilled.match(resultAction) ||
       resultAction.payload?.status === 409
     ) {
-      setSelectedBedForDischarge(null)
+      setDischargeSnapshot(null)
       return
     }
     setLifecycleModalError(
@@ -597,7 +602,15 @@ function BedGrid({
                             className="btn btn-sm btn-outline-danger w-100 fw-semibold"
                             onClick={() => {
                               setLifecycleModalError(null)
-                              setSelectedBedForDischarge(bed)
+                              // Capture an immutable snapshot at dialog open time.
+                              setDischargeSnapshot({
+                                bedId: bed.id,
+                                bedNumber: bed.bedNumber,
+                                wardType: bed.wardType,
+                                wardName: bed.wardName,
+                                expectedBedVersion: bed.version,
+                                admissionId: bed.activeAdmissionId ?? null,
+                              })
                             }}
                             disabled={isCardBusy}
                           >
@@ -638,17 +651,17 @@ function BedGrid({
         />
       )}
 
-      {selectedBedForDischarge && (
+      {dischargeSnapshot && (
         <DischargeConfirmModal
-          key={selectedBedForDischarge.id}
-          bed={selectedBedForDischarge}
-          isSubmitting={dischargingBedId === selectedBedForDischarge.id}
+          key={`${dischargeSnapshot.bedId}-v${dischargeSnapshot.expectedBedVersion}`}
+          snapshot={dischargeSnapshot}
+          isSubmitting={dischargingBedId === dischargeSnapshot.bedId}
           submitError={lifecycleModalError}
-          onConfirm={() => handleConfirmDischarge(selectedBedForDischarge.id)}
+          onConfirm={() => handleConfirmDischarge(dischargeSnapshot)}
           onClose={() => {
             if (!dischargingBedId) {
               setLifecycleModalError(null)
-              setSelectedBedForDischarge(null)
+              setDischargeSnapshot(null)
             }
           }}
         />
@@ -679,7 +692,7 @@ function BedGrid({
 }
 
 function DischargeConfirmModal({
-  bed,
+  snapshot,
   isSubmitting,
   submitError,
   onConfirm,
@@ -718,10 +731,11 @@ function DischargeConfirmModal({
                   id="discharge-modal-title"
                   className="modal-title h5 fw-bold text-dark mb-0"
                 >
-                  Discharge Bed — {bed.bedNumber}
+                  Discharge Bed — {snapshot.bedNumber}
                 </h2>
                 <p className="text-secondary small mb-0">
-                  {bed.wardType} · {bed.wardName}
+                  {snapshot.wardType} · {snapshot.wardName} · v
+                  {snapshot.expectedBedVersion}
                 </p>
               </div>
               <button
@@ -739,10 +753,23 @@ function DischargeConfirmModal({
                 </div>
               )}
               <p className="small text-dark mb-2">
-                Confirming discharge moves bed <strong>{bed.bedNumber}</strong>{' '}
-                from <strong>OCCUPIED</strong> to <strong>CLEANING</strong> and
-                closes any active admission record.
+                Confirming discharge moves bed{' '}
+                <strong>{snapshot.bedNumber}</strong> from{' '}
+                <strong>OCCUPIED</strong> to <strong>CLEANING</strong> (guarded
+                against version <strong>v{snapshot.expectedBedVersion}</strong>).
               </p>
+              {snapshot.admissionId ? (
+                <p className="small text-secondary mb-2">
+                  Linked active admission ID:{' '}
+                  <code className="text-dark">{snapshot.admissionId}</code>
+                </p>
+              ) : (
+                <div className="alert alert-warning py-2 px-3 small mb-2">
+                  This is a simulated occupied bed with no linked active
+                  admission record. Confirming will transition the bed to{' '}
+                  <strong>CLEANING</strong> only.
+                </div>
+              )}
               <p className="small text-secondary mb-0">
                 This bed will stay excluded from public availability counts
                 until cleaning and readiness are explicitly confirmed.

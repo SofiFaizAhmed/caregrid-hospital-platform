@@ -233,16 +233,32 @@ export async function releaseBedHold(bedId, accessToken) {
 }
 
 /**
- * Transition an OCCUPIED bed to CLEANING and close any active Admission rows.
+ * Transition an OCCUPIED bed to CLEANING with explicit version and admission preconditions.
  */
-export async function dischargeBed(bedId, accessToken) {
+export async function dischargeBed({
+  bedId,
+  expectedBedVersion,
+  admissionId = null,
+  noActiveAdmissionConfirmed = false,
+  accessToken,
+}) {
   const encodedId = encodeURIComponent(bedId)
+  const body = {
+    expectedBedVersion,
+    admissionId: admissionId ?? null,
+  }
+  if (admissionId == null && noActiveAdmissionConfirmed) {
+    body.noActiveAdmissionConfirmed = true
+  }
+
   const data = await requestJson(`/api/core/beds/${encodedId}/discharge`, {
     method: 'POST',
     headers: {
+      'Content-Type': 'application/json',
       Accept: 'application/json',
       Authorization: `Bearer ${accessToken}`,
     },
+    body: JSON.stringify(body),
   })
 
   if (!data || typeof data.id !== 'string' || typeof data.status !== 'string') {

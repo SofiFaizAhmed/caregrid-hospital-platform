@@ -1,6 +1,7 @@
 import uuid
 
 from django.db import DatabaseError, connection
+from django.db.models import OuterRef, Subquery
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import AuthenticationFailed
@@ -9,7 +10,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.views import TokenObtainPairView
 
-from .models import AuditEvent, Bed, Hospital
+from .models import Admission, AuditEvent, Bed, Hospital
 from .permissions import (
     CanManageHospitalBeds,
     CanManageHospitalQueue,
@@ -198,9 +199,18 @@ def hospital_beds(request, hospital_code):
             status=status.HTTP_404_NOT_FOUND,
         )
 
+    active_admission_subquery = (
+        Admission.objects.filter(
+            bed_id=OuterRef('pk'),
+            status=Admission.Status.ACTIVE,
+        )
+        .values('id')[:1]
+    )
+
     beds = (
         Bed.objects.filter(ward__hospital=hospital)
         .select_related('ward', 'held_by')
+        .annotate(active_admission_id=Subquery(active_admission_subquery))
         .order_by('ward__ward_type', 'ward__name', 'bed_number')
     )
 
@@ -214,6 +224,9 @@ def hospital_beds(request, hospital_code):
             'heldBy': bed.held_by.username if bed.held_by_id else None,
             'holdExpiresAt': format_utc_iso(bed.hold_expires_at),
             'version': bed.version,
+            'activeAdmissionId': (
+                str(bed.active_admission_id) if bed.active_admission_id else None
+            ),
         }
         for bed in beds
     ]
@@ -349,15 +362,22 @@ def release_bed_hold_view(request, bed_id):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated, CanManageHospitalBeds])
 def discharge_bed_view(request, bed_id):
-    """Move an OCCUPIED bed to CLEANING and close any active Admission rows."""
+    """Move an OCCUPIED bed to CLEANING when version and admission preconditions match."""
     profile = get_staff_profile(request.user)
     try:
         bed, discharged_ids = discharge_bed(
             bed_id=bed_id,
             user=request.user,
             profile=profile,
+            expected_bed_version=request.data.get('expectedBedVersion'),
+            admission_id=request.data.get('admissionId'),
+            no_active_admission_confirmed=request.data.get(
+                'noActiveAdmissionConfirmed', False
+            ),
             request_meta=_request_meta(request),
         )
+    except BadRequestError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except BedNotFoundError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
     except BedPermissionError as exc:
