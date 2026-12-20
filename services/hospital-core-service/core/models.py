@@ -195,9 +195,23 @@ class Admission(models.Model):
     idempotency_key = models.CharField(max_length=128, unique=True)
     admitted_at = models.DateTimeField(auto_now_add=True)
     discharged_at = models.DateTimeField(null=True, blank=True)
+    discharged_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='discharged_admissions',
+    )
 
     class Meta:
         ordering = ['-admitted_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['bed'],
+                condition=Q(status='ACTIVE'),
+                name='uniq_active_admission_per_bed',
+            ),
+        ]
         indexes = [
             models.Index(
                 fields=['hospital', 'status'],

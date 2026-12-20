@@ -210,6 +210,85 @@ export async function holdHospitalBed(bedId, accessToken) {
 }
 
 /**
+ * Release a HELD bed back to AVAILABLE (owner, HOSPITAL_ADMIN, or expired hold).
+ */
+export async function releaseBedHold(bedId, accessToken) {
+  const encodedId = encodeURIComponent(bedId)
+  const data = await requestJson(`/api/core/beds/${encodedId}/release-hold`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+  })
+
+  if (!data || typeof data.id !== 'string' || typeof data.status !== 'string') {
+    throw new ApiError(
+      'Release hold endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Transition an OCCUPIED bed to CLEANING and close any active Admission rows.
+ */
+export async function dischargeBed(bedId, accessToken) {
+  const encodedId = encodeURIComponent(bedId)
+  const data = await requestJson(`/api/core/beds/${encodedId}/discharge`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+  })
+
+  if (!data || typeof data.id !== 'string' || typeof data.status !== 'string') {
+    throw new ApiError(
+      'Discharge endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Transition a CLEANING bed back to AVAILABLE after explicit staff attestation.
+ */
+export async function markBedReady({
+  bedId,
+  cleaningConfirmed,
+  staffAndEquipmentReady,
+  accessToken,
+}) {
+  const encodedId = encodeURIComponent(bedId)
+  const data = await requestJson(`/api/core/beds/${encodedId}/mark-ready`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      cleaningConfirmed,
+      staffAndEquipmentReady,
+    }),
+  })
+
+  if (!data || typeof data.id !== 'string' || typeof data.status !== 'string') {
+    throw new ApiError(
+      'Mark ready endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
  * Idempotently admit a patient onto an available, own-held, or expired-hold bed.
  * Returns the admission JSON plus `replayed: true` when the server responds 200 OK.
  */

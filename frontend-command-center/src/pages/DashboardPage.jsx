@@ -7,9 +7,12 @@ import StaffNavbar from '../components/StaffNavbar.jsx'
 import {
   admitPatientThunk,
   clearActionFeedback,
+  dischargeBedThunk,
   holdBed,
   loadCityOverview,
   loadHospitalBeds,
+  markBedReadyThunk,
+  releaseBedHoldThunk,
 } from '../store/bedsSlice.js'
 
 function DashboardPage() {
@@ -23,6 +26,9 @@ function DashboardPage() {
     lastUpdated,
     holdingBedId,
     admittingBedId,
+    releasingBedId,
+    dischargingBedId,
+    markingReadyBedId,
     actionFeedback,
   } = useSelector((state) => state.beds)
 
@@ -207,10 +213,22 @@ function DashboardPage() {
                     currentUsername={user?.username}
                     holdingBedId={holdingBedId}
                     admittingBedId={admittingBedId}
+                    releasingBedId={releasingBedId}
+                    dischargingBedId={dischargingBedId}
+                    markingReadyBedId={markingReadyBedId}
                     actionFeedback={actionFeedback}
                     onHoldBed={(bedId) => dispatch(holdBed(bedId))}
                     onAdmitPatient={(payload) =>
                       dispatch(admitPatientThunk(payload))
+                    }
+                    onReleaseHold={(bedId) =>
+                      dispatch(releaseBedHoldThunk(bedId))
+                    }
+                    onDischargeBed={(bedId) =>
+                      dispatch(dischargeBedThunk(bedId))
+                    }
+                    onMarkBedReady={(payload) =>
+                      dispatch(markBedReadyThunk(payload))
                     }
                     onDismissFeedback={() => dispatch(clearActionFeedback())}
                   />

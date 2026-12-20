@@ -7,6 +7,7 @@ from django.utils import timezone
 from .models import Admission, Bed, Hospital, OpdQueue, OpdToken, StaffProfile, Ward
 from .permissions import (
     BED_MANAGEMENT_ROLES,
+    BED_READY_ROLES,
     CLINICAL_CONSULTATION_ROLES,
     QUEUE_MANAGEMENT_ROLES,
 )
@@ -369,6 +370,184 @@ def admit_patient(bed_id, patient_reference, idempotency_key, user, profile, now
         admission.bed = bed
         admission.admitted_by = user
         return admission, True
+
+
+def _assert_can_mark_bed_ready(profile):
+    if (
+        profile is None
+        or profile.role not in BED_READY_ROLES
+        or profile.hospital_id is None
+    ):
+        raise BedPermissionError(
+            'Only a triage nurse or hospital administrator can mark a bed ready.'
+        )
+
+
+def release_bed_hold(bed_id, user, profile, now=None):
+    """Release a HELD bed back to AVAILABLE.
+
+    Active holds can only be released by the hold owner or HOSPITAL_ADMIN.
+    Expired holds can be released by any bed-managing role in the same hospital.
+    """
+    _assert_can_manage_beds(profile)
+    current_time = now or timezone.now()
+
+    with transaction.atomic():
+        try:
+            bed = (
+                Bed.objects.select_for_update(of=('self',))
+                .select_related('ward', 'ward__hospital')
+                .get(id=bed_id)
+            )
+        except Bed.DoesNotExist as exc:
+            raise BedNotFoundError('Bed not found.') from exc
+
+        # Enforce hospital scope before inspecting bed status so 403 always beats 409.
+        if bed.ward.hospital_id != profile.hospital_id:
+            raise BedPermissionError(
+                'You do not have permission to release a bed hold at another hospital.'
+            )
+
+        if bed.status != Bed.BedStatus.HELD:
+            raise BedConflictError(
+                f'Bed {bed.bed_number} is currently {bed.status} and has no hold to release.'
+            )
+
+        is_expired = _is_hold_expired(bed, current_time)
+        is_owner = bed.held_by_id == user.id
+        is_hospital_admin = profile.role == StaffProfile.Role.HOSPITAL_ADMIN
+
+        if not is_expired and not is_owner and not is_hospital_admin:
+            raise BedPermissionError(
+                'Only the hold owner or a hospital administrator can release an active hold.'
+            )
+
+        bed.status = Bed.BedStatus.AVAILABLE
+        bed.held_by = None
+        bed.hold_expires_at = None
+        bed.version += 1
+        bed.save(
+            update_fields=[
+                'status',
+                'held_by',
+                'hold_expires_at',
+                'version',
+                'updated_at',
+            ]
+        )
+        return bed
+
+
+def discharge_bed(bed_id, user, profile, now=None):
+    """Transition an OCCUPIED bed to CLEANING and close any active Admission rows.
+
+    Locks Bed first, then Admission, to keep lock ordering consistent.
+    """
+    _assert_can_manage_beds(profile)
+    current_time = now or timezone.now()
+
+    with transaction.atomic():
+        try:
+            bed = (
+                Bed.objects.select_for_update(of=('self',))
+                .select_related('ward', 'ward__hospital')
+                .get(id=bed_id)
+            )
+        except Bed.DoesNotExist as exc:
+            raise BedNotFoundError('Bed not found.') from exc
+
+        if bed.ward.hospital_id != profile.hospital_id:
+            raise BedPermissionError(
+                'You do not have permission to discharge a bed at another hospital.'
+            )
+
+        if bed.status != Bed.BedStatus.OCCUPIED:
+            raise BedConflictError(
+                f'Bed {bed.bed_number} is currently {bed.status} and cannot be discharged.'
+            )
+
+        active_admissions = list(
+            Admission.objects.select_for_update(of=('self',)).filter(
+                bed_id=bed.id,
+                status=Admission.Status.ACTIVE,
+            )
+        )
+        discharged_ids = [str(admission.id) for admission in active_admissions]
+        if active_admissions:
+            Admission.objects.filter(
+                id__in=[admission.id for admission in active_admissions]
+            ).update(
+                status=Admission.Status.DISCHARGED,
+                discharged_at=current_time,
+                discharged_by=user,
+            )
+
+        bed.status = Bed.BedStatus.CLEANING
+        bed.held_by = None
+        bed.hold_expires_at = None
+        bed.version += 1
+        bed.save(
+            update_fields=[
+                'status',
+                'held_by',
+                'hold_expires_at',
+                'version',
+                'updated_at',
+            ]
+        )
+        return bed, discharged_ids
+
+
+def mark_bed_ready(
+    bed_id,
+    *,
+    cleaning_confirmed,
+    staff_and_equipment_ready,
+    user,
+    profile,
+):
+    """Transition a CLEANING bed back to AVAILABLE after explicit staff attestation."""
+    _assert_can_mark_bed_ready(profile)
+
+    with transaction.atomic():
+        try:
+            bed = (
+                Bed.objects.select_for_update(of=('self',))
+                .select_related('ward', 'ward__hospital')
+                .get(id=bed_id)
+            )
+        except Bed.DoesNotExist as exc:
+            raise BedNotFoundError('Bed not found.') from exc
+
+        if bed.ward.hospital_id != profile.hospital_id:
+            raise BedPermissionError(
+                'You do not have permission to mark a bed ready at another hospital.'
+            )
+
+        if cleaning_confirmed is not True or staff_and_equipment_ready is not True:
+            raise BadRequestError(
+                'Both cleaningConfirmed and staffAndEquipmentReady must be true.'
+            )
+
+        if bed.status != Bed.BedStatus.CLEANING:
+            raise BedConflictError(
+                f'Bed {bed.bed_number} is currently {bed.status} and cannot be marked ready before CLEANING.'
+            )
+
+        bed.status = Bed.BedStatus.AVAILABLE
+        bed.held_by = None
+        bed.hold_expires_at = None
+        bed.version += 1
+        bed.save(
+            update_fields=[
+                'status',
+                'held_by',
+                'hold_expires_at',
+                'version',
+                'updated_at',
+            ]
+        )
+        return bed
 
 
 def get_public_token_status(tracking_code: str) -> dict:

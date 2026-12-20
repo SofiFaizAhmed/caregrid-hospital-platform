@@ -74,6 +74,7 @@ class AdmissionAdmin(admin.ModelAdmin):
         'hospital',
         'bed',
         'admitted_by',
+        'discharged_by',
         'idempotency_key',
         'admitted_at',
         'discharged_at',
@@ -85,8 +86,9 @@ class AdmissionAdmin(admin.ModelAdmin):
         'bed__bed_number',
         'hospital__code',
         'admitted_by__username',
+        'discharged_by__username',
     )
-    list_select_related = ('hospital', 'bed', 'admitted_by')
+    list_select_related = ('hospital', 'bed', 'admitted_by', 'discharged_by')
     readonly_fields = ('id', 'admitted_at')
 
 

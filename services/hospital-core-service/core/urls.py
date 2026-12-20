@@ -7,12 +7,15 @@ from .views import (
     call_next_token_view,
     city_availability,
     create_admission_view,
+    discharge_bed_view,
     healthz,
     hold_bed_view,
     hospital_beds,
     hospital_opd_queues,
+    mark_bed_ready_view,
     public_token_status,
     queue_tokens_view,
+    release_bed_hold_view,
     update_opd_token_view,
 )
 
@@ -29,6 +32,21 @@ urlpatterns = [
     path('auth/me', auth_me, name='auth-me'),
     path('hospitals/<str:hospital_code>/beds', hospital_beds, name='hospital-beds'),
     path('beds/<uuid:bed_id>/hold', hold_bed_view, name='bed-hold'),
+    path(
+        'beds/<uuid:bed_id>/release-hold',
+        release_bed_hold_view,
+        name='bed-release-hold',
+    ),
+    path(
+        'beds/<uuid:bed_id>/discharge',
+        discharge_bed_view,
+        name='bed-discharge',
+    ),
+    path(
+        'beds/<uuid:bed_id>/mark-ready',
+        mark_bed_ready_view,
+        name='bed-mark-ready',
+    ),
     path('admissions', create_admission_view, name='create-admission'),
     path(
         'hospitals/<str:hospital_code>/opd-queues',

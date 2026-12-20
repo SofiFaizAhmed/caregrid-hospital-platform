@@ -8,6 +8,11 @@ BED_MANAGEMENT_ROLES = frozenset({
     StaffProfile.Role.HOSPITAL_ADMIN,
 })
 
+BED_READY_ROLES = frozenset({
+    StaffProfile.Role.TRIAGE_NURSE,
+    StaffProfile.Role.HOSPITAL_ADMIN,
+})
+
 QUEUE_MANAGEMENT_ROLES = frozenset({
     StaffProfile.Role.TRIAGE_NURSE,
     StaffProfile.Role.DOCTOR,
@@ -61,6 +66,20 @@ class CanManageHospitalBeds(BasePermission):
         return bool(
             profile is not None
             and profile.role in BED_MANAGEMENT_ROLES
+            and profile.hospital_id is not None
+        )
+
+
+class CanMarkBedReady(BasePermission):
+    """Allow only TRIAGE_NURSE or HOSPITAL_ADMIN to confirm cleaning and mark ready."""
+
+    message = 'Only a triage nurse or hospital administrator can mark a bed ready.'
+
+    def has_permission(self, request, view):
+        profile = get_staff_profile(request.user)
+        return bool(
+            profile is not None
+            and profile.role in BED_READY_ROLES
             and profile.hospital_id is not None
         )
 

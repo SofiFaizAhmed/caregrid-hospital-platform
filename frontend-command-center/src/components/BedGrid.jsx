@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import { admitPatientThunk } from '../store/bedsSlice.js'
+import {
+  admitPatientThunk,
+  dischargeBedThunk,
+  markBedReadyThunk,
+} from '../store/bedsSlice.js'
+import { getBedActionPermissions } from '../utils/bedActions.js'
 import AdmissionModal from './AdmissionModal.jsx'
-
-const BED_MANAGEMENT_ROLES = new Set([
-  'TRIAGE_NURSE',
-  'DOCTOR',
-  'HOSPITAL_ADMIN',
-])
 
 const BED_STATUS_META = {
   AVAILABLE: {
@@ -65,9 +64,15 @@ function BedGrid({
   currentUsername,
   holdingBedId,
   admittingBedId,
+  releasingBedId,
+  dischargingBedId,
+  markingReadyBedId,
   actionFeedback,
   onHoldBed,
   onAdmitPatient,
+  onReleaseHold,
+  onDischargeBed,
+  onMarkBedReady,
   onDismissFeedback,
 }) {
   const [wardFilter, setWardFilter] = useState('ALL')
@@ -75,9 +80,10 @@ function BedGrid({
   const [searchQuery, setSearchQuery] = useState('')
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [selectedBedForAdmit, setSelectedBedForAdmit] = useState(null)
+  const [selectedBedForDischarge, setSelectedBedForDischarge] = useState(null)
+  const [selectedBedForReady, setSelectedBedForReady] = useState(null)
   const [modalError, setModalError] = useState(null)
-
-  const canManageBeds = BED_MANAGEMENT_ROLES.has(userRole)
+  const [lifecycleModalError, setLifecycleModalError] = useState(null)
 
   const hasHeldBeds = useMemo(
     () => beds.some((bed) => bed.status === 'HELD'),
@@ -186,6 +192,46 @@ function BedGrid({
     setModalError(
       resultAction.payload?.message ||
         'Unable to complete patient admission. You can safely retry.'
+    )
+  }
+
+  async function handleConfirmDischarge(bedId) {
+    setLifecycleModalError(null)
+    const resultAction = await onDischargeBed(bedId)
+    if (
+      dischargeBedThunk.fulfilled.match(resultAction) ||
+      resultAction.payload?.status === 409
+    ) {
+      setSelectedBedForDischarge(null)
+      return
+    }
+    setLifecycleModalError(
+      resultAction.payload?.message ||
+        'Unable to discharge this bed right now.'
+    )
+  }
+
+  async function handleConfirmMarkReady({
+    bedId,
+    cleaningConfirmed,
+    staffAndEquipmentReady,
+  }) {
+    setLifecycleModalError(null)
+    const resultAction = await onMarkBedReady({
+      bedId,
+      cleaningConfirmed,
+      staffAndEquipmentReady,
+    })
+    if (
+      markBedReadyThunk.fulfilled.match(resultAction) ||
+      resultAction.payload?.status === 409
+    ) {
+      setSelectedBedForReady(null)
+      return
+    }
+    setLifecycleModalError(
+      resultAction.payload?.message ||
+        'Unable to mark this bed ready right now.'
     )
   }
 
@@ -405,20 +451,36 @@ function BedGrid({
             const statusMeta =
               BED_STATUS_META[bed.status] || BED_STATUS_META.CLEANING
 
-            const isHeld = bed.status === 'HELD'
-            const expiresMs = bed.holdExpiresAt
-              ? new Date(bed.holdExpiresAt).getTime()
-              : 0
-            const remainingMs = isHeld ? expiresMs - nowMs : 0
-            const isHoldExpired = isHeld && (!bed.holdExpiresAt || remainingMs <= 0)
-            const isHeldByCaller =
-              isHeld && !isHoldExpired && bed.heldBy === currentUsername
-            const canHoldThisBed =
-              canManageBeds && (bed.status === 'AVAILABLE' || isHoldExpired)
-            const canAdmitThisBed =
-              canManageBeds &&
-              (bed.status === 'AVAILABLE' || isHeldByCaller || isHoldExpired)
+            const {
+              isHeld,
+              isHoldExpired,
+              remainingMs,
+              canHoldBed: canHoldThisBed,
+              canAdmitBed: canAdmitThisBed,
+              canReleaseHold: canReleaseThisHold,
+              canDischargeBed: canDischargeThisBed,
+              canMarkReadyBed: canMarkReadyThisBed,
+            } = getBedActionPermissions({
+              bed,
+              userRole,
+              currentUsername,
+              nowMs,
+            })
             const isHoldingThisBed = holdingBedId === bed.id
+            const isReleasingThisBed = releasingBedId === bed.id
+            const isDischargingThisBed = dischargingBedId === bed.id
+            const isMarkingReadyThisBed = markingReadyBedId === bed.id
+            const isCardBusy =
+              isHoldingThisBed ||
+              isReleasingThisBed ||
+              isDischargingThisBed ||
+              isMarkingReadyThisBed
+            const hasAnyAction =
+              canHoldThisBed ||
+              canAdmitThisBed ||
+              canReleaseThisHold ||
+              canDischargeThisBed ||
+              canMarkReadyThisBed
             const heldByLabel =
               bed.heldBy && bed.heldBy === currentUsername
                 ? 'Held by you'
@@ -475,14 +537,14 @@ function BedGrid({
                       )}
                     </div>
 
-                    {(canHoldThisBed || canAdmitThisBed) && (
+                    {hasAnyAction && (
                       <div className="mt-auto pt-2 d-flex flex-column gap-2">
                         {canHoldThisBed && (
                           <button
                             type="button"
                             className="btn btn-sm btn-outline-primary w-100 fw-semibold d-flex align-items-center justify-content-center gap-2"
                             onClick={() => onHoldBed(bed.id)}
-                            disabled={isHoldingThisBed}
+                            disabled={isCardBusy}
                           >
                             {isHoldingThisBed && (
                               <span
@@ -504,9 +566,55 @@ function BedGrid({
                             type="button"
                             className="btn btn-sm btn-primary w-100 fw-semibold"
                             onClick={() => handleOpenAdmitModal(bed)}
-                            disabled={isHoldingThisBed}
+                            disabled={isCardBusy}
                           >
                             Admit Patient
+                          </button>
+                        )}
+                        {canReleaseThisHold && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-warning w-100 fw-semibold d-flex align-items-center justify-content-center gap-2"
+                            onClick={() => onReleaseHold(bed.id)}
+                            disabled={isCardBusy}
+                          >
+                            {isReleasingThisBed && (
+                              <span
+                                className="spinner-border spinner-border-sm"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>
+                              {isReleasingThisBed
+                                ? 'Releasing...'
+                                : 'Release Hold'}
+                            </span>
+                          </button>
+                        )}
+                        {canDischargeThisBed && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-danger w-100 fw-semibold"
+                            onClick={() => {
+                              setLifecycleModalError(null)
+                              setSelectedBedForDischarge(bed)
+                            }}
+                            disabled={isCardBusy}
+                          >
+                            Discharge → Cleaning
+                          </button>
+                        )}
+                        {canMarkReadyThisBed && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-success w-100 fw-semibold"
+                            onClick={() => {
+                              setLifecycleModalError(null)
+                              setSelectedBedForReady(bed)
+                            }}
+                            disabled={isCardBusy}
+                          >
+                            Confirm Cleaning &amp; Mark Ready
                           </button>
                         )}
                       </div>
@@ -529,7 +637,312 @@ function BedGrid({
           onClose={handleCloseAdmitModal}
         />
       )}
+
+      {selectedBedForDischarge && (
+        <DischargeConfirmModal
+          key={selectedBedForDischarge.id}
+          bed={selectedBedForDischarge}
+          isSubmitting={dischargingBedId === selectedBedForDischarge.id}
+          submitError={lifecycleModalError}
+          onConfirm={() => handleConfirmDischarge(selectedBedForDischarge.id)}
+          onClose={() => {
+            if (!dischargingBedId) {
+              setLifecycleModalError(null)
+              setSelectedBedForDischarge(null)
+            }
+          }}
+        />
+      )}
+
+      {selectedBedForReady && (
+        <MarkReadyModal
+          key={selectedBedForReady.id}
+          bed={selectedBedForReady}
+          isSubmitting={markingReadyBedId === selectedBedForReady.id}
+          submitError={lifecycleModalError}
+          onConfirm={(flags) =>
+            handleConfirmMarkReady({
+              bedId: selectedBedForReady.id,
+              ...flags,
+            })
+          }
+          onClose={() => {
+            if (!markingReadyBedId) {
+              setLifecycleModalError(null)
+              setSelectedBedForReady(null)
+            }
+          }}
+        />
+      )}
     </div>
+  )
+}
+
+function DischargeConfirmModal({
+  bed,
+  isSubmitting,
+  submitError,
+  onConfirm,
+  onClose,
+}) {
+  useEffect(() => {
+    function handleKeyDown(event) {
+      if (event.key === 'Escape' && !isSubmitting) {
+        onClose()
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [isSubmitting, onClose])
+
+  return (
+    <>
+      <div className="modal-backdrop fade show" aria-hidden="true" />
+      <div
+        className="modal fade show d-block"
+        tabIndex="-1"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="discharge-modal-title"
+        onClick={(event) => {
+          if (event.target === event.currentTarget && !isSubmitting) {
+            onClose()
+          }
+        }}
+      >
+        <div className="modal-dialog modal-dialog-centered">
+          <div className="modal-content border-0 shadow">
+            <div className="modal-header">
+              <div>
+                <h2
+                  id="discharge-modal-title"
+                  className="modal-title h5 fw-bold text-dark mb-0"
+                >
+                  Discharge Bed — {bed.bedNumber}
+                </h2>
+                <p className="text-secondary small mb-0">
+                  {bed.wardType} · {bed.wardName}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-close"
+                aria-label="Close discharge dialog"
+                onClick={onClose}
+                disabled={isSubmitting}
+              />
+            </div>
+            <div className="modal-body">
+              {submitError && (
+                <div className="alert alert-danger py-2 px-3 small" role="alert">
+                  {submitError}
+                </div>
+              )}
+              <p className="small text-dark mb-2">
+                Confirming discharge moves bed <strong>{bed.bedNumber}</strong>{' '}
+                from <strong>OCCUPIED</strong> to <strong>CLEANING</strong> and
+                closes any active admission record.
+              </p>
+              <p className="small text-secondary mb-0">
+                This bed will stay excluded from public availability counts
+                until cleaning and readiness are explicitly confirmed.
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                onClick={onClose}
+                disabled={isSubmitting}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger fw-semibold d-inline-flex align-items-center gap-2"
+                onClick={onConfirm}
+                disabled={isSubmitting}
+              >
+                {isSubmitting && (
+                  <span
+                    className="spinner-border spinner-border-sm"
+                    aria-hidden="true"
+                  />
+                )}
+                <span>
+                  {isSubmitting ? 'Discharging...' : 'Confirm Discharge → Cleaning'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </>
+  )
+}
+
+function MarkReadyModal({
+  bed,
+  isSubmitting,
+  submitError,
+  onConfirm,
+  onClose,
+}) {
+  const [cleaningConfirmed, setCleaningConfirmed] = useState(false)
+  const [staffAndEquipmentReady, setStaffAndEquipmentReady] = useState(false)
+  const [validationError, setValidationError] = useState(null)
+
+  useEffect(() => {
+    function handleKeyDown(event) {
+      if (event.key === 'Escape' && !isSubmitting) {
+        onClose()
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [isSubmitting, onClose])
+
+  const inlineError = validationError || submitError
+  const canSubmit = cleaningConfirmed && staffAndEquipmentReady && !isSubmitting
+
+  function handleSubmit(event) {
+    event.preventDefault()
+    if (!cleaningConfirmed || !staffAndEquipmentReady) {
+      setValidationError(
+        'Confirm both cleaning completion and equipment/staffing readiness.'
+      )
+      return
+    }
+    setValidationError(null)
+    onConfirm({ cleaningConfirmed, staffAndEquipmentReady })
+  }
+
+  return (
+    <>
+      <div className="modal-backdrop fade show" aria-hidden="true" />
+      <div
+        className="modal fade show d-block"
+        tabIndex="-1"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mark-ready-modal-title"
+        onClick={(event) => {
+          if (event.target === event.currentTarget && !isSubmitting) {
+            onClose()
+          }
+        }}
+      >
+        <div className="modal-dialog modal-dialog-centered">
+          <div className="modal-content border-0 shadow">
+            <form onSubmit={handleSubmit} noValidate>
+              <div className="modal-header">
+                <div>
+                  <h2
+                    id="mark-ready-modal-title"
+                    className="modal-title h5 fw-bold text-dark mb-0"
+                  >
+                    Confirm Cleaning &amp; Mark Ready — {bed.bedNumber}
+                  </h2>
+                  <p className="text-secondary small mb-0">
+                    {bed.wardType} · {bed.wardName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-close"
+                  aria-label="Close mark ready dialog"
+                  onClick={onClose}
+                  disabled={isSubmitting}
+                />
+              </div>
+
+              <div className="modal-body">
+                {inlineError && (
+                  <div className="alert alert-danger py-2 px-3 small" role="alert">
+                    {inlineError}
+                  </div>
+                )}
+
+                <div className="form-check mb-2">
+                  <input
+                    id="confirm-cleaning-checkbox"
+                    type="checkbox"
+                    className="form-check-input"
+                    checked={cleaningConfirmed}
+                    onChange={(event) => {
+                      setCleaningConfirmed(event.target.checked)
+                      if (validationError) {
+                        setValidationError(null)
+                      }
+                    }}
+                    disabled={isSubmitting}
+                  />
+                  <label
+                    htmlFor="confirm-cleaning-checkbox"
+                    className="form-check-label small fw-semibold text-dark"
+                  >
+                    Cleaning completed
+                  </label>
+                </div>
+
+                <div className="form-check mb-3">
+                  <input
+                    id="confirm-equipment-checkbox"
+                    type="checkbox"
+                    className="form-check-input"
+                    checked={staffAndEquipmentReady}
+                    onChange={(event) => {
+                      setStaffAndEquipmentReady(event.target.checked)
+                      if (validationError) {
+                        setValidationError(null)
+                      }
+                    }}
+                    disabled={isSubmitting}
+                  />
+                  <label
+                    htmlFor="confirm-equipment-checkbox"
+                    className="form-check-label small fw-semibold text-dark"
+                  >
+                    Equipment and staffing ready
+                  </label>
+                </div>
+
+                <div className="alert alert-warning py-2 px-3 small mb-0">
+                  These checkboxes record staff attestation only and do not
+                  physically verify staffing or equipment.
+                </div>
+              </div>
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  onClick={onClose}
+                  disabled={isSubmitting}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-sm btn-success fw-semibold d-inline-flex align-items-center gap-2"
+                  disabled={!canSubmit}
+                >
+                  {isSubmitting && (
+                    <span
+                      className="spinner-border spinner-border-sm"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {isSubmitting ? 'Updating...' : 'Mark Bed Available'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </>
   )
 }
 

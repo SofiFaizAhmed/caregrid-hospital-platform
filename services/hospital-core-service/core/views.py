@@ -12,6 +12,7 @@ from .models import Bed, Hospital
 from .permissions import (
     CanManageHospitalBeds,
     CanManageHospitalQueue,
+    CanMarkBedReady,
     HasHospitalScope,
     get_staff_profile,
 )
@@ -29,6 +30,7 @@ from .services import (
     admit_patient,
     call_next_opd_token,
     create_opd_queue,
+    discharge_bed,
     format_utc_iso,
     get_city_availability_payload,
     get_public_token_status,
@@ -36,6 +38,8 @@ from .services import (
     issue_opd_token,
     list_hospital_opd_queues,
     list_queue_tokens,
+    mark_bed_ready,
+    release_bed_hold,
     update_opd_token,
 )
 
@@ -181,6 +185,106 @@ def hold_bed_view(request, bed_id):
             'status': bed.status,
             'heldBy': request.user.username,
             'holdExpiresAt': format_utc_iso(bed.hold_expires_at),
+            'version': bed.version,
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, CanManageHospitalBeds])
+def release_bed_hold_view(request, bed_id):
+    """Release a HELD bed back to AVAILABLE (owner, admin, or expired hold)."""
+    profile = get_staff_profile(request.user)
+    try:
+        bed = release_bed_hold(bed_id=bed_id, user=request.user, profile=profile)
+    except BedNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except BedPermissionError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except BedConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+    return Response(
+        {
+            'id': str(bed.id),
+            'bedNumber': bed.bed_number,
+            'wardName': bed.ward.name,
+            'wardType': bed.ward.ward_type,
+            'status': bed.status,
+            'heldBy': None,
+            'holdExpiresAt': None,
+            'version': bed.version,
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, CanManageHospitalBeds])
+def discharge_bed_view(request, bed_id):
+    """Move an OCCUPIED bed to CLEANING and close any active Admission rows."""
+    profile = get_staff_profile(request.user)
+    try:
+        bed, discharged_ids = discharge_bed(
+            bed_id=bed_id,
+            user=request.user,
+            profile=profile,
+        )
+    except BedNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except BedPermissionError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except BedConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+    return Response(
+        {
+            'id': str(bed.id),
+            'bedNumber': bed.bed_number,
+            'wardName': bed.ward.name,
+            'wardType': bed.ward.ward_type,
+            'status': bed.status,
+            'heldBy': None,
+            'holdExpiresAt': None,
+            'version': bed.version,
+            'dischargedAdmissionIds': discharged_ids,
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, CanMarkBedReady])
+def mark_bed_ready_view(request, bed_id):
+    """Move a CLEANING bed back to AVAILABLE after explicit readiness attestation."""
+    profile = get_staff_profile(request.user)
+    try:
+        bed = mark_bed_ready(
+            bed_id=bed_id,
+            cleaning_confirmed=request.data.get('cleaningConfirmed'),
+            staff_and_equipment_ready=request.data.get('staffAndEquipmentReady'),
+            user=request.user,
+            profile=profile,
+        )
+    except BadRequestError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except BedNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except BedPermissionError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except BedConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+    return Response(
+        {
+            'id': str(bed.id),
+            'bedNumber': bed.bed_number,
+            'wardName': bed.ward.name,
+            'wardType': bed.ward.ward_type,
+            'status': bed.status,
+            'heldBy': None,
+            'holdExpiresAt': None,
             'version': bed.version,
         },
         status=status.HTTP_200_OK,

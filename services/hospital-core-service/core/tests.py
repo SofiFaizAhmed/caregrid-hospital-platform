@@ -30,10 +30,13 @@ from core.services import (
     PUBLIC_TOKEN_NOTICE,
     BedConflictError,
     QueueConflictError,
+    admit_patient,
     call_next_opd_token,
     compute_hospital_status,
+    discharge_bed,
     hold_bed,
     issue_opd_token,
+    release_bed_hold,
     update_opd_token,
 )
 from core.views import PublicTokenLookupThrottle
@@ -1682,3 +1685,393 @@ class OpdQueueConcurrencyTests(TransactionTestCase):
             self.assertEqual(refreshed_second.priority, OpdToken.Priority.EMERGENCY)
         else:
             self.assertEqual(called_display, second['displayNumber'])
+
+
+class BedLifecycleAPITests(TestCase):
+    def setUp(self):
+        call_command('seed_caregrid')
+        self.login_url = reverse('auth-login')
+        self.public_url = reverse('city-availability')
+        self.admissions_url = reverse('create-admission')
+        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+
+        self.hosp1 = Hospital.objects.get(code='hosp-001')
+        self.icu_bed = Bed.objects.filter(
+            ward__hospital=self.hosp1,
+            ward__ward_type=Ward.WardType.ICU,
+            status=Bed.BedStatus.AVAILABLE,
+        ).order_by('bed_number').first()
+        self.seeded_occupied_bed = Bed.objects.filter(
+            ward__hospital=self.hosp1,
+            ward__ward_type=Ward.WardType.ICU,
+            status=Bed.BedStatus.OCCUPIED,
+        ).order_by('bed_number').first()
+
+        user_model = get_user_model()
+        self.doctor_hosp1 = user_model.objects.create_user(
+            username='lc_doctor_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.doctor_hosp1,
+            role=StaffProfile.Role.DOCTOR,
+            hospital=self.hosp1,
+        )
+        self.admin_hosp1 = user_model.objects.create_user(
+            username='lc_admin_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.admin_hosp1,
+            role=StaffProfile.Role.HOSPITAL_ADMIN,
+            hospital=self.hosp1,
+        )
+        self.pharmacy_hosp1 = user_model.objects.create_user(
+            username='lc_pharmacy_hosp001',
+            password=self.demo_password,
+        )
+        StaffProfile.objects.create(
+            user=self.pharmacy_hosp1,
+            role=StaffProfile.Role.PHARMACY_MANAGER,
+            hospital=self.hosp1,
+        )
+
+    def _auth(self, username):
+        res = self.client.post(
+            self.login_url,
+            {'username': username, 'password': self.demo_password},
+            content_type='application/json',
+        )
+        self.assertEqual(res.status_code, 200)
+        return {'HTTP_AUTHORIZATION': f"Bearer {res.json()['access']}"}
+
+    def _hosp1_icu_available(self):
+        res = self.client.get(self.public_url)
+        self.assertEqual(res.status_code, 200)
+        hosp1 = next(h for h in res.json()['hospitals'] if h['id'] == 'hosp-001')
+        return hosp1['beds']['icu']['available']
+
+    def test_release_hold_permissions_active_admin_and_expired(self):
+        nurse_h = self._auth('nurse_hosp001')
+        doctor_h = self._auth('lc_doctor_hosp001')
+        admin_h = self._auth('lc_admin_hosp001')
+
+        hold_url = reverse('bed-hold', args=[self.icu_bed.id])
+        release_url = reverse('bed-release-hold', args=[self.icu_bed.id])
+
+        # Releasing an AVAILABLE bed -> 409 Conflict
+        self.assertEqual(self.client.post(release_url, **nurse_h).status_code, 409)
+
+        # Nurse holds bed (6 -> 5 public ICU)
+        self.assertEqual(self.client.post(hold_url, **nurse_h).status_code, 200)
+        self.assertEqual(self._hosp1_icu_available(), 5)
+
+        # Another clinician in same hospital cannot release active hold -> 403
+        self.assertEqual(self.client.post(release_url, **doctor_h).status_code, 403)
+
+        # Owner can release active hold (5 -> 6 public ICU)
+        owner_release = self.client.post(release_url, **nurse_h)
+        self.assertEqual(owner_release.status_code, 200)
+        self.assertEqual(owner_release.json()['status'], Bed.BedStatus.AVAILABLE)
+        self.assertIsNone(owner_release.json()['heldBy'])
+        self.assertEqual(self._hosp1_icu_available(), 6)
+
+        # HOSPITAL_ADMIN can override and release another clinician's active hold
+        self.assertEqual(self.client.post(hold_url, **nurse_h).status_code, 200)
+        admin_release = self.client.post(release_url, **admin_h)
+        self.assertEqual(admin_release.status_code, 200)
+        self.assertEqual(admin_release.json()['status'], Bed.BedStatus.AVAILABLE)
+
+        # Expired hold can be released by another clinician in the same hospital
+        self.assertEqual(self.client.post(hold_url, **nurse_h).status_code, 200)
+        self.icu_bed.refresh_from_db()
+        self.icu_bed.hold_expires_at = timezone.now() - timedelta(minutes=1)
+        self.icu_bed.save(update_fields=['hold_expires_at'])
+        exp_release = self.client.post(release_url, **doctor_h)
+        self.assertEqual(exp_release.status_code, 200)
+        self.assertEqual(exp_release.json()['status'], Bed.BedStatus.AVAILABLE)
+
+    def test_full_lifecycle_public_counts_and_retry_conflict(self):
+        nurse_h = self._auth('nurse_hosp001')
+        doctor_h = self._auth('lc_doctor_hosp001')
+        admin_h = self._auth('lc_admin_hosp001')
+
+        hold_url = reverse('bed-hold', args=[self.icu_bed.id])
+        discharge_url = reverse('bed-discharge', args=[self.icu_bed.id])
+        ready_url = reverse('bed-mark-ready', args=[self.icu_bed.id])
+
+        self.assertEqual(self._hosp1_icu_available(), 6)
+
+        # AVAILABLE -> HELD (6 -> 5)
+        self.assertEqual(self.client.post(hold_url, **nurse_h).status_code, 200)
+        self.assertEqual(self._hosp1_icu_available(), 5)
+
+        # HELD -> OCCUPIED (stays 5)
+        admit_res = self.client.post(
+            self.admissions_url,
+            {
+                'bedId': str(self.icu_bed.id),
+                'patientReference': 'PAT-LC-001',
+            },
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='lc-admit-001',
+            **nurse_h,
+        )
+        self.assertEqual(admit_res.status_code, 201)
+        adm_id = admit_res.json()['id']
+        self.assertEqual(self._hosp1_icu_available(), 5)
+
+        # Partial UniqueConstraint prevents a second ACTIVE admission on the same bed
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Admission.objects.create(
+                    hospital=self.hosp1,
+                    bed=self.icu_bed,
+                    admitted_by=self.doctor_hosp1,
+                    patient_reference='PAT-LC-DUP',
+                    status=Admission.Status.ACTIVE,
+                    idempotency_key='lc-admit-dup',
+                )
+
+        # Cannot skip CLEANING -> 409 Conflict
+        skip_res = self.client.post(
+            ready_url,
+            {'cleaningConfirmed': True, 'staffAndEquipmentReady': True},
+            content_type='application/json',
+            **nurse_h,
+        )
+        self.assertEqual(skip_res.status_code, 409)
+
+        # OCCUPIED -> CLEANING (still excluded from public ICU count = 5)
+        dis_res = self.client.post(discharge_url, **doctor_h)
+        self.assertEqual(dis_res.status_code, 200)
+        self.assertEqual(dis_res.json()['status'], Bed.BedStatus.CLEANING)
+        self.assertEqual(dis_res.json()['dischargedAdmissionIds'], [adm_id])
+        self.assertEqual(self._hosp1_icu_available(), 5)
+
+        adm = Admission.objects.get(id=adm_id)
+        self.assertEqual(adm.status, Admission.Status.DISCHARGED)
+        self.assertIsNotNone(adm.discharged_at)
+        self.assertEqual(adm.discharged_by_id, self.doctor_hosp1.id)
+
+        # Retried discharge after commit -> 409 Conflict (prevents double-discharge)
+        retry_dis = self.client.post(discharge_url, **doctor_h)
+        self.assertEqual(retry_dis.status_code, 409)
+
+        # mark-ready: DOCTOR -> 403
+        self.assertEqual(
+            self.client.post(
+                ready_url,
+                {'cleaningConfirmed': True, 'staffAndEquipmentReady': True},
+                content_type='application/json',
+                **doctor_h,
+            ).status_code,
+            403,
+        )
+
+        # mark-ready: missing / false / non-bool attestation flags -> 400
+        for bad_body in (
+            {},
+            {'cleaningConfirmed': True, 'staffAndEquipmentReady': False},
+            {'cleaningConfirmed': 'true', 'staffAndEquipmentReady': True},
+        ):
+            bad_res = self.client.post(
+                ready_url,
+                bad_body,
+                content_type='application/json',
+                **nurse_h,
+            )
+            self.assertEqual(bad_res.status_code, 400)
+
+        # CLEANING -> AVAILABLE via HOSPITAL_ADMIN or TRIAGE_NURSE (5 -> 6 public ICU)
+        ready_res = self.client.post(
+            ready_url,
+            {'cleaningConfirmed': True, 'staffAndEquipmentReady': True},
+            content_type='application/json',
+            **admin_h,
+        )
+        self.assertEqual(ready_res.status_code, 200)
+        self.assertEqual(ready_res.json()['status'], Bed.BedStatus.AVAILABLE)
+        self.assertEqual(self._hosp1_icu_available(), 6)
+
+    def test_discharge_without_active_admission_succeeds_cleanly(self):
+        nurse_h = self._auth('nurse_hosp001')
+        discharge_url = reverse('bed-discharge', args=[self.seeded_occupied_bed.id])
+
+        res = self.client.post(discharge_url, **nurse_h)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()['status'], Bed.BedStatus.CLEANING)
+        self.assertEqual(res.json()['dischargedAdmissionIds'], [])
+
+    def test_cross_hospital_and_unauthorized_roles_return_403(self):
+        release_url = reverse('bed-release-hold', args=[self.icu_bed.id])
+        discharge_url = reverse('bed-discharge', args=[self.icu_bed.id])
+        ready_url = reverse('bed-mark-ready', args=[self.icu_bed.id])
+
+        for username in ('nurse_hosp002', 'city_admin', 'lc_pharmacy_hosp001'):
+            headers = self._auth(username)
+            self.assertEqual(self.client.post(release_url, **headers).status_code, 403)
+            self.assertEqual(self.client.post(discharge_url, **headers).status_code, 403)
+            self.assertEqual(
+                self.client.post(
+                    ready_url,
+                    {'cleaningConfirmed': True, 'staffAndEquipmentReady': True},
+                    content_type='application/json',
+                    **headers,
+                ).status_code,
+                403,
+            )
+
+
+class BedLifecycleConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        self.hospital = Hospital.objects.create(
+            code='lc-conc-h',
+            name='Lifecycle Concurrency Hospital',
+            area='Central',
+            city='New Delhi',
+            distance_km=Decimal('1.00'),
+            emergency_phone='+91-11-2300-8801',
+            avg_opd_wait_mins=10,
+        )
+        self.ward = Ward.objects.create(
+            hospital=self.hospital,
+            name='ICU Ward',
+            ward_type=Ward.WardType.ICU,
+        )
+        self.bed = Bed.objects.create(
+            ward=self.ward,
+            bed_number='ICU-001',
+            status=Bed.BedStatus.AVAILABLE,
+        )
+        user_model = get_user_model()
+        self.nurse = user_model.objects.create_user(
+            username='lc_conc_nurse',
+            password='StrongTestPassword!1',
+        )
+        self.profile = StaffProfile.objects.create(
+            user=self.nurse,
+            role=StaffProfile.Role.TRIAGE_NURSE,
+            hospital=self.hospital,
+        )
+
+    def test_concurrent_release_hold_vs_admit_only_one_wins_or_clean_order(self):
+        hold_bed(bed_id=self.bed.id, user=self.nurse, profile=self.profile)
+
+        barrier = threading.Barrier(2)
+        lock = threading.Lock()
+        outcomes = {}
+        errors = []
+
+        def run_release():
+            try:
+                barrier.wait(timeout=10)
+                release_bed_hold(
+                    bed_id=self.bed.id,
+                    user=self.nurse,
+                    profile=self.profile,
+                )
+                with lock:
+                    outcomes['release'] = 'ok'
+            except BedConflictError:
+                with lock:
+                    outcomes['release'] = 'conflict'
+            except Exception as exc:  # pragma: no cover - captured for assertion
+                with lock:
+                    errors.append(exc)
+            finally:
+                connections.close_all()
+
+        def run_admit():
+            try:
+                barrier.wait(timeout=10)
+                admit_patient(
+                    bed_id=self.bed.id,
+                    patient_reference='PAT-RACE-001',
+                    idempotency_key='race-rel-admit-001',
+                    user=self.nurse,
+                    profile=self.profile,
+                )
+                with lock:
+                    outcomes['admit'] = 'ok'
+            except BedConflictError:
+                with lock:
+                    outcomes['admit'] = 'conflict'
+            except Exception as exc:  # pragma: no cover - captured for assertion
+                with lock:
+                    errors.append(exc)
+            finally:
+                connections.close_all()
+
+        t1 = threading.Thread(target=run_release)
+        t2 = threading.Thread(target=run_admit)
+        t1.start()
+        t2.start()
+        t1.join(timeout=20)
+        t2.join(timeout=20)
+        self.assertFalse(t1.is_alive())
+        self.assertFalse(t2.is_alive())
+
+        self.assertEqual(errors, [])
+        self.bed.refresh_from_db()
+        if outcomes.get('admit') == 'ok' and outcomes.get('release') == 'conflict':
+            self.assertEqual(self.bed.status, Bed.BedStatus.OCCUPIED)
+            self.assertEqual(Admission.objects.filter(bed=self.bed, status='ACTIVE').count(), 1)
+        elif outcomes.get('release') == 'ok' and outcomes.get('admit') == 'ok':
+            # Serialized: release finished first (HELD->AVAILABLE), then admit succeeded (AVAILABLE->OCCUPIED).
+            self.assertEqual(self.bed.status, Bed.BedStatus.OCCUPIED)
+            self.assertEqual(Admission.objects.filter(bed=self.bed, status='ACTIVE').count(), 1)
+        else:
+            self.fail(f'Unexpected concurrent outcome: {outcomes}')
+
+    def test_five_concurrent_discharge_calls_only_one_wins(self):
+        admit_patient(
+            bed_id=self.bed.id,
+            patient_reference='PAT-DIS-CONC',
+            idempotency_key='race-dis-001',
+            user=self.nurse,
+            profile=self.profile,
+        )
+
+        barrier = threading.Barrier(5)
+        lock = threading.Lock()
+        successes = []
+        conflicts = []
+        errors = []
+
+        def worker():
+            try:
+                barrier.wait(timeout=10)
+                discharge_bed(
+                    bed_id=self.bed.id,
+                    user=self.nurse,
+                    profile=self.profile,
+                )
+                with lock:
+                    successes.append(1)
+            except BedConflictError:
+                with lock:
+                    conflicts.append(1)
+            except Exception as exc:  # pragma: no cover - captured for assertion
+                with lock:
+                    errors.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=worker) for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=20)
+            self.assertFalse(t.is_alive())
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(successes), 1)
+        self.assertEqual(len(conflicts), 4)
+
+        self.bed.refresh_from_db()
+        self.assertEqual(self.bed.status, Bed.BedStatus.CLEANING)
+        adm = Admission.objects.get(bed=self.bed)
+        self.assertEqual(adm.status, Admission.Status.DISCHARGED)
+        self.assertIsNotNone(adm.discharged_at)
+        self.assertEqual(adm.discharged_by_id, self.nurse.id)
