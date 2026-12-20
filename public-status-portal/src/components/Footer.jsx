@@ -3,10 +3,10 @@ function Footer({ dataSource = 'fallback' }) {
   const isLoading = dataSource === 'loading'
 
   const badgeText = isLive
-    ? 'Live Bed Data · Preview OPD Tokens'
+    ? 'Live Bed & OPD Token Data'
     : isLoading
       ? 'Connecting to CareGrid Core API'
-      : 'Offline Demo Data'
+      : 'Offline Demo Bed Data'
 
   const badgeClass = isLive
     ? 'bg-success-subtle text-success-emphasis border border-success-subtle'
@@ -15,10 +15,10 @@ function Footer({ dataSource = 'fallback' }) {
       : 'bg-warning-subtle text-warning-emphasis border border-warning-subtle'
 
   const description = isLive
-    ? 'Hospital bed counts are fetched live from the CareGrid Core API (PostgreSQL). OPD token tracking uses preview data until the real-time queue service is connected.'
+    ? 'Hospital bed counts and OPD token status lookups are fetched live from the CareGrid Core API (PostgreSQL).'
     : isLoading
       ? 'Attempting to load real-time hospital bed availability from the CareGrid Core API.'
-      : 'The CareGrid Core API is currently unreachable, so bed counts and OPD token lookups are displaying offline demo data.'
+      : 'The CareGrid Core API is currently unreachable for bed counts, so offline demo bed data is shown. Live OPD token lookup reports unavailability honestly without mock fallback.'
 
   return (
     <footer className="bg-white border-top mt-auto py-4">

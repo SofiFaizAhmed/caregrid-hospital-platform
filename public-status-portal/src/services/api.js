@@ -4,6 +4,19 @@ const RAW_API_BASE_URL =
 const API_BASE_URL = RAW_API_BASE_URL.replace(/\/+$/, '')
 
 /**
+ * Structured error for public OPD token lookups so UI states distinguish
+ * 404, 429, network failures, and server errors without guessing from strings.
+ */
+export class TokenApiError extends Error {
+  constructor(code, message, status = null) {
+    super(message)
+    this.name = 'TokenApiError'
+    this.code = code
+    this.status = status
+  }
+}
+
+/**
  * Fetch live city-wide hospital bed availability from hospital-core-service.
  * Accepts an AbortSignal so callers can cancel in-flight requests cleanly.
  */
@@ -34,6 +47,86 @@ export async function fetchCityAvailability(signal) {
   ) {
     throw new Error(
       'CareGrid Core API returned an unexpected response format.'
+    )
+  }
+
+  return data
+}
+
+/**
+ * Fetch live zero-PII OPD token status by tracking code.
+ * Preserves AbortError cleanly for request cancellation.
+ */
+export async function fetchPublicTokenStatus(trackingCode, signal) {
+  const normalizedCode = String(trackingCode ?? '').trim().toUpperCase()
+  const url = `${API_BASE_URL}/api/core/public/tokens/${encodeURIComponent(normalizedCode)}`
+
+  let response
+  try {
+    response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+      },
+      signal,
+    })
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      throw error
+    }
+
+    throw new TokenApiError(
+      'network',
+      'Live token lookup is currently unavailable. Please check with the hospital reception desk.'
+    )
+  }
+
+  if (!response.ok) {
+    if (response.status === 404) {
+      throw new TokenApiError(
+        'not_found',
+        'Tracking code not found. Please check your receipt or ask the reception desk.',
+        404
+      )
+    }
+
+    if (response.status === 429) {
+      throw new TokenApiError(
+        'rate_limited',
+        'Too many lookup requests. Please wait a moment and try again.',
+        429
+      )
+    }
+
+    throw new TokenApiError(
+      'server',
+      'Live token lookup is currently unavailable. Please check with the hospital reception desk.',
+      response.status
+    )
+  }
+
+  let data
+  try {
+    data = await response.json()
+  } catch {
+    throw new TokenApiError(
+      'server',
+      'Live token lookup is currently unavailable. Please check with the hospital reception desk.',
+      response.status
+    )
+  }
+
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    typeof data.trackingCode !== 'string' ||
+    typeof data.displayNumber !== 'string' ||
+    typeof data.status !== 'string'
+  ) {
+    throw new TokenApiError(
+      'server',
+      'Live token lookup is currently unavailable. Please check with the hospital reception desk.',
+      response.status
     )
   }
 

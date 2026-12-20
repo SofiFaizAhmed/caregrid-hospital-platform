@@ -1,14 +1,22 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { fetchPublicTokenStatus, TokenApiError } from '../services/api.js'
+
+const POLL_INTERVAL_MS = 15_000
+const ACTIVE_POLL_STATUSES = new Set(['WAITING', 'CALLED', 'IN_CONSULTATION'])
+const TERMINAL_STATUSES = new Set(['COMPLETED', 'CANCELLED'])
+
+const DEMO_TRACKING_CODES = [
+  'CG-9Z3C-7M4K',
+  'CG-8D5F-2J7Q',
+  'CG-3R8N-5V6T',
+  'CG-6W2Y-4B9H',
+]
 
 const PRIORITY_META = {
-  ROUTINE: {
-    label: 'Routine',
+  NORMAL: {
+    label: 'Normal',
     badgeClass:
       'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle',
-  },
-  PRIORITY: {
-    label: 'Priority',
-    badgeClass: 'bg-info-subtle text-info-emphasis border-info-subtle',
   },
   URGENT: {
     label: 'Urgent',
@@ -25,68 +33,293 @@ const STATUS_META = {
     label: 'Waiting',
     badgeClass: 'bg-warning-subtle text-warning-emphasis border-warning-subtle',
   },
+  CALLED: {
+    label: 'Called',
+    badgeClass: 'bg-primary-subtle text-primary-emphasis border-primary-subtle',
+  },
   IN_CONSULTATION: {
     label: 'In Consultation',
     badgeClass: 'bg-success-subtle text-success-emphasis border-success-subtle',
+  },
+  TEMPORARILY_UNAVAILABLE: {
+    label: 'Temporarily Unavailable',
+    badgeClass: 'bg-warning-subtle text-warning-emphasis border-warning-subtle',
   },
   COMPLETED: {
     label: 'Completed',
     badgeClass:
       'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle',
   },
+  CANCELLED: {
+    label: 'Cancelled',
+    badgeClass: 'bg-danger-subtle text-danger-emphasis border-danger-subtle',
+  },
 }
 
-const PREDICTION_LABELS = {
-  MMC_MODEL: 'M/M/c Queue Model',
-  ML_ENSEMBLE: 'ML Estimate',
-  QUEUE_LIVE: 'Live Queue Feed',
+function getPositionMessage(token) {
+  if (token.status === 'WAITING') {
+    const count = Number(token.patientsAhead ?? 0)
+    if (count === 0) {
+      return '0 patients ahead — you are next in line'
+    }
+    return `${count} ${count === 1 ? 'patient' : 'patients'} ahead`
+  }
+
+  if (token.status === 'CALLED' || token.status === 'IN_CONSULTATION') {
+    return "It's your turn — please proceed to the consultation desk"
+  }
+
+  if (token.status === 'TEMPORARILY_UNAVAILABLE') {
+    return 'Temporarily unavailable — please check with the reception desk'
+  }
+
+  if (token.status === 'COMPLETED') {
+    return 'Visit completed'
+  }
+
+  if (token.status === 'CANCELLED') {
+    return 'Visit cancelled'
+  }
+
+  return 'Status unavailable — please check with the reception desk'
 }
 
-function TokenTracker({ tokens = [] }) {
+function formatLocalTime(isoTimestamp) {
+  if (!isoTimestamp) {
+    return 'Unavailable'
+  }
+  return new Date(isoTimestamp).toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
+}
+
+function TokenTracker() {
   const [tokenInput, setTokenInput] = useState('')
-  const [errorMessage, setErrorMessage] = useState('')
-  // Store only the queried token code so updates to props.tokens always reflect live.
+  const [inputError, setInputError] = useState('')
   const [activeQuery, setActiveQuery] = useState('')
+  const [token, setToken] = useState(null)
+  const [lastLiveAt, setLastLiveAt] = useState(null)
+  const [connectionState, setConnectionState] = useState('idle')
+  const [errorInfo, setErrorInfo] = useState(null)
+  const [isRefreshing, setIsRefreshing] = useState(false)
 
-  const matchedToken = activeQuery
-    ? (tokens.find(
-        (token) => token.tokenCode.toUpperCase() === activeQuery
-      ) ?? null)
-    : null
+  const inFlightControllerRef = useRef(null)
+  const hasLiveTokenRef = useRef(false)
+  const activeQueryRef = useRef('')
 
-  const activeTokenCode = matchedToken ? matchedToken.tokenCode : null
+  useEffect(() => {
+    hasLiveTokenRef.current = Boolean(token)
+  }, [token])
 
-  function submitQuery(rawCode) {
+  useEffect(() => {
+    activeQueryRef.current = activeQuery
+  }, [activeQuery])
+
+  const abortInFlight = useCallback(() => {
+    if (inFlightControllerRef.current) {
+      inFlightControllerRef.current.abort()
+      inFlightControllerRef.current = null
+    }
+  }, [])
+
+  const fetchToken = useCallback(
+    async (code, { isBackground = false } = {}) => {
+      abortInFlight()
+      const controller = new AbortController()
+      inFlightControllerRef.current = controller
+
+      if (isBackground) {
+        setIsRefreshing(true)
+      } else {
+        setConnectionState('loading')
+        setErrorInfo(null)
+      }
+
+      try {
+        const data = await fetchPublicTokenStatus(code, controller.signal)
+        if (controller.signal.aborted || activeQueryRef.current !== code) {
+          return
+        }
+
+        setToken(data)
+        hasLiveTokenRef.current = true
+        setLastLiveAt(new Date().toISOString())
+        setConnectionState('live')
+        setErrorInfo(null)
+      } catch (error) {
+        if (
+          error?.name === 'AbortError' ||
+          controller.signal.aborted ||
+          activeQueryRef.current !== code
+        ) {
+          return
+        }
+
+        const errorCode =
+          error instanceof TokenApiError ? error.code : 'network'
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Live token lookup is currently unavailable. Please check with the hospital reception desk.'
+
+        if (errorCode === 'not_found') {
+          setToken(null)
+          hasLiveTokenRef.current = false
+          setLastLiveAt(null)
+          setConnectionState('error')
+          setErrorInfo({ code: errorCode, message })
+          return
+        }
+
+        if (hasLiveTokenRef.current) {
+          setConnectionState('stale')
+          setErrorInfo({ code: errorCode, message })
+          return
+        }
+
+        setConnectionState('error')
+        setErrorInfo({ code: errorCode, message })
+      } finally {
+        if (inFlightControllerRef.current === controller) {
+          inFlightControllerRef.current = null
+        }
+        if (!controller.signal.aborted) {
+          setIsRefreshing(false)
+        }
+      }
+    },
+    [abortInFlight]
+  )
+
+  useEffect(() => {
+    return () => {
+      abortInFlight()
+    }
+  }, [abortInFlight])
+
+  const shouldPoll = Boolean(
+    activeQuery &&
+      token &&
+      ACTIVE_POLL_STATUSES.has(token.status) &&
+      connectionState !== 'error'
+  )
+
+  useEffect(() => {
+    if (!shouldPoll) {
+      return undefined
+    }
+
+    let intervalId = null
+
+    function startInterval() {
+      if (intervalId !== null || document.hidden) {
+        return
+      }
+      intervalId = window.setInterval(() => {
+        fetchToken(activeQuery, { isBackground: true })
+      }, POLL_INTERVAL_MS)
+    }
+
+    function stopInterval() {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId)
+        intervalId = null
+      }
+    }
+
+    function handleVisibilityChange() {
+      if (document.hidden) {
+        stopInterval()
+      } else {
+        fetchToken(activeQuery, { isBackground: true })
+        startInterval()
+      }
+    }
+
+    startInterval()
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    return () => {
+      stopInterval()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [shouldPoll, activeQuery, fetchToken])
+
+  function startLookup(rawCode) {
     const normalizedCode = rawCode.trim().toUpperCase()
 
     if (!normalizedCode) {
+      abortInFlight()
+      activeQueryRef.current = ''
+      hasLiveTokenRef.current = false
       setActiveQuery('')
-      setErrorMessage(
-        'Please enter a token code (for example, OPD-104) before checking status.'
+      setToken(null)
+      setLastLiveAt(null)
+      setConnectionState('idle')
+      setErrorInfo(null)
+      setInputError(
+        'Please enter a tracking code (for example, CG-9Z3C-7M4K) before checking status.'
       )
       return
     }
 
-    setErrorMessage('')
+    const isSameQuery = normalizedCode === activeQueryRef.current
+    setInputError('')
+    setTokenInput(normalizedCode)
+    activeQueryRef.current = normalizedCode
     setActiveQuery(normalizedCode)
+
+    if (!isSameQuery) {
+      setToken(null)
+      hasLiveTokenRef.current = false
+      setLastLiveAt(null)
+    }
+
+    fetchToken(normalizedCode, { isBackground: isSameQuery && hasLiveTokenRef.current })
   }
 
   function handleSubmit(event) {
     event.preventDefault()
-    submitQuery(tokenInput)
+    startLookup(tokenInput)
   }
 
   function handleSampleClick(code) {
-    setTokenInput(code)
-    submitQuery(code)
+    startLookup(code)
   }
 
   function handleInputChange(event) {
     setTokenInput(event.target.value)
-    if (errorMessage) {
-      setErrorMessage('')
+    if (inputError) {
+      setInputError('')
     }
   }
+
+  function handleClear() {
+    abortInFlight()
+    activeQueryRef.current = ''
+    hasLiveTokenRef.current = false
+    setTokenInput('')
+    setInputError('')
+    setActiveQuery('')
+    setToken(null)
+    setLastLiveAt(null)
+    setConnectionState('idle')
+    setErrorInfo(null)
+    setIsRefreshing(false)
+  }
+
+  function handleManualRefresh() {
+    if (!activeQuery) {
+      return
+    }
+    fetchToken(activeQuery, { isBackground: Boolean(token) })
+  }
+
+  const isLoading = connectionState === 'loading'
+  const isStale = connectionState === 'stale'
+  const showClear = Boolean(tokenInput || activeQuery)
 
   return (
     <section className="mb-4" aria-labelledby="token-tracker-heading">
@@ -96,8 +329,8 @@ function TokenTracker({ tokens = [] }) {
             Track Your OPD Token
           </h2>
           <p className="text-secondary small mb-0">
-            Enter your anonymous token code to view queue position and estimated
-            wait time. No personal details are displayed.
+            Enter your private receipt tracking code to view live queue status.
+            No personal details are displayed.
           </p>
         </div>
 
@@ -108,79 +341,149 @@ function TokenTracker({ tokens = [] }) {
                 htmlFor="opd-token-input"
                 className="form-label small fw-semibold text-dark mb-1"
               >
-                OPD Token Code
+                OPD Tracking Code
               </label>
               <input
                 id="opd-token-input"
                 type="text"
                 className="form-control"
-                placeholder="e.g. OPD-104"
+                placeholder="e.g. CG-9Z3C-7M4K"
                 value={tokenInput}
                 onChange={handleInputChange}
                 autoComplete="off"
-                aria-invalid={Boolean(errorMessage)}
-                aria-describedby={errorMessage ? 'token-input-error' : undefined}
+                aria-invalid={Boolean(inputError)}
+                aria-describedby={inputError ? 'token-input-error' : undefined}
               />
             </div>
 
-            <div className="col-12 col-sm-4 col-md-auto">
+            <div className="col-12 col-sm-4 col-md-auto d-flex gap-2">
               <button
                 type="submit"
-                className="btn btn-primary fw-semibold w-100 px-4"
+                className="btn btn-primary fw-semibold flex-grow-1 flex-md-grow-0 px-4"
+                disabled={isLoading}
               >
-                Check Status
+                {isLoading ? 'Checking…' : 'Check Status'}
               </button>
+              {showClear && (
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary"
+                  onClick={handleClear}
+                >
+                  Clear
+                </button>
+              )}
             </div>
           </div>
         </form>
 
-        {tokens.length > 0 && (
-          <div className="d-flex flex-wrap align-items-center gap-2 mt-3">
-            <span className="small text-secondary">Try sample tokens:</span>
-            {tokens.map((token) => {
-              const isSelected = activeTokenCode === token.tokenCode
-              return (
-                <button
-                  key={token.tokenCode}
-                  type="button"
-                  className={`btn btn-sm rounded-pill ${
-                    isSelected ? 'btn-primary' : 'btn-outline-secondary'
-                  }`}
-                  aria-pressed={isSelected}
-                  onClick={() => handleSampleClick(token.tokenCode)}
-                >
-                  {token.tokenCode}
-                </button>
-              )
-            })}
-          </div>
-        )}
+        <div className="d-flex flex-wrap align-items-center gap-2 mt-3">
+          <span className="small text-secondary fw-semibold">
+            Sample Demo Tracking Codes:
+          </span>
+          {DEMO_TRACKING_CODES.map((code) => {
+            const isSelected = activeQuery === code && Boolean(token)
+            return (
+              <button
+                key={code}
+                type="button"
+                className={`btn btn-sm rounded-pill ${
+                  isSelected ? 'btn-primary' : 'btn-outline-secondary'
+                }`}
+                aria-pressed={isSelected}
+                onClick={() => handleSampleClick(code)}
+              >
+                {code}
+              </button>
+            )
+          })}
+        </div>
 
-        {errorMessage && (
+        {inputError && (
           <div
             id="token-input-error"
             className="alert alert-warning mt-3 mb-0 py-2 px-3 small"
             role="alert"
           >
-            {errorMessage}
+            {inputError}
           </div>
         )}
 
-        {activeQuery && !matchedToken && (
+        {isLoading && (
+          <div
+            className="card bg-light border mt-3 p-3 d-flex flex-row align-items-center gap-3"
+            role="status"
+            aria-live="polite"
+          >
+            <div
+              className="spinner-border spinner-border-sm text-primary flex-shrink-0"
+              aria-hidden="true"
+            />
+            <span className="small text-secondary">
+              Fetching live status for <strong>{activeQuery}</strong>…
+            </span>
+          </div>
+        )}
+
+        {connectionState === 'error' && errorInfo && (
           <div className="alert alert-warning mt-3 mb-0" role="alert">
             <p className="fw-semibold mb-1">
-              Token <code>{activeQuery}</code> not found
+              {errorInfo.code === 'not_found'
+                ? 'Tracking code not found'
+                : errorInfo.code === 'rate_limited'
+                  ? 'Lookup temporarily rate-limited'
+                  : 'Live token lookup unavailable'}
             </p>
-            <p className="small mb-0">
-              Please double-check the code on your OPD slip or tap one of the
-              sample tokens above.
-            </p>
+            <p className="small mb-2">{errorInfo.message}</p>
+            {errorInfo.code !== 'not_found' && (
+              <button
+                type="button"
+                className="btn btn-sm btn-warning fw-semibold"
+                onClick={handleManualRefresh}
+                disabled={isRefreshing}
+              >
+                {isRefreshing ? 'Retrying…' : 'Retry Now'}
+              </button>
+            )}
           </div>
         )}
 
-        {matchedToken && (
+        {token && (
           <div className="mt-3" aria-live="polite">
-            <TokenResultCard token={matchedToken} />
+            {isStale && (
+              <div
+                className="alert alert-warning d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-3"
+                role="alert"
+              >
+                <div className="small">
+                  <strong className="d-block">
+                    Stale Data — Unable to reach server (last live update:{' '}
+                    {formatLocalTime(lastLiveAt)})
+                  </strong>
+                  <span>
+                    {errorInfo?.code === 'rate_limited'
+                      ? errorInfo.message
+                      : 'Showing your last confirmed queue status while retrying automatically.'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-warning fw-semibold flex-shrink-0"
+                  onClick={handleManualRefresh}
+                  disabled={isRefreshing}
+                >
+                  {isRefreshing ? 'Retrying…' : 'Retry Now'}
+                </button>
+              </div>
+            )}
+
+            <TokenResultCard
+              token={token}
+              lastLiveAt={lastLiveAt}
+              isStale={isStale}
+              isRefreshing={isRefreshing}
+              onRefresh={handleManualRefresh}
+            />
           </div>
         )}
       </div>
@@ -188,9 +491,15 @@ function TokenTracker({ tokens = [] }) {
   )
 }
 
-function TokenResultCard({ token }) {
-  const priorityMeta = PRIORITY_META[token.priorityLevel] ?? {
-    label: token.priorityLevel,
+function TokenResultCard({
+  token,
+  lastLiveAt,
+  isStale,
+  isRefreshing,
+  onRefresh,
+}) {
+  const priorityMeta = PRIORITY_META[token.priority] ?? {
+    label: token.priority,
     badgeClass:
       'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle',
   }
@@ -199,24 +508,65 @@ function TokenResultCard({ token }) {
     badgeClass:
       'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle',
   }
-  const predictionLabel =
-    PREDICTION_LABELS[token.predictionSource] ?? 'ML Estimate'
 
-  const formattedTime = new Date(token.lastUpdated).toLocaleTimeString(
-    undefined,
-    { hour: '2-digit', minute: '2-digit', second: '2-digit' }
-  )
+  const isTerminal = TERMINAL_STATUSES.has(token.status)
+  const isActivePolling = ACTIVE_POLL_STATUSES.has(token.status)
+  const positionText = getPositionMessage(token)
+
+  const liveBadgeText = isStale
+    ? 'Stale Data'
+    : isTerminal
+      ? 'Live • Visit Closed'
+      : isActivePolling
+        ? 'Live • Auto-refreshing every 15s'
+        : 'Live • Check reception'
+
+  const liveBadgeClass = isStale
+    ? 'bg-warning-subtle text-warning-emphasis border-warning-subtle'
+    : isTerminal
+      ? 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle'
+      : 'bg-success-subtle text-success-emphasis border-success-subtle'
 
   return (
     <article
-      className="card bg-light border border-primary-subtle"
-      aria-label={`Queue status for token ${token.tokenCode}`}
+      className={`card bg-light border ${
+        isStale ? 'border-warning-subtle' : 'border-primary-subtle'
+      }`}
+      aria-label={`Queue status for token ${token.displayNumber}`}
     >
-      <div className="card-body">
-        <div className="d-flex flex-wrap align-items-start justify-content-between gap-2 mb-3">
+      <div className="card-body d-flex flex-column gap-3">
+        <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 pb-2 border-bottom">
+          <div className="d-flex flex-wrap align-items-center gap-2">
+            <span className={`badge rounded-pill border ${liveBadgeClass}`}>
+              {liveBadgeText}
+            </span>
+            <span className="small text-secondary">
+              Last updated:{' '}
+              <strong className="text-dark">
+                {formatLocalTime(lastLiveAt)}
+              </strong>
+            </span>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-sm btn-outline-primary fw-semibold"
+            onClick={onRefresh}
+            disabled={isRefreshing}
+          >
+            {isRefreshing ? 'Refreshing…' : 'Refresh Now'}
+          </button>
+        </div>
+
+        <div className="d-flex flex-wrap align-items-start justify-content-between gap-2">
           <div>
-            <p className="text-secondary small mb-0">Token Code</p>
-            <h3 className="h5 fw-bold text-dark mb-0">{token.tokenCode}</h3>
+            <p className="text-secondary small mb-0">Display Token</p>
+            <h3 className="h4 fw-bold text-dark mb-1">
+              {token.displayNumber}
+            </h3>
+            <p className="text-secondary small mb-0">
+              Tracking code: <code>{token.trackingCode}</code>
+            </p>
             <p className="text-secondary small mb-0">
               {token.hospitalName} &middot; {token.department}
             </p>
@@ -236,35 +586,14 @@ function TokenResultCard({ token }) {
           </div>
         </div>
 
-        <div className="row g-3">
-          <div className="col-6 col-md-3">
-            <p className="text-secondary small mb-0">Patients Ahead</p>
-            <p className="fs-5 fw-bold text-dark mb-0">{token.patientsAhead}</p>
-          </div>
-
-          <div className="col-6 col-md-3">
-            <p className="text-secondary small mb-0">Estimated Wait</p>
-            <p className="fs-5 fw-bold text-dark mb-0">
-              {token.estimatedWaitMins === 0
-                ? 'Now'
-                : `${token.estimatedWaitMins} mins`}
-            </p>
-          </div>
-
-          <div className="col-6 col-md-3">
-            <p className="text-secondary small mb-0">Prediction Source</p>
-            <p className="small fw-semibold text-dark mb-0 mt-1">
-              {predictionLabel}
-            </p>
-          </div>
-
-          <div className="col-6 col-md-3">
-            <p className="text-secondary small mb-0">Updated</p>
-            <p className="small fw-semibold text-dark mb-0 mt-1">
-              {formattedTime}
-            </p>
-          </div>
+        <div className="bg-white border rounded-2 p-3">
+          <p className="text-secondary small mb-1">Queue Position</p>
+          <p className="fs-6 fw-bold text-dark mb-0">{positionText}</p>
         </div>
+
+        {token.notice && (
+          <p className="text-secondary small mb-0">{token.notice}</p>
+        )}
       </div>
     </article>
   )

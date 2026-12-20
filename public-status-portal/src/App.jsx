@@ -4,7 +4,7 @@ import SummaryBar from './components/SummaryBar.jsx'
 import TokenTracker from './components/TokenTracker.jsx'
 import HospitalList from './components/HospitalList.jsx'
 import Footer from './components/Footer.jsx'
-import { cityAvailability, mockTokens } from './data/mockData.js'
+import { cityAvailability } from './data/mockData.js'
 import { fetchCityAvailability } from './services/api.js'
 import { deriveHospitalStatus } from './utils/bedStatus.js'
 
@@ -20,10 +20,6 @@ function getFallbackHospitals() {
   }))
 }
 
-function getInitialTokens() {
-  return mockTokens.map((token) => ({ ...token }))
-}
-
 function clampBedCount(value, total) {
   return Math.min(total, Math.max(0, value))
 }
@@ -34,7 +30,6 @@ function randomDelta(maxStep) {
 
 function App() {
   const [hospitals, setHospitals] = useState([])
-  const [tokens, setTokens] = useState(getInitialTokens)
   const [updatedAt, setUpdatedAt] = useState(null)
   const [dataSource, setDataSource] = useState('loading')
   const [isRefreshing, setIsRefreshing] = useState(false)
@@ -141,45 +136,12 @@ function App() {
       })
     )
 
-    setTokens((prevTokens) =>
-      prevTokens.map((token) => {
-        if (token.status === 'WAITING') {
-          const nextPatientsAhead = Math.max(0, token.patientsAhead - 1)
-          const nextWaitMins =
-            nextPatientsAhead === 0
-              ? 0
-              : Math.max(0, token.estimatedWaitMins - 6)
-
-          return {
-            ...token,
-            patientsAhead: nextPatientsAhead,
-            estimatedWaitMins: nextWaitMins,
-            status: nextPatientsAhead === 0 ? 'IN_CONSULTATION' : 'WAITING',
-            lastUpdated: nowIso,
-          }
-        }
-
-        if (token.status === 'IN_CONSULTATION') {
-          return {
-            ...token,
-            status: 'COMPLETED',
-            patientsAhead: 0,
-            estimatedWaitMins: 0,
-            lastUpdated: nowIso,
-          }
-        }
-
-        return token
-      })
-    )
-
     setUpdatedAt(nowIso)
     setUpdateCount((count) => count + 1)
   }
 
   function handleResetDemoData() {
     setHospitals(getFallbackHospitals())
-    setTokens(getInitialTokens())
     setUpdatedAt(cityAvailability.updatedAt)
     setUpdateCount(0)
   }
@@ -202,7 +164,7 @@ function App() {
               Live City Hospital Availability
             </h1>
             <p className="text-secondary small mb-0">
-              Anonymous real-time bed counts and estimated OPD wait times across
+              Anonymous real-time bed counts and live OPD queue tracking across
               participating hospitals.
             </p>
           </div>
@@ -304,14 +266,7 @@ function App() {
           <>
             <SummaryBar hospitals={hospitals} />
 
-            <p className="text-secondary small mb-2">
-              <span className="badge rounded-pill bg-light text-secondary border me-2">
-                Preview Data
-              </span>
-              OPD token lookup uses sample queue tokens until the real-time
-              queue service connects in Milestone 3.
-            </p>
-            <TokenTracker tokens={tokens} />
+            <TokenTracker />
 
             <HospitalList hospitals={hospitals} />
           </>
