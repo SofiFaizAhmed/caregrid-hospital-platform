@@ -9,6 +9,8 @@ const initialState = {
   status: 'idle',
   error: null,
   errorType: null,
+  // Monotonic epoch incremented on every auth boundary so stale async work is ignored.
+  sessionId: 0,
 }
 
 export const loginAndLoadProfile = createAsyncThunk(
@@ -43,10 +45,20 @@ const authSlice = createSlice({
   name: 'auth',
   initialState,
   reducers: {
-    logout() {
-      return initialState
+    logout(state) {
+      const nextSessionId = state.sessionId + 1
+      return {
+        ...initialState,
+        sessionId: nextSessionId,
+      }
     },
     setTokens(state, action) {
+      if (
+        action.payload?.expectedSessionId !== undefined &&
+        action.payload.expectedSessionId !== state.sessionId
+      ) {
+        return
+      }
       if (action.payload?.accessToken) {
         state.accessToken = action.payload.accessToken
       }
@@ -55,13 +67,24 @@ const authSlice = createSlice({
       }
     },
     expireSession(state, action) {
+      const payload =
+        typeof action.payload === 'string'
+          ? { message: action.payload }
+          : action.payload || {}
+      if (
+        payload.expectedSessionId !== undefined &&
+        payload.expectedSessionId !== state.sessionId
+      ) {
+        return
+      }
       state.accessToken = null
       state.refreshToken = null
       state.user = null
       state.status = 'error'
       state.error =
-        action.payload || 'Your session expired. Please sign in again.'
+        payload.message || 'Your session expired. Please sign in again.'
       state.errorType = 'expired'
+      state.sessionId += 1
     },
     lockSession(state, action) {
       state.accessToken = null
@@ -72,6 +95,7 @@ const authSlice = createSlice({
         action.payload ||
         'Workstation locked due to inactivity. Please sign in to continue.'
       state.errorType = 'locked'
+      state.sessionId += 1
     },
     clearAuthError(state) {
       state.error = null
@@ -95,6 +119,7 @@ const authSlice = createSlice({
         state.user = action.payload.user
         state.error = null
         state.errorType = null
+        state.sessionId += 1
       })
       .addCase(loginAndLoadProfile.rejected, (state, action) => {
         state.status = 'error'

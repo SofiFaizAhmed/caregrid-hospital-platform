@@ -11,7 +11,12 @@ import {
   updateHospitalPublicVisibility,
 } from '../services/api.js'
 import { executeWithAuthRefresh } from './authRefresh.js'
-import { expireSession, lockSession, logout } from './authSlice.js'
+import {
+  expireSession,
+  lockSession,
+  loginAndLoadProfile,
+  logout,
+} from './authSlice.js'
 
 const initialState = {
   hospitalData: null, // { hospitalCode, beds: [...] }
@@ -28,16 +33,47 @@ const initialState = {
   actionFeedback: null, // { type: 'success' | 'conflict' | 'error', message: string } | null
 }
 
+function isStaleSessionError(error, getState, requestSessionId) {
+  return (
+    error?.name === 'StaleSessionError' ||
+    getState().auth.sessionId !== requestSessionId
+  )
+}
+
+function resyncHospitalBedsOnConflict(error, getState, dispatch, requestSessionId) {
+  if (error.status !== 409) {
+    return
+  }
+  const state = getState()
+  if (state.auth.sessionId !== requestSessionId) {
+    return
+  }
+  const hospitalCode =
+    state.beds.hospitalData?.hospitalCode || state.auth.user?.hospitalCode
+  if (hospitalCode) {
+    dispatch(loadHospitalBeds(hospitalCode))
+  }
+}
+
 export const loadHospitalBeds = createAsyncThunk(
   'beds/loadHospitalBeds',
   async (hospitalCode, { getState, dispatch, signal, rejectWithValue }) => {
+    const requestSessionId = getState().auth.sessionId
     try {
-      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
-        fetchHospitalBeds(hospitalCode, token, signal)
+      const data = await executeWithAuthRefresh(
+        { getState, dispatch },
+        (token) => fetchHospitalBeds(hospitalCode, token, signal)
       )
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      return data
     } catch (error) {
       if (error?.name === 'AbortError' || signal.aborted) {
         throw error
+      }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
       }
       if (error instanceof ApiError) {
         return rejectWithValue(error.message)
@@ -49,12 +85,20 @@ export const loadHospitalBeds = createAsyncThunk(
 
 export const loadCityOverview = createAsyncThunk(
   'beds/loadCityOverview',
-  async (_, { signal, rejectWithValue }) => {
+  async (_, { getState, signal, rejectWithValue }) => {
+    const requestSessionId = getState().auth.sessionId
     try {
-      return await fetchCityAvailability(signal)
+      const data = await fetchCityAvailability(signal)
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      return data
     } catch (error) {
       if (error?.name === 'AbortError' || signal.aborted) {
         throw error
+      }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
       }
       if (error instanceof ApiError) {
         return rejectWithValue(error.message)
@@ -67,24 +111,25 @@ export const loadCityOverview = createAsyncThunk(
 export const holdBed = createAsyncThunk(
   'beds/holdBed',
   async (bedId, { getState, dispatch, rejectWithValue }) => {
+    const requestSessionId = getState().auth.sessionId
     try {
-      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
-        holdHospitalBed(bedId, token)
+      const data = await executeWithAuthRefresh(
+        { getState, dispatch },
+        (token) => holdHospitalBed(bedId, token)
       )
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      return data
     } catch (error) {
       if (error?.name === 'AbortError') {
         throw error
       }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
+      }
       if (error instanceof ApiError) {
-        if (error.status === 409) {
-          const state = getState()
-          const hospitalCode =
-            state.beds.hospitalData?.hospitalCode ||
-            state.auth.user?.hospitalCode
-          if (hospitalCode) {
-            dispatch(loadHospitalBeds(hospitalCode))
-          }
-        }
+        resyncHospitalBedsOnConflict(error, getState, dispatch, requestSessionId)
         return rejectWithValue({
           status: error.status,
           type: error.type,
@@ -107,30 +152,32 @@ export const admitPatientThunk = createAsyncThunk(
     { bedId, patientReference, idempotencyKey },
     { getState, dispatch, rejectWithValue }
   ) => {
+    const requestSessionId = getState().auth.sessionId
     try {
       // Retry on 401 closes over the exact same idempotencyKey for safe deduplication.
-      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
-        admitPatient({
-          bedId,
-          patientReference,
-          idempotencyKey,
-          accessToken: token,
-        })
+      const data = await executeWithAuthRefresh(
+        { getState, dispatch },
+        (token) =>
+          admitPatient({
+            bedId,
+            patientReference,
+            idempotencyKey,
+            accessToken: token,
+          })
       )
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      return data
     } catch (error) {
       if (error?.name === 'AbortError') {
         throw error
       }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
+      }
       if (error instanceof ApiError) {
-        if (error.status === 409) {
-          const state = getState()
-          const hospitalCode =
-            state.beds.hospitalData?.hospitalCode ||
-            state.auth.user?.hospitalCode
-          if (hospitalCode) {
-            dispatch(loadHospitalBeds(hospitalCode))
-          }
-        }
+        resyncHospitalBedsOnConflict(error, getState, dispatch, requestSessionId)
         return rejectWithValue({
           status: error.status,
           type: error.type,
@@ -147,30 +194,28 @@ export const admitPatientThunk = createAsyncThunk(
   }
 )
 
-function resyncHospitalBedsOnConflict(error, getState, dispatch) {
-  if (error.status === 409) {
-    const state = getState()
-    const hospitalCode =
-      state.beds.hospitalData?.hospitalCode || state.auth.user?.hospitalCode
-    if (hospitalCode) {
-      dispatch(loadHospitalBeds(hospitalCode))
-    }
-  }
-}
-
 export const releaseBedHoldThunk = createAsyncThunk(
   'beds/releaseBedHold',
   async (bedId, { getState, dispatch, rejectWithValue }) => {
+    const requestSessionId = getState().auth.sessionId
     try {
-      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
-        releaseBedHold(bedId, token)
+      const data = await executeWithAuthRefresh(
+        { getState, dispatch },
+        (token) => releaseBedHold(bedId, token)
       )
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      return data
     } catch (error) {
       if (error?.name === 'AbortError') {
         throw error
       }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
+      }
       if (error instanceof ApiError) {
-        resyncHospitalBedsOnConflict(error, getState, dispatch)
+        resyncHospitalBedsOnConflict(error, getState, dispatch, requestSessionId)
         return rejectWithValue({
           status: error.status,
           type: error.type,
@@ -197,22 +242,32 @@ export const dischargeBedThunk = createAsyncThunk(
     },
     { getState, dispatch, rejectWithValue }
   ) => {
+    const requestSessionId = getState().auth.sessionId
     try {
-      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
-        dischargeBed({
-          bedId,
-          expectedBedVersion,
-          admissionId,
-          noActiveAdmissionConfirmed,
-          accessToken: token,
-        })
+      const data = await executeWithAuthRefresh(
+        { getState, dispatch },
+        (token) =>
+          dischargeBed({
+            bedId,
+            expectedBedVersion,
+            admissionId,
+            noActiveAdmissionConfirmed,
+            accessToken: token,
+          })
       )
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      return data
     } catch (error) {
       if (error?.name === 'AbortError') {
         throw error
       }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
+      }
       if (error instanceof ApiError) {
-        resyncHospitalBedsOnConflict(error, getState, dispatch)
+        resyncHospitalBedsOnConflict(error, getState, dispatch, requestSessionId)
         return rejectWithValue({
           status: error.status,
           type: error.type,
@@ -234,21 +289,31 @@ export const markBedReadyThunk = createAsyncThunk(
     { bedId, cleaningConfirmed, staffAndEquipmentReady },
     { getState, dispatch, rejectWithValue }
   ) => {
+    const requestSessionId = getState().auth.sessionId
     try {
-      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
-        markBedReady({
-          bedId,
-          cleaningConfirmed,
-          staffAndEquipmentReady,
-          accessToken: token,
-        })
+      const data = await executeWithAuthRefresh(
+        { getState, dispatch },
+        (token) =>
+          markBedReady({
+            bedId,
+            cleaningConfirmed,
+            staffAndEquipmentReady,
+            accessToken: token,
+          })
       )
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      return data
     } catch (error) {
       if (error?.name === 'AbortError') {
         throw error
       }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
+      }
       if (error instanceof ApiError) {
-        resyncHospitalBedsOnConflict(error, getState, dispatch)
+        resyncHospitalBedsOnConflict(error, getState, dispatch, requestSessionId)
         return rejectWithValue({
           status: error.status,
           type: error.type,
@@ -270,18 +335,28 @@ export const togglePublicVisibilityThunk = createAsyncThunk(
     { hospitalCode, paused, reason = '' },
     { getState, dispatch, rejectWithValue }
   ) => {
+    const requestSessionId = getState().auth.sessionId
     try {
-      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
-        updateHospitalPublicVisibility({
-          hospitalCode,
-          paused,
-          reason,
-          accessToken: token,
-        })
+      const data = await executeWithAuthRefresh(
+        { getState, dispatch },
+        (token) =>
+          updateHospitalPublicVisibility({
+            hospitalCode,
+            paused,
+            reason,
+            accessToken: token,
+          })
       )
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      return data
     } catch (error) {
       if (error?.name === 'AbortError') {
         throw error
+      }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
       }
       if (error instanceof ApiError) {
         return rejectWithValue({
@@ -299,6 +374,10 @@ export const togglePublicVisibilityThunk = createAsyncThunk(
   }
 )
 
+function shouldIgnoreRejected(action) {
+  return Boolean(action.meta.aborted || action.payload?.staleSession)
+}
+
 const bedsSlice = createSlice({
   name: 'beds',
   initialState,
@@ -309,7 +388,8 @@ const bedsSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
-      // Multi-tenant hygiene: clear all hospital/city records immediately on sign-out or expiry.
+      // Multi-tenant hygiene: wipe all bed/city records on every session transition.
+      .addCase(loginAndLoadProfile.fulfilled, () => initialState)
       .addCase(logout, () => initialState)
       .addCase(expireSession, () => initialState)
       .addCase(lockSession, () => initialState)
@@ -326,7 +406,7 @@ const bedsSlice = createSlice({
         state.lastUpdated = new Date().toISOString()
       })
       .addCase(loadHospitalBeds.rejected, (state, action) => {
-        if (action.meta.aborted) {
+        if (shouldIgnoreRejected(action)) {
           return
         }
         state.status = 'failed'
@@ -345,7 +425,7 @@ const bedsSlice = createSlice({
         state.lastUpdated = action.payload.updatedAt
       })
       .addCase(loadCityOverview.rejected, (state, action) => {
-        if (action.meta.aborted) {
+        if (shouldIgnoreRejected(action)) {
           return
         }
         state.status = 'failed'
@@ -379,6 +459,9 @@ const bedsSlice = createSlice({
         }
       })
       .addCase(holdBed.rejected, (state, action) => {
+        if (shouldIgnoreRejected(action)) {
+          return
+        }
         state.holdingBedId = null
         const status = action.payload?.status
         const detail = action.payload?.message
@@ -429,6 +512,9 @@ const bedsSlice = createSlice({
         }
       })
       .addCase(admitPatientThunk.rejected, (state, action) => {
+        if (shouldIgnoreRejected(action)) {
+          return
+        }
         state.admittingBedId = null
         const status = action.payload?.status
         const detail = action.payload?.message
@@ -471,6 +557,9 @@ const bedsSlice = createSlice({
         }
       })
       .addCase(releaseBedHoldThunk.rejected, (state, action) => {
+        if (shouldIgnoreRejected(action)) {
+          return
+        }
         state.releasingBedId = null
         const status = action.payload?.status
         const detail = action.payload?.message
@@ -516,6 +605,9 @@ const bedsSlice = createSlice({
         }
       })
       .addCase(dischargeBedThunk.rejected, (state, action) => {
+        if (shouldIgnoreRejected(action)) {
+          return
+        }
         state.dischargingBedId = null
         const status = action.payload?.status
         const detail = action.payload?.message
@@ -553,6 +645,9 @@ const bedsSlice = createSlice({
         }
       })
       .addCase(markBedReadyThunk.rejected, (state, action) => {
+        if (shouldIgnoreRejected(action)) {
+          return
+        }
         state.markingReadyBedId = null
         const status = action.payload?.status
         const detail = action.payload?.message
@@ -586,6 +681,9 @@ const bedsSlice = createSlice({
         }
       })
       .addCase(togglePublicVisibilityThunk.rejected, (state, action) => {
+        if (shouldIgnoreRejected(action)) {
+          return
+        }
         state.isUpdatingVisibility = false
         state.actionFeedback = {
           type: 'error',

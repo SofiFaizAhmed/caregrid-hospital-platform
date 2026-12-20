@@ -8,7 +8,12 @@ import {
   updateOpdToken,
 } from '../services/api.js'
 import { executeWithAuthRefresh } from './authRefresh.js'
-import { expireSession, lockSession, logout } from './authSlice.js'
+import {
+  expireSession,
+  lockSession,
+  loginAndLoadProfile,
+  logout,
+} from './authSlice.js'
 
 const initialState = {
   hospitalCode: null,
@@ -28,9 +33,19 @@ const initialState = {
   lastUpdated: null,
 }
 
-function resyncQueueState(dispatch, getState, queueId) {
-  const hospitalCode =
-    getState().opd.hospitalCode || getState().auth.user?.hospitalCode
+function isStaleSessionError(error, getState, requestSessionId) {
+  return (
+    error?.name === 'StaleSessionError' ||
+    getState().auth.sessionId !== requestSessionId
+  )
+}
+
+function resyncQueueState(dispatch, getState, queueId, requestSessionId) {
+  const state = getState()
+  if (state.auth.sessionId !== requestSessionId) {
+    return
+  }
+  const hospitalCode = state.opd.hospitalCode || state.auth.user?.hospitalCode
   if (hospitalCode) {
     dispatch(loadHospitalOpdQueues(hospitalCode))
   }
@@ -42,13 +57,22 @@ function resyncQueueState(dispatch, getState, queueId) {
 export const loadHospitalOpdQueues = createAsyncThunk(
   'opd/loadHospitalOpdQueues',
   async (hospitalCode, { getState, dispatch, signal, rejectWithValue }) => {
+    const requestSessionId = getState().auth.sessionId
     try {
-      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
-        fetchHospitalOpdQueues(hospitalCode, token, signal)
+      const data = await executeWithAuthRefresh(
+        { getState, dispatch },
+        (token) => fetchHospitalOpdQueues(hospitalCode, token, signal)
       )
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      return data
     } catch (error) {
       if (error?.name === 'AbortError' || signal.aborted) {
         throw error
+      }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
       }
       if (error instanceof ApiError) {
         return rejectWithValue(error.message)
@@ -61,13 +85,22 @@ export const loadHospitalOpdQueues = createAsyncThunk(
 export const loadQueueTokens = createAsyncThunk(
   'opd/loadQueueTokens',
   async (queueId, { getState, dispatch, signal, rejectWithValue }) => {
+    const requestSessionId = getState().auth.sessionId
     try {
-      return await executeWithAuthRefresh({ getState, dispatch }, (token) =>
-        fetchQueueTokens(queueId, token, signal)
+      const data = await executeWithAuthRefresh(
+        { getState, dispatch },
+        (token) => fetchQueueTokens(queueId, token, signal)
       )
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      return data
     } catch (error) {
       if (error?.name === 'AbortError' || signal.aborted) {
         throw error
+      }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
       }
       if (error instanceof ApiError) {
         return rejectWithValue(error.message)
@@ -83,6 +116,7 @@ export const issueTokenThunk = createAsyncThunk(
     { queueId, patientReference, priority },
     { getState, dispatch, rejectWithValue }
   ) => {
+    const requestSessionId = getState().auth.sessionId
     try {
       const issued = await executeWithAuthRefresh(
         { getState, dispatch },
@@ -94,15 +128,21 @@ export const issueTokenThunk = createAsyncThunk(
             accessToken: token,
           })
       )
-      resyncQueueState(dispatch, getState, queueId)
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      resyncQueueState(dispatch, getState, queueId, requestSessionId)
       return { token: issued, queueId }
     } catch (error) {
       if (error?.name === 'AbortError') {
         throw error
       }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
+      }
       if (error instanceof ApiError) {
         if (error.status === 409) {
-          resyncQueueState(dispatch, getState, queueId)
+          resyncQueueState(dispatch, getState, queueId, requestSessionId)
         }
         return rejectWithValue({
           status: error.status,
@@ -120,20 +160,27 @@ export const issueTokenThunk = createAsyncThunk(
 export const callNextTokenThunk = createAsyncThunk(
   'opd/callNextToken',
   async (queueId, { getState, dispatch, rejectWithValue }) => {
+    const requestSessionId = getState().auth.sessionId
     try {
       const called = await executeWithAuthRefresh(
         { getState, dispatch },
         (token) => callNextOpdToken(queueId, token)
       )
-      resyncQueueState(dispatch, getState, queueId)
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      resyncQueueState(dispatch, getState, queueId, requestSessionId)
       return called
     } catch (error) {
       if (error?.name === 'AbortError') {
         throw error
       }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
+      }
       if (error instanceof ApiError) {
         if (error.status === 409) {
-          resyncQueueState(dispatch, getState, queueId)
+          resyncQueueState(dispatch, getState, queueId, requestSessionId)
         }
         return rejectWithValue({
           status: error.status,
@@ -154,6 +201,7 @@ export const updateTokenThunk = createAsyncThunk(
     { tokenId, status, priority, queueId },
     { getState, dispatch, rejectWithValue }
   ) => {
+    const requestSessionId = getState().auth.sessionId
     const activeQueueId = queueId || getState().opd.selectedQueueId
     try {
       const updated = await executeWithAuthRefresh(
@@ -166,15 +214,21 @@ export const updateTokenThunk = createAsyncThunk(
             accessToken: token,
           })
       )
-      resyncQueueState(dispatch, getState, activeQueueId)
+      if (getState().auth.sessionId !== requestSessionId) {
+        return rejectWithValue({ staleSession: true })
+      }
+      resyncQueueState(dispatch, getState, activeQueueId, requestSessionId)
       return updated
     } catch (error) {
       if (error?.name === 'AbortError') {
         throw error
       }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
+      }
       if (error instanceof ApiError) {
         if (error.status === 409) {
-          resyncQueueState(dispatch, getState, activeQueueId)
+          resyncQueueState(dispatch, getState, activeQueueId, requestSessionId)
         }
         return rejectWithValue({
           status: error.status,
@@ -188,6 +242,10 @@ export const updateTokenThunk = createAsyncThunk(
     }
   }
 )
+
+function shouldIgnoreRejected(action) {
+  return Boolean(action.meta.aborted || action.payload?.staleSession)
+}
 
 const opdSlice = createSlice({
   name: 'opd',
@@ -211,7 +269,8 @@ const opdSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
-      // Multi-tenant hygiene: clear all OPD queue records immediately on sign-out or expiry.
+      // Multi-tenant hygiene: clear all OPD queue records on every session transition.
+      .addCase(loginAndLoadProfile.fulfilled, () => initialState)
       .addCase(logout, () => initialState)
       .addCase(expireSession, () => initialState)
       .addCase(lockSession, () => initialState)
@@ -236,7 +295,7 @@ const opdSlice = createSlice({
         }
       })
       .addCase(loadHospitalOpdQueues.rejected, (state, action) => {
-        if (action.meta.aborted) {
+        if (shouldIgnoreRejected(action)) {
           return
         }
         state.queuesStatus = 'failed'
@@ -254,7 +313,7 @@ const opdSlice = createSlice({
         state.lastUpdated = new Date().toISOString()
       })
       .addCase(loadQueueTokens.rejected, (state, action) => {
-        if (action.meta.aborted) {
+        if (shouldIgnoreRejected(action)) {
           return
         }
         state.tokensStatus = 'failed'
@@ -281,6 +340,9 @@ const opdSlice = createSlice({
         }
       })
       .addCase(issueTokenThunk.rejected, (state, action) => {
+        if (shouldIgnoreRejected(action)) {
+          return
+        }
         state.isIssuing = false
         const status = action.payload?.status
         const detail = action.payload?.message
@@ -306,6 +368,9 @@ const opdSlice = createSlice({
         }
       })
       .addCase(callNextTokenThunk.rejected, (state, action) => {
+        if (shouldIgnoreRejected(action)) {
+          return
+        }
         state.isCallingNext = false
         const status = action.payload?.status
         const detail = action.payload?.message
@@ -331,6 +396,9 @@ const opdSlice = createSlice({
         }
       })
       .addCase(updateTokenThunk.rejected, (state, action) => {
+        if (shouldIgnoreRejected(action)) {
+          return
+        }
         state.updatingTokenId = null
         const status = action.payload?.status
         const detail = action.payload?.message
