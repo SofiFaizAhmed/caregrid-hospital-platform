@@ -175,6 +175,25 @@ class StaffProfile(models.Model):
         return f'{self.user.username} ({self.role} - {scope})'
 
 
+class PublicUserProfile(models.Model):
+    """Non-staff public account profile storing only non-sensitive preferences."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='public_profile',
+    )
+    saved_city = models.CharField(max_length=120)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['user__username']
+
+    def __str__(self):
+        return f'{self.user.username} (PUBLIC_USER - {self.saved_city})'
+
+
 class Admission(models.Model):
     class Status(models.TextChoices):
         ACTIVE = 'ACTIVE', 'Active'
@@ -388,6 +407,7 @@ class AuditEvent(models.Model):
         PUBLIC_PORTAL_RESUMED = 'PUBLIC_PORTAL_RESUMED', 'Public Portal Resumed'
         ADMIN_RECORD_CHANGED = 'ADMIN_RECORD_CHANGED', 'Admin Record Changed'
         ADMIN_RECORD_DELETED = 'ADMIN_RECORD_DELETED', 'Admin Record Deleted'
+        USER_SIGNED_UP = 'USER_SIGNED_UP', 'User Signed Up'
 
     class Outcome(models.TextChoices):
         SUCCESS = 'SUCCESS', 'Success'

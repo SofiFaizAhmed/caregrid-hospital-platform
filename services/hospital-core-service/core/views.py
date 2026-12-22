@@ -8,7 +8,7 @@ from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from .models import Admission, AuditEvent, Bed, Hospital
 from .permissions import (
@@ -20,8 +20,12 @@ from .permissions import (
     IsHospitalAdminForHospital,
     get_staff_profile,
 )
-from .serializers import CareGridTokenObtainPairSerializer
+from .serializers import (
+    CareGridTokenObtainPairSerializer,
+    CareGridTokenRefreshSerializer,
+)
 from .services import (
+    AccessProfileError,
     AuditValidationError,
     BadRequestError,
     BedConflictError,
@@ -31,6 +35,8 @@ from .services import (
     QueueNotFoundError,
     QueuePermissionError,
     QueueValidationError,
+    SignupConflictError,
+    SignupValidationError,
     TokenNotFoundError,
     admit_patient,
     call_next_opd_token,
@@ -48,13 +54,21 @@ from .services import (
     mark_bed_ready,
     record_security_audit_event,
     release_bed_hold,
+    resolve_user_access_profile,
     set_hospital_public_visibility,
+    signup_public_user,
     update_opd_token,
 )
+
+ALLOWED_SIGNUP_FIELDS = frozenset({'username', 'password', 'passwordConfirm', 'city'})
 
 
 class PublicTokenLookupThrottle(AnonRateThrottle):
     scope = 'public_token_lookup'
+
+
+class SignupRateThrottle(AnonRateThrottle):
+    scope = 'public_signup'
 
 
 def _request_meta(request):
@@ -104,21 +118,100 @@ class CareGridTokenObtainPairView(TokenObtainPairView):
                 source_ip=extract_client_ip(request),
             )
             raise
+        except AccessProfileError as exc:
+            user = getattr(serializer, 'user', None)
+            record_security_audit_event(
+                action=AuditEvent.Action.LOGIN_FAILED,
+                outcome=AuditEvent.Outcome.DENIED,
+                actor=user,
+                actor_username=getattr(user, 'username', ''),
+                actor_role='UNKNOWN',
+                reason_code=exc.reason_code,
+                request_path=request.path,
+                source_ip=extract_client_ip(request),
+            )
+            return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
 
         user = serializer.user
-        profile = get_staff_profile(user)
+        resolved = serializer.resolved_profile
         record_security_audit_event(
             action=AuditEvent.Action.LOGIN_SUCCESS,
             outcome=AuditEvent.Outcome.SUCCESS,
-            hospital=profile.hospital if profile else None,
+            hospital=resolved.hospital,
             actor=user,
-            profile=profile,
+            profile=resolved.staff_profile,
+            actor_role=resolved.role,
             target_type='USER',
             target_id=str(user.id),
             request_path=request.path,
             source_ip=extract_client_ip(request),
         )
         return Response(serializer.validated_data, status=status.HTTP_200_OK)
+
+
+class CareGridTokenRefreshView(TokenRefreshView):
+    """Fail-closed JWT refresh endpoint enforcing active user and single valid profile."""
+
+    permission_classes = [AllowAny]
+    serializer_class = CareGridTokenRefreshSerializer
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except AccessProfileError as exc:
+            record_security_audit_event(
+                action=AuditEvent.Action.ACCESS_DENIED,
+                outcome=AuditEvent.Outcome.DENIED,
+                actor=None,
+                actor_role='UNKNOWN',
+                reason_code=exc.reason_code,
+                request_path=request.path,
+                source_ip=extract_client_ip(request),
+            )
+            return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+
+        return Response(serializer.validated_data, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([SignupRateThrottle])
+def signup_view(request):
+    """Public self-registration creating only a non-staff PublicUserProfile."""
+    if not isinstance(request.data, dict):
+        return Response(
+            {'detail': 'Request body must be a JSON object.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    unexpected_fields = sorted(set(request.data.keys()) - ALLOWED_SIGNUP_FIELDS)
+    if unexpected_fields:
+        return Response(
+            {
+                'detail': (
+                    'Unexpected or unauthorized field(s): '
+                    + ', '.join(unexpected_fields)
+                    + '.'
+                )
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        payload = signup_public_user(
+            username=request.data.get('username'),
+            password=request.data.get('password'),
+            password_confirm=request.data.get('passwordConfirm'),
+            city=request.data.get('city'),
+            request_meta=_request_meta(request),
+        )
+    except SignupValidationError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except SignupConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+    return Response(payload, status=status.HTTP_201_CREATED)
 
 
 @api_view(['GET'])
@@ -172,16 +265,40 @@ def public_token_status(request, tracking_code):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def auth_me(request):
-    """Return the authenticated staff user's role and hospital scope."""
-    profile = get_staff_profile(request.user)
+    """Return the authenticated user's resolved role and hospital or city scope."""
+    try:
+        resolved = resolve_user_access_profile(request.user)
+    except AccessProfileError as exc:
+        record_security_audit_event(
+            action=AuditEvent.Action.ACCESS_DENIED,
+            outcome=AuditEvent.Outcome.DENIED,
+            actor=request.user if (request.user and request.user.is_authenticated) else None,
+            actor_role='UNKNOWN',
+            reason_code=exc.reason_code,
+            target_type='ENDPOINT',
+            target_id='auth-me',
+            request_path=request.path,
+            source_ip=extract_client_ip(request),
+        )
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+
+    if resolved.account_type == 'PUBLIC':
+        return Response(
+            {
+                'username': request.user.username,
+                'role': 'PUBLIC_USER',
+                'hospitalCode': None,
+                'savedCity': resolved.saved_city,
+            },
+            status=status.HTTP_200_OK,
+        )
+
     return Response(
         {
             'username': request.user.username,
-            'role': profile.role if profile else None,
+            'role': resolved.role,
             'hospitalCode': (
-                profile.hospital.code
-                if profile and profile.hospital_id is not None
-                else None
+                resolved.hospital.code if resolved.hospital is not None else None
             ),
         },
         status=status.HTTP_200_OK,

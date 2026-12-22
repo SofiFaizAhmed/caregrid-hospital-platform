@@ -6,7 +6,7 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
 
-from core.models import Bed, Hospital, OpdQueue, OpdToken, StaffProfile, Ward
+from core.models import Bed, Hospital, OpdQueue, OpdToken, PublicUserProfile, StaffProfile, Ward
 
 # Exact initial hospital and bed counts aligned with public-status-portal/src/data/mockData.js
 SEED_HOSPITALS = [
@@ -293,15 +293,33 @@ class Command(BaseCommand):
                             created_beds += 1
 
             for staff in DEMO_STAFF_USERS:
-                user, user_created = user_model.objects.get_or_create(
-                    username=staff['username'],
-                    defaults={'email': staff['email']},
-                )
-                if user_created or not user.has_usable_password():
-                    user.set_password(demo_password)
-                    user.save(update_fields=['password'])
-                if user_created:
+                existing_user = user_model.objects.filter(
+                    username=staff['username']
+                ).first()
+                if (
+                    existing_user is not None
+                    and PublicUserProfile.objects.filter(user=existing_user).exists()
+                ):
+                    self.stdout.write(
+                        self.style.WARNING(
+                            f"Skipping demo staff seed for '{staff['username']}': "
+                            'existing user has a PublicUserProfile and will not be promoted.'
+                        )
+                    )
+                    continue
+
+                if existing_user is None:
+                    user = user_model.objects.create_user(
+                        username=staff['username'],
+                        email=staff['email'],
+                        password=demo_password,
+                    )
                     created_users += 1
+                else:
+                    user = existing_user
+                    if not user.has_usable_password():
+                        user.set_password(demo_password)
+                        user.save(update_fields=['password'])
                 users_by_username[user.username] = user
 
                 assigned_hospital = (

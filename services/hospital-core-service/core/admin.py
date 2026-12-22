@@ -8,6 +8,7 @@ from .models import (
     Hospital,
     OpdQueue,
     OpdToken,
+    PublicUserProfile,
     StaffProfile,
     Ward,
 )
@@ -193,6 +194,15 @@ class StaffProfileAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     list_filter = ('role', 'hospital')
     search_fields = ('user__username', 'user__email', 'hospital__name', 'hospital__code')
     list_select_related = ('user', 'hospital')
+    readonly_fields = ('created_at', 'updated_at')
+
+
+@admin.register(PublicUserProfile)
+class PublicUserProfileAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
+    list_display = ('user', 'saved_city', 'created_at', 'updated_at')
+    list_filter = ('saved_city',)
+    search_fields = ('user__username', 'saved_city')
+    list_select_related = ('user',)
     readonly_fields = ('created_at', 'updated_at')
 
 

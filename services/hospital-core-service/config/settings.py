@@ -94,6 +94,7 @@ REST_FRAMEWORK = {
     ),
     'DEFAULT_THROTTLE_RATES': {
         'public_token_lookup': '60/min',
+        'public_signup': '10/hour',
     },
 }
 

@@ -1,8 +1,12 @@
 import ipaddress
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import date, timedelta, timezone as dt_timezone
 
+from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Max, OuterRef, Q, Subquery
 from django.utils import timezone
@@ -14,6 +18,7 @@ from .models import (
     Hospital,
     OpdQueue,
     OpdToken,
+    PublicUserProfile,
     StaffProfile,
     Ward,
 )
@@ -55,6 +60,8 @@ AUDIT_METADATA_ALLOWLIST = frozenset({
     'dischargedAdmissionCount',
     'adminOperation',
     'changedFields',
+    'accountType',
+    'savedCity',
 })
 
 PRIORITY_NAME_TO_VALUE = {
@@ -142,6 +149,175 @@ class QueueValidationError(OpdServiceError):
 
 class AuditValidationError(Exception):
     pass
+
+
+class AccessProfileError(Exception):
+    """Raised when an account cannot be resolved cleanly to a single active profile."""
+
+    def __init__(self, message, *, reason_code='MISSING_PROFILE'):
+        super().__init__(message)
+        self.reason_code = reason_code
+
+
+class SignupValidationError(Exception):
+    pass
+
+
+class SignupConflictError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class ResolvedAccessProfile:
+    user: object
+    account_type: str  # 'STAFF' | 'PUBLIC'
+    role: str  # StaffProfile.Role value or 'PUBLIC_USER'
+    hospital: Hospital | None
+    staff_profile: StaffProfile | None = None
+    public_profile: PublicUserProfile | None = None
+    saved_city: str | None = None
+
+
+def resolve_user_access_profile(user) -> ResolvedAccessProfile:
+    """Centralized fail-closed resolver for StaffProfile vs PublicUserProfile.
+
+    Rejects inactive users, users with neither profile, users with BOTH profiles,
+    and non-CITY_AUTHORITY staff accounts missing a hospital link.
+    """
+    if user is None or not getattr(user, 'is_authenticated', False):
+        raise AccessProfileError(
+            'Authentication required.',
+            reason_code='MISSING_PROFILE',
+        )
+
+    if not getattr(user, 'is_active', False):
+        raise AccessProfileError(
+            'This account is disabled.',
+            reason_code='ACCOUNT_DISABLED',
+        )
+
+    staff_profile = (
+        StaffProfile.objects.select_related('hospital')
+        .filter(user=user)
+        .first()
+    )
+    public_profile = PublicUserProfile.objects.filter(user=user).first()
+
+    if staff_profile is not None and public_profile is not None:
+        raise AccessProfileError(
+            'Account has conflicting access profiles. Please contact an administrator.',
+            reason_code='CONFLICTING_PROFILES',
+        )
+
+    if staff_profile is None and public_profile is None:
+        raise AccessProfileError(
+            'Account has no assigned access profile. Please contact an administrator.',
+            reason_code='MISSING_PROFILE',
+        )
+
+    if staff_profile is not None:
+        if (
+            staff_profile.role != StaffProfile.Role.CITY_AUTHORITY
+            and staff_profile.hospital_id is None
+        ):
+            raise AccessProfileError(
+                'Staff account is missing a hospital assignment.',
+                reason_code='INVALID_STAFF_PROFILE',
+            )
+        return ResolvedAccessProfile(
+            user=user,
+            account_type='STAFF',
+            role=staff_profile.role,
+            hospital=staff_profile.hospital,
+            staff_profile=staff_profile,
+        )
+
+    return ResolvedAccessProfile(
+        user=user,
+        account_type='PUBLIC',
+        role='PUBLIC_USER',
+        hospital=None,
+        public_profile=public_profile,
+        saved_city=public_profile.saved_city,
+    )
+
+
+def signup_public_user(
+    *,
+    username,
+    password,
+    password_confirm,
+    city,
+    request_meta=None,
+) -> dict:
+    """Create a non-staff PublicUserProfile account with strict validation and auditing."""
+    if not isinstance(username, str) or not username.strip():
+        raise SignupValidationError('username is required.')
+    cleaned_username = username.strip()
+    if len(cleaned_username) > 150:
+        raise SignupValidationError('username must be 150 characters or fewer.')
+
+    if not isinstance(city, str) or not city.strip():
+        raise SignupValidationError('city is required.')
+    cleaned_city = city.strip()
+    if len(cleaned_city) > 120:
+        raise SignupValidationError('city must be 120 characters or fewer.')
+
+    if not isinstance(password, str) or not password:
+        raise SignupValidationError('password is required.')
+    if not isinstance(password_confirm, str) or not password_confirm:
+        raise SignupValidationError('passwordConfirm is required.')
+    if password != password_confirm:
+        raise SignupValidationError('Passwords do not match.')
+
+    user_model = get_user_model()
+    if user_model.objects.filter(username__iexact=cleaned_username).exists():
+        raise SignupConflictError('An account with this username already exists.')
+
+    candidate = user_model(username=cleaned_username)
+    try:
+        validate_password(password, user=candidate)
+    except DjangoValidationError as exc:
+        raise SignupValidationError(' '.join(exc.messages)) from exc
+
+    meta = request_meta or {}
+    try:
+        with transaction.atomic():
+            user = user_model.objects.create_user(
+                username=cleaned_username,
+                password=password,
+                is_staff=False,
+                is_superuser=False,
+            )
+            profile = PublicUserProfile.objects.create(
+                user=user,
+                saved_city=cleaned_city,
+            )
+            record_audit_event(
+                action=AuditEvent.Action.USER_SIGNED_UP,
+                outcome=AuditEvent.Outcome.SUCCESS,
+                hospital=None,
+                actor=user,
+                actor_username=user.username,
+                actor_role='PUBLIC_USER',
+                target_type='USER',
+                target_id=str(user.id),
+                request_path=meta.get('request_path', ''),
+                source_ip=meta.get('source_ip'),
+                metadata={
+                    'accountType': 'PUBLIC_USER',
+                    'savedCity': cleaned_city,
+                },
+            )
+    except IntegrityError as exc:
+        raise SignupConflictError('An account with this username already exists.') from exc
+
+    return {
+        'username': user.username,
+        'role': 'PUBLIC_USER',
+        'hospitalCode': None,
+        'savedCity': profile.saved_city,
+    }
 
 
 def extract_client_ip(request):

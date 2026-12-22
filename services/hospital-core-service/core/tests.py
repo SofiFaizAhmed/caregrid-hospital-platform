@@ -13,7 +13,7 @@ from django.db import DatabaseError, IntegrityError, connections, transaction
 from django.test import RequestFactory, TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
-from rest_framework_simplejwt.tokens import AccessToken
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from core.management.commands.seed_caregrid import LOCAL_FALLBACK_DEMO_PASSWORD
 from core.models import (
@@ -24,6 +24,7 @@ from core.models import (
     Hospital,
     OpdQueue,
     OpdToken,
+    PublicUserProfile,
     StaffProfile,
     Ward,
     generate_tracking_code,
@@ -42,7 +43,7 @@ from core.services import (
     release_bed_hold,
     update_opd_token,
 )
-from core.views import PublicTokenLookupThrottle
+from core.views import PublicTokenLookupThrottle, SignupRateThrottle
 
 
 class HospitalWardBedModelTests(TestCase):
@@ -490,10 +491,16 @@ class JWTAuthAndMultiTenantRBACTests(TestCase):
         self.assertEqual(missing_res.status_code, 404)
 
     def test_user_without_staff_profile_denied_hospital_beds(self):
-        get_user_model().objects.create_user(
+        user = get_user_model().objects.create_user(
             username='no_profile_user', password='StrongTestPassword!1'
         )
-        access = self._login('no_profile_user', 'StrongTestPassword!1').json()['access']
+        # Fail closed at login: never issue JWT tokens to a user without a profile.
+        login_res = self._login('no_profile_user', 'StrongTestPassword!1')
+        self.assertEqual(login_res.status_code, 403)
+        self.assertNotIn('access', login_res.json())
+
+        # Even with a pre-existing token, protected endpoints still fail closed with 403.
+        access = str(RefreshToken.for_user(user).access_token)
         res = self.client.get(
             self.hosp1_beds_url,
             HTTP_AUTHORIZATION=f'Bearer {access}',
@@ -3543,3 +3550,382 @@ class DjangoAdminAuditTests(TestCase):
             {'reason_code': 'TAMPER'},
         )
         self.assertEqual(change_post_res.status_code, 403)
+
+
+class PublicSignupAndAccessProfileTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.signup_url = reverse('auth-signup')
+        self.login_url = reverse('auth-login')
+        self.refresh_url = reverse('auth-refresh')
+        self.me_url = reverse('auth-me')
+        self.valid_password = 'SafePublicPassword!928'
+
+        self.hosp1 = Hospital.objects.create(
+            code='hosp-001',
+            name='City General Hospital',
+            area='Central District',
+            city='New Delhi',
+            distance_km=Decimal('2.40'),
+            emergency_phone='+91-11-2300-1001',
+            avg_opd_wait_mins=20,
+        )
+        self.ward1 = Ward.objects.create(
+            hospital=self.hosp1,
+            name='ICU Ward',
+            ward_type=Ward.WardType.ICU,
+        )
+        self.bed1 = Bed.objects.create(
+            ward=self.ward1,
+            bed_number='ICU-001',
+            status=Bed.BedStatus.AVAILABLE,
+        )
+
+    def _signup(self, payload):
+        return self.client.post(
+            self.signup_url,
+            payload,
+            content_type='application/json',
+        )
+
+    def _login(self, username, password):
+        return self.client.post(
+            self.login_url,
+            {'username': username, 'password': password},
+            content_type='application/json',
+        )
+
+    def test_public_signup_happy_path_audit_and_shared_login_flow(self):
+        res = self._signup({
+            'username': '  citizen_demo1  ',
+            'password': self.valid_password,
+            'passwordConfirm': self.valid_password,
+            'city': '  New Delhi  ',
+        })
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(
+            res.json(),
+            {
+                'username': 'citizen_demo1',
+                'role': 'PUBLIC_USER',
+                'hospitalCode': None,
+                'savedCity': 'New Delhi',
+            },
+        )
+
+        user = get_user_model().objects.get(username='citizen_demo1')
+        self.assertFalse(user.is_staff)
+        self.assertFalse(user.is_superuser)
+        self.assertTrue(user.check_password(self.valid_password))
+        self.assertNotEqual(user.password, self.valid_password)
+        self.assertEqual(user.public_profile.saved_city, 'New Delhi')
+        self.assertFalse(StaffProfile.objects.filter(user=user).exists())
+
+        audit = AuditEvent.objects.filter(
+            action=AuditEvent.Action.USER_SIGNED_UP,
+            target_type='USER',
+            target_id=str(user.id),
+        ).first()
+        self.assertIsNotNone(audit)
+        self.assertEqual(audit.outcome, AuditEvent.Outcome.SUCCESS)
+        self.assertEqual(audit.actor_role, 'PUBLIC_USER')
+        self.assertEqual(audit.metadata.get('savedCity'), 'New Delhi')
+        self.assertNotIn(self.valid_password, str(audit.metadata))
+        self.assertNotIn('password', str(audit.metadata).lower())
+
+        # Shared login + /auth/me + refresh work cleanly for PUBLIC_USER.
+        login_res = self._login('citizen_demo1', self.valid_password)
+        self.assertEqual(login_res.status_code, 200)
+        tokens = login_res.json()
+        decoded = AccessToken(tokens['access'])
+        self.assertEqual(decoded['role'], 'PUBLIC_USER')
+        self.assertIsNone(decoded['hospital_code'])
+
+        refresh_res = self.client.post(
+            self.refresh_url,
+            {'refresh': tokens['refresh']},
+            content_type='application/json',
+        )
+        self.assertEqual(refresh_res.status_code, 200)
+        new_access = refresh_res.json()['access']
+
+        me_res = self.client.get(
+            self.me_url,
+            HTTP_AUTHORIZATION=f'Bearer {new_access}',
+        )
+        self.assertEqual(me_res.status_code, 200)
+        self.assertEqual(
+            me_res.json(),
+            {
+                'username': 'citizen_demo1',
+                'role': 'PUBLIC_USER',
+                'hospitalCode': None,
+                'savedCity': 'New Delhi',
+            },
+        )
+
+    def test_signup_rejects_unauthorized_or_privileged_fields(self):
+        forbidden_fields = {
+            'role': 'HOSPITAL_ADMIN',
+            'hospitalCode': 'hosp-001',
+            'hospitalId': str(self.hosp1.id),
+            'hospital': str(self.hosp1.id),
+            'is_staff': True,
+            'is_superuser': True,
+            'is_active': True,
+            'groups': [],
+            'user_permissions': [],
+        }
+        for key, value in forbidden_fields.items():
+            payload = {
+                'username': f'bad_user_{key}',
+                'password': self.valid_password,
+                'passwordConfirm': self.valid_password,
+                'city': 'New Delhi',
+                key: value,
+            }
+            res = self._signup(payload)
+            self.assertEqual(res.status_code, 400, f'Expected 400 for field {key}')
+            self.assertFalse(
+                get_user_model().objects.filter(username=f'bad_user_{key}').exists()
+            )
+
+    def test_signup_validation_and_rate_limiting(self):
+        # Password mismatch
+        res_mismatch = self._signup({
+            'username': 'mismatch_user',
+            'password': self.valid_password,
+            'passwordConfirm': 'DifferentPassword!999',
+            'city': 'Pune',
+        })
+        self.assertEqual(res_mismatch.status_code, 400)
+
+        # Weak password (rejected by Django password validators)
+        res_weak = self._signup({
+            'username': 'weak_user',
+            'password': 'password',
+            'passwordConfirm': 'password',
+            'city': 'Pune',
+        })
+        self.assertEqual(res_weak.status_code, 400)
+
+        # Blank city
+        res_city = self._signup({
+            'username': 'blank_city_user',
+            'password': self.valid_password,
+            'passwordConfirm': self.valid_password,
+            'city': '   ',
+        })
+        self.assertEqual(res_city.status_code, 400)
+
+        # Duplicate username (case-insensitive)
+        ok_res = self._signup({
+            'username': 'dup_user',
+            'password': self.valid_password,
+            'passwordConfirm': self.valid_password,
+            'city': 'Jaipur',
+        })
+        self.assertEqual(ok_res.status_code, 201)
+        dup_res = self._signup({
+            'username': 'DUP_USER',
+            'password': self.valid_password,
+            'passwordConfirm': self.valid_password,
+            'city': 'Jaipur',
+        })
+        self.assertEqual(dup_res.status_code, 409)
+
+        # Rate limiting (isolated throttle override)
+        cache.clear()
+        with patch.dict(SignupRateThrottle.THROTTLE_RATES, {'public_signup': '2/min'}):
+            for idx in range(2):
+                r = self._signup({
+                    'username': f'rate_user_{idx}',
+                    'password': self.valid_password,
+                    'passwordConfirm': self.valid_password,
+                    'city': 'Jaipur',
+                })
+                self.assertEqual(r.status_code, 201)
+            blocked = self._signup({
+                'username': 'rate_user_blocked',
+                'password': self.valid_password,
+                'passwordConfirm': self.valid_password,
+                'city': 'Jaipur',
+            })
+            self.assertEqual(blocked.status_code, 429)
+
+    def test_public_user_blocked_from_all_private_staff_and_admin_apis(self):
+        self._signup({
+            'username': 'public_probe',
+            'password': self.valid_password,
+            'passwordConfirm': self.valid_password,
+            'city': 'New Delhi',
+        })
+        access = self._login('public_probe', self.valid_password).json()['access']
+        headers = {'HTTP_AUTHORIZATION': f'Bearer {access}'}
+
+        self.assertEqual(
+            self.client.get(reverse('hospital-beds', args=['hosp-001']), **headers).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse('create-admission'),
+                {'bedId': str(self.bed1.id), 'patientReference': 'PAT-NO'},
+                content_type='application/json',
+                HTTP_IDEMPOTENCY_KEY='pub-denied-key',
+                **headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(reverse('hospital-opd-queues', args=['hosp-001']), **headers).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(reverse('hospital-audit-events', args=['hosp-001']), **headers).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse('hospital-public-visibility', args=['hosp-001']),
+                {'paused': True},
+                content_type='application/json',
+                **headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(reverse('bed-hold', args=[self.bed1.id]), **headers).status_code,
+            403,
+        )
+
+    def test_fail_closed_resolution_for_missing_conflicting_and_disabled_accounts(self):
+        user_model = get_user_model()
+        beds_url = reverse('hospital-beds', args=['hosp-001'])
+
+        # 1. Missing profile
+        missing_user = user_model.objects.create_user(
+            username='missing_prof', password=self.valid_password
+        )
+        missing_refresh = RefreshToken.for_user(missing_user)
+        missing_hdr = {'HTTP_AUTHORIZATION': f'Bearer {missing_refresh.access_token}'}
+        self.assertEqual(self._login('missing_prof', self.valid_password).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                self.refresh_url,
+                {'refresh': str(missing_refresh)},
+                content_type='application/json',
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.get(self.me_url, **missing_hdr).status_code, 403)
+        self.assertEqual(self.client.get(beds_url, **missing_hdr).status_code, 403)
+
+        # 2. Conflicting dual profiles (BOTH StaffProfile and PublicUserProfile)
+        dual_user = user_model.objects.create_user(
+            username='dual_prof', password=self.valid_password
+        )
+        StaffProfile.objects.create(
+            user=dual_user,
+            role=StaffProfile.Role.TRIAGE_NURSE,
+            hospital=self.hosp1,
+        )
+        PublicUserProfile.objects.create(user=dual_user, saved_city='New Delhi')
+        dual_refresh = RefreshToken.for_user(dual_user)
+        dual_hdr = {'HTTP_AUTHORIZATION': f'Bearer {dual_refresh.access_token}'}
+        self.assertEqual(self._login('dual_prof', self.valid_password).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                self.refresh_url,
+                {'refresh': str(dual_refresh)},
+                content_type='application/json',
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.get(self.me_url, **dual_hdr).status_code, 403)
+        self.assertEqual(self.client.get(beds_url, **dual_hdr).status_code, 403)
+
+        # 3. Disabled user (login rejected, previously issued refresh & access rejected)
+        disabled_user = user_model.objects.create_user(
+            username='disabled_staff', password=self.valid_password
+        )
+        StaffProfile.objects.create(
+            user=disabled_user,
+            role=StaffProfile.Role.TRIAGE_NURSE,
+            hospital=self.hosp1,
+        )
+        tokens = self._login('disabled_staff', self.valid_password).json()
+        disabled_user.is_active = False
+        disabled_user.save(update_fields=['is_active'])
+
+        self.assertIn(self._login('disabled_staff', self.valid_password).status_code, (401, 403))
+        self.assertIn(
+            self.client.post(
+                self.refresh_url,
+                {'refresh': tokens['refresh']},
+                content_type='application/json',
+            ).status_code,
+            (401, 403),
+        )
+        self.assertIn(
+            self.client.get(
+                self.me_url,
+                HTTP_AUTHORIZATION=f"Bearer {tokens['access']}",
+            ).status_code,
+            (401, 403),
+        )
+        self.assertIn(
+            self.client.get(
+                beds_url,
+                HTTP_AUTHORIZATION=f"Bearer {tokens['access']}",
+            ).status_code,
+            (401, 403),
+        )
+
+    def test_existing_staff_roles_and_hospital_code_format_preserved(self):
+        user_model = get_user_model()
+        role_cases = [
+            (StaffProfile.Role.TRIAGE_NURSE, self.hosp1, 'hosp-001'),
+            (StaffProfile.Role.DOCTOR, self.hosp1, 'hosp-001'),
+            (StaffProfile.Role.HOSPITAL_ADMIN, self.hosp1, 'hosp-001'),
+            (StaffProfile.Role.PHARMACY_MANAGER, self.hosp1, 'hosp-001'),
+            (StaffProfile.Role.CITY_AUTHORITY, None, None),
+        ]
+        for role, hospital, expected_code in role_cases:
+            username = f'role_{role.lower()}'
+            u = user_model.objects.create_user(username=username, password=self.valid_password)
+            StaffProfile.objects.create(user=u, role=role, hospital=hospital)
+
+            access = self._login(username, self.valid_password).json()['access']
+            me_res = self.client.get(
+                self.me_url,
+                HTTP_AUTHORIZATION=f'Bearer {access}',
+            )
+            self.assertEqual(me_res.status_code, 200)
+            self.assertEqual(
+                me_res.json(),
+                {
+                    'username': username,
+                    'role': role,
+                    'hospitalCode': expected_code,
+                },
+            )
+
+    def test_seed_caregrid_refuses_to_promote_existing_public_user(self):
+        user_model = get_user_model()
+        pub_user = user_model.objects.create_user(
+            username='nurse_hosp001',
+            password=self.valid_password,
+            is_staff=False,
+            is_superuser=False,
+        )
+        PublicUserProfile.objects.create(user=pub_user, saved_city='Mumbai')
+
+        call_command('seed_caregrid')
+
+        pub_user.refresh_from_db()
+        self.assertFalse(StaffProfile.objects.filter(user=pub_user).exists())
+        self.assertTrue(PublicUserProfile.objects.filter(user=pub_user).exists())
+        self.assertTrue(pub_user.check_password(self.valid_password))
+        self.assertFalse(pub_user.is_staff)
+        self.assertFalse(pub_user.is_superuser)
