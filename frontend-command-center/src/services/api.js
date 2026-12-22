@@ -707,3 +707,119 @@ export async function updateOpdToken({
 
   return data
 }
+
+/**
+ * Preview bulk PENDING_CHECK bed creation for a ward (dryRun: true, no Idempotency-Key).
+ */
+export async function previewAddBeds({
+  hospitalCode,
+  wardId,
+  quantity,
+  accessToken,
+  signal,
+}) {
+  const encodedHospital = encodeURIComponent(hospitalCode)
+  const encodedWard = encodeURIComponent(wardId)
+  const data = await requestJson(
+    `/api/core/hospitals/${encodedHospital}/wards/${encodedWard}/beds`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        quantity,
+        dryRun: true,
+      }),
+      signal,
+    }
+  )
+
+  if (!data || !Array.isArray(data.proposedBedNumbers)) {
+    throw new ApiError(
+      'Add beds preview endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Idempotently create PENDING_CHECK beds for a ward (HOSPITAL_ADMIN only).
+ * Returns response JSON plus `replayed: true` when the server responds 200 OK.
+ */
+export async function createPendingBeds({
+  hospitalCode,
+  wardId,
+  quantity,
+  idempotencyKey,
+  accessToken,
+  signal,
+}) {
+  const encodedHospital = encodeURIComponent(hospitalCode)
+  const encodedWard = encodeURIComponent(wardId)
+  const { data, status } = await requestJsonWithMeta(
+    `/api/core/hospitals/${encodedHospital}/wards/${encodedWard}/beds`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify({
+        quantity,
+        dryRun: false,
+      }),
+      signal,
+    }
+  )
+
+  if (!data || !Array.isArray(data.bedNumbers)) {
+    throw new ApiError(
+      'Add beds endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return {
+    ...data,
+    replayed: status === 200 || Boolean(data.replayed),
+  }
+}
+
+/**
+ * Fetch read-only hospital-scoped audit events (HOSPITAL_ADMIN only).
+ * Returns { hospitalCode, count, events }.
+ */
+export async function fetchHospitalAuditEvents({
+  hospitalCode,
+  accessToken,
+  signal,
+}) {
+  const encodedHospital = encodeURIComponent(hospitalCode)
+  const data = await requestJson(
+    `/api/core/hospitals/${encodedHospital}/audit-events`,
+    {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal,
+    }
+  )
+
+  if (!data || !Array.isArray(data.events)) {
+    throw new ApiError(
+      'Audit events endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}

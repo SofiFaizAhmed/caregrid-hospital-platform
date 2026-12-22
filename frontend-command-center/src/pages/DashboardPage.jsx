@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
+import AddBedsPanel from '../components/AddBedsPanel.jsx'
+import AuditHistoryPanel from '../components/AuditHistoryPanel.jsx'
 import BedGrid from '../components/BedGrid.jsx'
 import CityOverview from '../components/CityOverview.jsx'
 import OpdQueuePanel from '../components/OpdQueuePanel.jsx'
@@ -25,6 +27,7 @@ function DashboardPage() {
   const dispatch = useDispatch()
   const user = useSelector((state) => state.auth.user)
   const accessToken = useSelector((state) => state.auth.accessToken)
+  const sessionId = useSelector((state) => state.auth.sessionId)
   const isAuthenticated = Boolean(accessToken && user)
   const {
     isWarning: isIdleWarning,
@@ -33,6 +36,9 @@ function DashboardPage() {
   } = useIdleLock(isAuthenticated)
   const {
     hospitalData,
+    pendingCheckCount,
+    capacitySummary,
+    wards,
     cityOverviewCities,
     cityOverviewCitiesLoading,
     cityOverviewCitiesError,
@@ -55,11 +61,17 @@ function DashboardPage() {
   } = useSelector((state) => state.beds)
 
   const isCityAuthority = user?.role === 'CITY_AUTHORITY'
+  const isHospitalAdmin = user?.role === 'HOSPITAL_ADMIN'
   const canManagePublicVisibility = PUBLIC_VISIBILITY_ROLES.has(user?.role)
   const hospitalCode = user?.hospitalCode || null
   const [activeTab, setActiveTab] = useState('beds')
   const [showVisibilityModal, setShowVisibilityModal] = useState(false)
   const [visibilityError, setVisibilityError] = useState(null)
+
+  const resolvedTab =
+    !isHospitalAdmin && (activeTab === 'add-beds' || activeTab === 'audit')
+      ? 'beds'
+      : activeTab
 
   useEffect(() => {
     if (!user) {
@@ -240,10 +252,10 @@ function DashboardPage() {
                     type="button"
                     role="tab"
                     id="tab-beds"
-                    aria-selected={activeTab === 'beds'}
+                    aria-selected={resolvedTab === 'beds'}
                     aria-controls="panel-beds"
                     className={`nav-link fw-semibold ${
-                      activeTab === 'beds' ? 'active' : ''
+                      resolvedTab === 'beds' ? 'active' : ''
                     }`}
                     onClick={() => setActiveTab('beds')}
                   >
@@ -255,16 +267,50 @@ function DashboardPage() {
                     type="button"
                     role="tab"
                     id="tab-opd"
-                    aria-selected={activeTab === 'opd'}
+                    aria-selected={resolvedTab === 'opd'}
                     aria-controls="panel-opd"
                     className={`nav-link fw-semibold ${
-                      activeTab === 'opd' ? 'active' : ''
+                      resolvedTab === 'opd' ? 'active' : ''
                     }`}
                     onClick={() => setActiveTab('opd')}
                   >
                     OPD Queue
                   </button>
                 </li>
+                {isHospitalAdmin && (
+                  <>
+                    <li className="nav-item" role="presentation">
+                      <button
+                        type="button"
+                        role="tab"
+                        id="tab-add-beds"
+                        aria-selected={resolvedTab === 'add-beds'}
+                        aria-controls="panel-add-beds"
+                        className={`nav-link fw-semibold ${
+                          resolvedTab === 'add-beds' ? 'active' : ''
+                        }`}
+                        onClick={() => setActiveTab('add-beds')}
+                      >
+                        Add Beds
+                      </button>
+                    </li>
+                    <li className="nav-item" role="presentation">
+                      <button
+                        type="button"
+                        role="tab"
+                        id="tab-audit"
+                        aria-selected={resolvedTab === 'audit'}
+                        aria-controls="panel-audit"
+                        className={`nav-link fw-semibold ${
+                          resolvedTab === 'audit' ? 'active' : ''
+                        }`}
+                        onClick={() => setActiveTab('audit')}
+                      >
+                        Audit History
+                      </button>
+                    </li>
+                  </>
+                )}
               </ul>
             )}
 
@@ -282,11 +328,31 @@ function DashboardPage() {
                 onSelectCity={handleSelectCityOverview}
                 onRefresh={handleRefresh}
               />
-            ) : activeTab === 'opd' ? (
+            ) : resolvedTab === 'opd' ? (
               <div role="tabpanel" id="panel-opd" aria-labelledby="tab-opd">
                 <OpdQueuePanel
                   hospitalCode={hospitalCode}
                   userRole={user?.role}
+                />
+              </div>
+            ) : resolvedTab === 'add-beds' && isHospitalAdmin ? (
+              <div
+                role="tabpanel"
+                id="panel-add-beds"
+                aria-labelledby="tab-add-beds"
+              >
+                <AddBedsPanel
+                  hospitalCode={hospitalCode}
+                  wards={wards}
+                  isLoadingWards={isInitialLoading}
+                  onBedsCreated={handleRefresh}
+                />
+              </div>
+            ) : resolvedTab === 'audit' && isHospitalAdmin ? (
+              <div role="tabpanel" id="panel-audit" aria-labelledby="tab-audit">
+                <AuditHistoryPanel
+                  key={`${sessionId}-${hospitalCode}`}
+                  hospitalCode={hospitalCode}
                 />
               </div>
             ) : (
@@ -318,6 +384,8 @@ function DashboardPage() {
                   <BedGrid
                     hospitalCode={hospitalData.hospitalCode}
                     beds={hospitalData.beds}
+                    capacitySummary={capacitySummary}
+                    pendingCheckCount={pendingCheckCount}
                     lastUpdated={lastUpdated}
                     isRefreshing={isRefreshing}
                     onRefresh={handleRefresh}

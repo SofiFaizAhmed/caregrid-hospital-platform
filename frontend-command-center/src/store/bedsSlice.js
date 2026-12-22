@@ -24,7 +24,10 @@ import {
 } from './authSlice.js'
 
 const initialState = {
-  hospitalData: null, // { hospitalCode, beds: [...] }
+  hospitalData: null, // { hospitalCode, beds: [...], pendingCheckCount, summary, wards }
+  pendingCheckCount: 0,
+  capacitySummary: null,
+  wards: [],
   cityOverviewCities: [],
   cityOverviewCitiesLoading: false,
   cityOverviewCitiesError: null,
@@ -53,6 +56,62 @@ function isStaleSessionError(error, getState, requestSessionId) {
     error?.name === 'StaleSessionError' ||
     getState().auth.sessionId !== requestSessionId
   )
+}
+
+function emptyCounts() {
+  return {
+    physicalCapacity: 0,
+    operationalCapacity: 0,
+    availableCount: 0,
+    pendingCount: 0,
+    heldCount: 0,
+    occupiedCount: 0,
+    cleaningCount: 0,
+  }
+}
+
+function applyStatusToCounts(counts, bedStatus) {
+  counts.physicalCapacity += 1
+  if (bedStatus === 'PENDING_CHECK') {
+    counts.pendingCount += 1
+  } else {
+    counts.operationalCapacity += 1
+    if (bedStatus === 'AVAILABLE') {
+      counts.availableCount += 1
+    } else if (bedStatus === 'HELD') {
+      counts.heldCount += 1
+    } else if (bedStatus === 'OCCUPIED') {
+      counts.occupiedCount += 1
+    } else if (bedStatus === 'CLEANING') {
+      counts.cleaningCount += 1
+    }
+  }
+}
+
+function syncCapacityFromBeds(state) {
+  const beds = state.hospitalData?.beds
+  if (!Array.isArray(beds)) {
+    return
+  }
+  const summary = emptyCounts()
+  const wardCountsByKey = new Map()
+  for (const bed of beds) {
+    applyStatusToCounts(summary, bed.status)
+    const key = `${bed.wardType}::${bed.wardName}`
+    if (!wardCountsByKey.has(key)) {
+      wardCountsByKey.set(key, emptyCounts())
+    }
+    applyStatusToCounts(wardCountsByKey.get(key), bed.status)
+  }
+  state.pendingCheckCount = summary.pendingCount
+  state.capacitySummary = summary
+  if (Array.isArray(state.wards)) {
+    state.wards = state.wards.map((ward) => {
+      const key = `${ward.wardType}::${ward.name}`
+      const next = wardCountsByKey.get(key) || emptyCounts()
+      return { ...ward, ...next }
+    })
+  }
 }
 
 function resyncHospitalBedsOnConflict(error, getState, dispatch, requestSessionId) {
@@ -477,6 +536,17 @@ const bedsSlice = createSlice({
       .addCase(loadHospitalBeds.fulfilled, (state, action) => {
         state.status = 'succeeded'
         state.hospitalData = action.payload
+        state.pendingCheckCount =
+          typeof action.payload.pendingCheckCount === 'number'
+            ? action.payload.pendingCheckCount
+            : 0
+        state.capacitySummary = action.payload.summary || null
+        state.wards = Array.isArray(action.payload.wards)
+          ? action.payload.wards
+          : []
+        if (!state.capacitySummary) {
+          syncCapacityFromBeds(state)
+        }
         state.error = null
         state.lastUpdated = new Date().toISOString()
       })
@@ -577,6 +647,7 @@ const bedsSlice = createSlice({
             match.version = updated.version
             match.heldBy = updated.heldBy
           }
+          syncCapacityFromBeds(state)
         }
 
         state.lastUpdated = new Date().toISOString()
@@ -627,6 +698,7 @@ const bedsSlice = createSlice({
               match.version = admission.bedVersion
             }
           }
+          syncCapacityFromBeds(state)
         }
 
         state.lastUpdated = new Date().toISOString()
@@ -676,6 +748,7 @@ const bedsSlice = createSlice({
             match.heldBy = null
             match.version = updated.version
           }
+          syncCapacityFromBeds(state)
         }
         state.lastUpdated = new Date().toISOString()
         state.actionFeedback = {
@@ -717,6 +790,7 @@ const bedsSlice = createSlice({
             match.activeAdmissionId = null
             match.version = updated.version
           }
+          syncCapacityFromBeds(state)
         }
         const closedCount = Array.isArray(updated.dischargedAdmissionIds)
           ? updated.dischargedAdmissionIds.length
@@ -764,11 +838,12 @@ const bedsSlice = createSlice({
             match.heldBy = null
             match.version = updated.version
           }
+          syncCapacityFromBeds(state)
         }
         state.lastUpdated = new Date().toISOString()
         state.actionFeedback = {
           type: 'success',
-          message: `Confirmed cleaning and marked bed ${updated.bedNumber} AVAILABLE (v${updated.version}).`,
+          message: `Verified readiness and marked bed ${updated.bedNumber} AVAILABLE (v${updated.version}).`,
         }
       })
       .addCase(markBedReadyThunk.rejected, (state, action) => {
@@ -782,7 +857,7 @@ const bedsSlice = createSlice({
           type: status === 409 ? 'conflict' : 'error',
           message:
             status === 409
-              ? `${detail || 'Bed is no longer in CLEANING state.'} Grid refreshed with latest PostgreSQL state.`
+              ? `${detail || 'Bed is no longer awaiting cleaning or readiness verification.'} Grid refreshed with latest PostgreSQL state.`
               : detail || 'Unable to mark this bed ready.',
         }
       })

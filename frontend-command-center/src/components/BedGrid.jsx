@@ -4,38 +4,22 @@ import {
   dischargeBedThunk,
   markBedReadyThunk,
 } from '../store/bedsSlice.js'
-import { getBedActionPermissions } from '../utils/bedActions.js'
+import { formatCapacitySummary } from '../utils/adminBedCapacity.js'
+import {
+  getBedActionPermissions,
+  getBedStatusMeta,
+} from '../utils/bedActions.js'
 import AdmissionModal from './AdmissionModal.jsx'
 
-const BED_STATUS_META = {
-  AVAILABLE: {
-    label: 'Available',
-    badgeClass:
-      'bg-success-subtle text-success-emphasis border border-success-subtle',
-    dotClass: 'bg-success',
-  },
-  HELD: {
-    label: 'Held',
-    badgeClass:
-      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
-    dotClass: 'bg-warning',
-  },
-  OCCUPIED: {
-    label: 'Occupied',
-    badgeClass:
-      'bg-danger-subtle text-danger-emphasis border border-danger-subtle',
-    dotClass: 'bg-danger',
-  },
-  CLEANING: {
-    label: 'Cleaning',
-    badgeClass:
-      'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
-    dotClass: 'bg-secondary',
-  },
-}
-
 const WARD_OPTIONS = ['ALL', 'ICU', 'HDU', 'GENERAL']
-const STATUS_OPTIONS = ['ALL', 'AVAILABLE', 'HELD', 'OCCUPIED', 'CLEANING']
+const STATUS_OPTIONS = [
+  'ALL',
+  'AVAILABLE',
+  'HELD',
+  'OCCUPIED',
+  'CLEANING',
+  'PENDING_CHECK',
+]
 
 function formatTimestamp(isoString) {
   if (!isoString) {
@@ -57,6 +41,8 @@ function formatCountdown(remainingMs) {
 function BedGrid({
   hospitalCode,
   beds,
+  capacitySummary,
+  pendingCheckCount = 0,
   lastUpdated,
   isRefreshing,
   onRefresh,
@@ -111,6 +97,7 @@ function BedGrid({
       held: 0,
       occupied: 0,
       cleaning: 0,
+      pending: 0,
     }
 
     for (const bed of beds) {
@@ -122,11 +109,26 @@ function BedGrid({
         counts.occupied += 1
       } else if (bed.status === 'CLEANING') {
         counts.cleaning += 1
+      } else if (bed.status === 'PENDING_CHECK') {
+        counts.pending += 1
       }
     }
 
     return counts
   }, [beds])
+
+  const formattedCapacity = useMemo(
+    () =>
+      formatCapacitySummary(
+        capacitySummary || {
+          physicalCapacity: kpis.total,
+          operationalCapacity: Math.max(0, kpis.total - kpis.pending),
+          availableCount: kpis.available,
+          pendingCount: pendingCheckCount || kpis.pending,
+        }
+      ),
+    [capacitySummary, kpis, pendingCheckCount]
+  )
 
   const filteredBeds = useMemo(() => {
     const needle = searchQuery.trim().toLowerCase()
@@ -296,52 +298,96 @@ function BedGrid({
         </div>
       )}
 
-      {/* KPI Summary Strip */}
-      <section aria-label="Bed status totals" className="row g-3 mb-4">
-        <div className="col-6 col-md-4 col-lg">
+      {/* Separated Capacity KPI Cards */}
+      <section aria-label="Capacity breakdown" className="row g-3 mb-3">
+        <div className="col-6 col-lg-3">
           <div className="card border-0 shadow-sm h-100">
             <div className="card-body py-3">
-              <div className="text-secondary small fw-medium">Total Beds</div>
-              <div className="h3 fw-bold text-dark mb-0">{kpis.total}</div>
+              <div className="text-secondary small fw-medium">
+                Physical Capacity
+              </div>
+              <div className="h3 fw-bold text-dark mb-0">
+                {formattedCapacity.physicalCapacity}
+              </div>
+              <div className="text-secondary small">All registered beds</div>
             </div>
           </div>
         </div>
-        <div className="col-6 col-md-4 col-lg">
+        <div className="col-6 col-lg-3">
           <div className="card border-0 shadow-sm h-100">
             <div className="card-body py-3">
-              <div className="text-success small fw-medium">Available</div>
+              <div className="text-primary small fw-medium">
+                Operational Capacity
+              </div>
+              <div className="h3 fw-bold text-primary mb-0">
+                {formattedCapacity.operationalCapacity}
+              </div>
+              <div className="text-secondary small">
+                Excludes pending checks
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="col-6 col-lg-3">
+          <div className="card border-0 shadow-sm h-100">
+            <div className="card-body py-3">
+              <div className="text-success small fw-medium">
+                Available Ready
+              </div>
               <div className="h3 fw-bold text-success mb-0">
-                {kpis.available}
+                {formattedCapacity.availableCount}
+              </div>
+              <div className="text-secondary small">Verified for patients</div>
+            </div>
+          </div>
+        </div>
+        <div className="col-6 col-lg-3">
+          <div className="card border-0 shadow-sm h-100">
+            <div className="card-body py-3">
+              <div className="text-info-emphasis small fw-medium">
+                Pending Checks
+              </div>
+              <div className="h3 fw-bold text-info-emphasis mb-0">
+                {formattedCapacity.pendingCount}
+              </div>
+              <div className="text-secondary small">
+                Hidden from public feed
               </div>
             </div>
           </div>
         </div>
-        <div className="col-6 col-md-4 col-lg">
-          <div className="card border-0 shadow-sm h-100">
-            <div className="card-body py-3">
-              <div className="text-warning-emphasis small fw-medium">Held</div>
-              <div className="h3 fw-bold text-warning-emphasis mb-0">
-                {kpis.held}
-              </div>
-            </div>
+      </section>
+
+      {/* Live Status Counts */}
+      <section aria-label="Bed status totals" className="row g-2 mb-4">
+        <div className="col-6 col-sm-4 col-lg">
+          <div className="bg-white border rounded-2 px-3 py-2 d-flex justify-content-between align-items-center small">
+            <span className="text-success fw-medium">Available</span>
+            <strong className="text-success">{kpis.available}</strong>
           </div>
         </div>
-        <div className="col-6 col-md-4 col-lg">
-          <div className="card border-0 shadow-sm h-100">
-            <div className="card-body py-3">
-              <div className="text-danger small fw-medium">Occupied</div>
-              <div className="h3 fw-bold text-danger mb-0">{kpis.occupied}</div>
-            </div>
+        <div className="col-6 col-sm-4 col-lg">
+          <div className="bg-white border rounded-2 px-3 py-2 d-flex justify-content-between align-items-center small">
+            <span className="text-warning-emphasis fw-medium">Held</span>
+            <strong className="text-warning-emphasis">{kpis.held}</strong>
           </div>
         </div>
-        <div className="col-12 col-md-4 col-lg">
-          <div className="card border-0 shadow-sm h-100">
-            <div className="card-body py-3">
-              <div className="text-secondary small fw-medium">Cleaning</div>
-              <div className="h3 fw-bold text-secondary mb-0">
-                {kpis.cleaning}
-              </div>
-            </div>
+        <div className="col-6 col-sm-4 col-lg">
+          <div className="bg-white border rounded-2 px-3 py-2 d-flex justify-content-between align-items-center small">
+            <span className="text-danger fw-medium">Occupied</span>
+            <strong className="text-danger">{kpis.occupied}</strong>
+          </div>
+        </div>
+        <div className="col-6 col-sm-6 col-lg">
+          <div className="bg-white border rounded-2 px-3 py-2 d-flex justify-content-between align-items-center small">
+            <span className="text-secondary fw-medium">Cleaning</span>
+            <strong className="text-secondary">{kpis.cleaning}</strong>
+          </div>
+        </div>
+        <div className="col-12 col-sm-6 col-lg">
+          <div className="bg-white border rounded-2 px-3 py-2 d-flex justify-content-between align-items-center small">
+            <span className="text-info-emphasis fw-medium">Pending Check</span>
+            <strong className="text-info-emphasis">{kpis.pending}</strong>
           </div>
         </div>
       </section>
@@ -453,10 +499,10 @@ function BedGrid({
       ) : (
         <div className="row g-3">
           {filteredBeds.map((bed) => {
-            const statusMeta =
-              BED_STATUS_META[bed.status] || BED_STATUS_META.CLEANING
+            const statusMeta = getBedStatusMeta(bed.status)
 
             const {
+              isPendingCheck,
               isHeld,
               isHoldExpired,
               remainingMs,
@@ -521,6 +567,12 @@ function BedGrid({
                         />
                         <span>{statusMeta.label}</span>
                       </span>
+
+                      {isPendingCheck && (
+                        <span className="small text-info-emphasis mt-1">
+                          Awaiting readiness check — excluded from public counts
+                        </span>
+                      )}
 
                       {isHeld && (
                         <div className="small d-flex flex-column gap-0 mt-1">
@@ -627,7 +679,9 @@ function BedGrid({
                             }}
                             disabled={isCardBusy}
                           >
-                            Confirm Cleaning &amp; Mark Ready
+                            {isPendingCheck
+                              ? 'Verify Ready'
+                              : 'Confirm Cleaning & Mark Ready'}
                           </button>
                         )}
                       </div>
@@ -868,7 +922,9 @@ function MarkReadyModal({
                     id="mark-ready-modal-title"
                     className="modal-title h5 fw-bold text-dark mb-0"
                   >
-                    Confirm Cleaning &amp; Mark Ready — {bed.bedNumber}
+                    {bed.status === 'PENDING_CHECK'
+                      ? `Verify Ready — ${bed.bedNumber}`
+                      : `Confirm Cleaning & Mark Ready — ${bed.bedNumber}`}
                   </h2>
                   <p className="text-secondary small mb-0">
                     {bed.wardType} · {bed.wardName}
