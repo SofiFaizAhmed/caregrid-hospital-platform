@@ -45,6 +45,7 @@ from .services import (
     extract_client_ip,
     format_utc_iso,
     get_city_availability_payload,
+    get_public_cities,
     get_public_token_status,
     hold_bed,
     issue_opd_token,
@@ -241,9 +242,20 @@ def healthz(request):
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
+def public_cities(request):
+    """Public read endpoint returning sorted, distinct cities with active hospitals."""
+    return Response({'cities': get_public_cities()}, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
 def city_availability(request):
     """Public read endpoint returning aggregate bed availability across active hospitals."""
-    return Response(get_city_availability_payload(), status=status.HTTP_200_OK)
+    raw_city = request.query_params.get('city')
+    return Response(
+        get_city_availability_payload(city=raw_city),
+        status=status.HTTP_200_OK,
+    )
 
 
 @api_view(['GET'])

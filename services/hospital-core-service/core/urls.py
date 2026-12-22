@@ -15,6 +15,7 @@ from .views import (
     hospital_opd_queues,
     hospital_public_visibility_view,
     mark_bed_ready_view,
+    public_cities,
     public_token_status,
     queue_tokens_view,
     release_bed_hold_view,
@@ -24,6 +25,7 @@ from .views import (
 
 urlpatterns = [
     path('healthz', healthz, name='healthz'),
+    path('public/cities', public_cities, name='public-cities'),
     path('public/city-availability', city_availability, name='city-availability'),
     path(
         'public/tokens/<str:tracking_code>',

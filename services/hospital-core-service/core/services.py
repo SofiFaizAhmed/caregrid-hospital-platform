@@ -8,7 +8,8 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Max, OuterRef, Q, Subquery
+from django.db.models import Count, F, Func, Max, OuterRef, Q, Subquery, Value
+from django.db.models.functions import Trim
 from django.utils import timezone
 
 from .models import (
@@ -501,9 +502,53 @@ def compute_hospital_status(icu_available: int, icu_total: int) -> str:
     return 'NORMAL'
 
 
-def get_city_availability_payload() -> dict:
+def normalize_city_name(raw_city) -> str:
+    """Collapse leading, trailing, and repeated internal whitespace."""
+    if raw_city is None:
+        return ''
+    return ' '.join(str(raw_city).split())
+
+
+def get_public_cities() -> list[str]:
+    """Return sorted, distinct, normalized cities that have active hospitals."""
+    raw_cities = (
+        Hospital.objects.filter(is_active=True)
+        .values_list('city', flat=True)
+        .distinct()
+    )
+    seen = {}
+    for raw in raw_cities:
+        normalized = normalize_city_name(raw)
+        if not normalized:
+            continue
+        key = normalized.lower()
+        # Prefer capitalized variants when case duplicates exist (e.g. "Pune" over "pune").
+        if key not in seen or (
+            seen[key] == seen[key].lower() and normalized != normalized.lower()
+        ):
+            seen[key] = normalized
+    return sorted(seen.values(), key=lambda name: name.lower())
+
+
+def get_city_availability_payload(city=None) -> dict:
     """Fetch active hospitals with ICU/HDU/General bed totals in a single SQL query."""
-    bed_counts = Hospital.objects.filter(is_active=True).annotate(
+    normalized_city = normalize_city_name(city)
+    hospital_qs = Hospital.objects.filter(is_active=True)
+    if normalized_city:
+        # Normalize whitespace inside PostgreSQL so padded DB values match in 1 SQL query.
+        hospital_qs = hospital_qs.annotate(
+            _normalized_city=Trim(
+                Func(
+                    F('city'),
+                    Value(r'\s+'),
+                    Value(' '),
+                    Value('g'),
+                    function='REGEXP_REPLACE',
+                )
+            )
+        ).filter(_normalized_city__iexact=normalized_city)
+
+    bed_counts = hospital_qs.annotate(
         icu_available=Count(
             'wards__beds',
             filter=Q(

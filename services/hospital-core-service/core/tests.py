@@ -326,6 +326,159 @@ class CityAvailabilityAPITests(TestCase):
         self.assertEqual(alpha['status'], 'HIGH_LOAD')
 
 
+class PublicCityFilteringTests(TestCase):
+    def setUp(self):
+        self.cities_url = reverse('public-cities')
+        self.availability_url = reverse('city-availability')
+
+        # Fictional City A: 1 live, 1 paused, 1 inactive, 1 case/whitespace variant
+        self.nd_live = Hospital.objects.create(
+            code='nd-live',
+            name='Central General A',
+            area='Central',
+            city='New Delhi',
+            distance_km=Decimal('2.00'),
+            emergency_phone='+91-11-2300-6001',
+            avg_opd_wait_mins=18,
+            is_active=True,
+        )
+        nd_icu = Ward.objects.create(
+            hospital=self.nd_live, name='ICU', ward_type=Ward.WardType.ICU
+        )
+        Bed.objects.create(
+            ward=nd_icu, bed_number='ICU-1', status=Bed.BedStatus.AVAILABLE
+        )
+
+        self.nd_paused = Hospital.objects.create(
+            code='nd-paused',
+            name='North Paused Clinic',
+            area='North',
+            city='  new   delhi  ',
+            distance_km=Decimal('4.00'),
+            emergency_phone='+91-11-2300-6002',
+            avg_opd_wait_mins=30,
+            is_active=True,
+            public_status_paused=True,
+            public_pause_reason='Scheduled audit in progress.',
+            public_paused_at=timezone.now(),
+        )
+        nd_p_icu = Ward.objects.create(
+            hospital=self.nd_paused, name='ICU', ward_type=Ward.WardType.ICU
+        )
+        Bed.objects.create(
+            ward=nd_p_icu, bed_number='ICU-1', status=Bed.BedStatus.AVAILABLE
+        )
+
+        Hospital.objects.create(
+            code='nd-inactive',
+            name='Closed Clinic',
+            area='South',
+            city='New Delhi',
+            distance_km=Decimal('1.00'),
+            emergency_phone='+91-11-2300-6003',
+            avg_opd_wait_mins=0,
+            is_active=False,
+        )
+
+        # Fictional City B: 2 case variants (both active)
+        self.pune_hosp = Hospital.objects.create(
+            code='pn-live',
+            name='Deccan Care Center',
+            area='West',
+            city='pune',
+            distance_km=Decimal('3.00'),
+            emergency_phone='+91-20-2300-6011',
+            avg_opd_wait_mins=15,
+            is_active=True,
+        )
+        pn_icu = Ward.objects.create(
+            hospital=self.pune_hosp, name='ICU', ward_type=Ward.WardType.ICU
+        )
+        Bed.objects.create(
+            ward=pn_icu, bed_number='ICU-1', status=Bed.BedStatus.AVAILABLE
+        )
+        self.pune_cap = Hospital.objects.create(
+            code='pn-cap',
+            name='Riverfront Medical',
+            area='East',
+            city='Pune',
+            distance_km=Decimal('5.00'),
+            emergency_phone='+91-20-2300-6012',
+            avg_opd_wait_mins=22,
+            is_active=True,
+        )
+
+        # Fictional City C: only a paused active hospital (must still appear in /cities)
+        self.jaipur_paused = Hospital.objects.create(
+            code='jp-paused',
+            name='Pink City Care',
+            area='Central',
+            city='Jaipur',
+            distance_km=Decimal('2.50'),
+            emergency_phone='+91-14-2300-6021',
+            avg_opd_wait_mins=10,
+            is_active=True,
+            public_status_paused=True,
+        )
+
+        # Fictional City D: only inactive hospital (must NOT appear in /cities)
+        Hospital.objects.create(
+            code='gh-inactive',
+            name='Archived Hospital',
+            area='Old',
+            city='GhostCity',
+            distance_km=Decimal('1.00'),
+            emergency_phone='+91-99-2300-6031',
+            avg_opd_wait_mins=0,
+            is_active=False,
+        )
+
+    def test_public_cities_sorted_deduplicated_and_excludes_inactive_only(self):
+        with self.assertNumQueries(1):
+            res = self.client.get(self.cities_url)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json(), {'cities': ['Jaipur', 'New Delhi', 'Pune']})
+
+    def test_city_filter_case_whitespace_paused_inactive_and_single_query(self):
+        # Case-insensitive + extra whitespace matches both New Delhi rows, excludes inactive & Pune.
+        with self.assertNumQueries(1):
+            res = self.client.get(self.availability_url, {'city': '  NEW   delhi  '})
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(set(data.keys()), {'updatedAt', 'hospitals'})
+        self.assertEqual([h['id'] for h in data['hospitals']], ['nd-live', 'nd-paused'])
+
+        paused = data['hospitals'][1]
+        self.assertEqual(paused['status'], 'PAUSED')
+        self.assertIs(paused['publicStatusPaused'], True)
+        self.assertEqual(
+            paused['beds'],
+            {
+                'icu': {'available': None, 'total': None},
+                'hdu': {'available': None, 'total': None},
+                'general': {'available': None, 'total': None},
+            },
+        )
+
+        # City B returns only Pune hospitals.
+        pune_res = self.client.get(self.availability_url, {'city': 'PUNE'})
+        self.assertEqual(pune_res.status_code, 200)
+        self.assertEqual(
+            [h['id'] for h in pune_res.json()['hospitals']],
+            ['pn-live', 'pn-cap'],
+        )
+
+        # Whitespace-only city param behaves as unfiltered.
+        unfiltered = self.client.get(self.availability_url, {'city': '   '})
+        self.assertEqual(unfiltered.status_code, 200)
+        self.assertEqual(len(unfiltered.json()['hospitals']), 5)
+
+        # Unknown city returns empty list (never substitutes another city).
+        unknown = self.client.get(self.availability_url, {'city': 'NonExistentCity'})
+        self.assertEqual(unknown.status_code, 200)
+        self.assertEqual(unknown.json()['hospitals'], [])
+
+
 class StaffProfileModelTests(TestCase):
     def test_hospital_scoped_role_requires_hospital(self):
         user = get_user_model().objects.create_user(
