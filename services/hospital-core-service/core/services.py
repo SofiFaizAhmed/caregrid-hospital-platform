@@ -1,5 +1,6 @@
 import ipaddress
 import logging
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import date, timedelta, timezone as dt_timezone
@@ -16,6 +17,7 @@ from .models import (
     Admission,
     AuditEvent,
     Bed,
+    BedAdditionBatch,
     Hospital,
     OpdQueue,
     OpdToken,
@@ -46,6 +48,12 @@ PUBLIC_TOKEN_NOTICE = (
 AUDIT_METADATA_ALLOWLIST = frozenset({
     'bedNumber',
     'wardType',
+    'wardId',
+    'wardName',
+    'quantity',
+    'bedNumbers',
+    'bedStatus',
+    'bedAdditionBatchId',
     'admissionId',
     'replayed',
     'queueCode',
@@ -64,6 +72,14 @@ AUDIT_METADATA_ALLOWLIST = frozenset({
     'accountType',
     'savedCity',
 })
+
+MAX_BEDS_PER_BATCH = 50
+DEFAULT_WARD_BED_PREFIX = {
+    Ward.WardType.ICU: 'ICU',
+    Ward.WardType.HDU: 'HDU',
+    Ward.WardType.GENERAL: 'GEN',
+}
+BED_NUMBER_PATTERN = re.compile(r'^([A-Za-z]+)-(\d+)$')
 
 PRIORITY_NAME_TO_VALUE = {
     choice.name: choice.value for choice in OpdToken.Priority
@@ -558,7 +574,10 @@ def get_city_availability_payload(city=None) -> dict:
         ),
         icu_total=Count(
             'wards__beds',
-            filter=Q(wards__ward_type=Ward.WardType.ICU),
+            filter=(
+                Q(wards__ward_type=Ward.WardType.ICU)
+                & ~Q(wards__beds__status=Bed.BedStatus.PENDING_CHECK)
+            ),
         ),
         hdu_available=Count(
             'wards__beds',
@@ -569,7 +588,10 @@ def get_city_availability_payload(city=None) -> dict:
         ),
         hdu_total=Count(
             'wards__beds',
-            filter=Q(wards__ward_type=Ward.WardType.HDU),
+            filter=(
+                Q(wards__ward_type=Ward.WardType.HDU)
+                & ~Q(wards__beds__status=Bed.BedStatus.PENDING_CHECK)
+            ),
         ),
         general_available=Count(
             'wards__beds',
@@ -580,7 +602,10 @@ def get_city_availability_payload(city=None) -> dict:
         ),
         general_total=Count(
             'wards__beds',
-            filter=Q(wards__ward_type=Ward.WardType.GENERAL),
+            filter=(
+                Q(wards__ward_type=Ward.WardType.GENERAL)
+                & ~Q(wards__beds__status=Bed.BedStatus.PENDING_CHECK)
+            ),
         ),
     ).order_by('distance_km', 'name').values(
         'code',
@@ -781,6 +806,11 @@ def hold_bed(bed_id, user, profile, now=None, request_meta=None):
                 target_hospital=bed.ward.hospital,
             )
 
+        if bed.status == Bed.BedStatus.PENDING_CHECK:
+            raise BedConflictError(
+                f'Bed {bed.bed_number} is PENDING_CHECK and requires readiness verification before it can be held.'
+            )
+
         if bed.status != Bed.BedStatus.AVAILABLE and not _is_hold_expired(bed, current_time):
             raise BedConflictError(
                 f'Bed {bed.bed_number} is currently {bed.status} and cannot be held.'
@@ -943,6 +973,11 @@ def admit_patient(
         if existing is not None:
             _record_replayed_admission_audit(existing, user, profile, meta)
             return existing, False
+
+        if bed.status == Bed.BedStatus.PENDING_CHECK:
+            raise BedConflictError(
+                f'Bed {bed.bed_number} is PENDING_CHECK and requires readiness verification before a patient can be admitted.'
+            )
 
         is_available = bed.status == Bed.BedStatus.AVAILABLE
         is_held_by_caller = (
@@ -1283,9 +1318,9 @@ def mark_bed_ready(
                 'Both cleaningConfirmed and staffAndEquipmentReady must be true.'
             )
 
-        if bed.status != Bed.BedStatus.CLEANING:
+        if bed.status not in (Bed.BedStatus.CLEANING, Bed.BedStatus.PENDING_CHECK):
             raise BedConflictError(
-                f'Bed {bed.bed_number} is currently {bed.status} and cannot be marked ready before CLEANING.'
+                f'Bed {bed.bed_number} is currently {bed.status} and cannot be marked ready.'
             )
 
         from_status = bed.status
@@ -1323,6 +1358,429 @@ def mark_bed_ready(
             },
         )
         return bed
+
+
+def _empty_capacity_counts():
+    return {
+        'physicalCapacity': 0,
+        'operationalCapacity': 0,
+        'availableCount': 0,
+        'pendingCount': 0,
+        'heldCount': 0,
+        'occupiedCount': 0,
+        'cleaningCount': 0,
+    }
+
+
+def _apply_bed_status_to_counts(counts, bed_status):
+    counts['physicalCapacity'] += 1
+    if bed_status == Bed.BedStatus.PENDING_CHECK:
+        counts['pendingCount'] += 1
+    else:
+        counts['operationalCapacity'] += 1
+        if bed_status == Bed.BedStatus.AVAILABLE:
+            counts['availableCount'] += 1
+        elif bed_status == Bed.BedStatus.HELD:
+            counts['heldCount'] += 1
+        elif bed_status == Bed.BedStatus.OCCUPIED:
+            counts['occupiedCount'] += 1
+        elif bed_status == Bed.BedStatus.CLEANING:
+            counts['cleaningCount'] += 1
+
+
+def _compute_ward_capacity_counts(ward):
+    counts = _empty_capacity_counts()
+    for bed_status in Bed.objects.filter(ward=ward).values_list('status', flat=True):
+        _apply_bed_status_to_counts(counts, bed_status)
+    return counts
+
+
+def get_hospital_beds_payload(hospital_code):
+    """Build protected hospital bed payload with separated physical/operational/pending counts."""
+    hospital = Hospital.objects.filter(code=hospital_code, is_active=True).first()
+    if hospital is None:
+        raise BedNotFoundError('Active hospital not found.')
+
+    wards = list(
+        Ward.objects.filter(hospital=hospital).order_by('ward_type', 'name')
+    )
+    ward_entries = {
+        ward.id: {
+            'id': str(ward.id),
+            'name': ward.name,
+            'wardType': ward.ward_type,
+            **_empty_capacity_counts(),
+        }
+        for ward in wards
+    }
+    summary = _empty_capacity_counts()
+
+    active_admission_subquery = (
+        Admission.objects.filter(
+            bed_id=OuterRef('pk'),
+            status=Admission.Status.ACTIVE,
+        )
+        .values('id')[:1]
+    )
+
+    beds = (
+        Bed.objects.filter(ward__hospital=hospital)
+        .select_related('ward', 'held_by')
+        .annotate(active_admission_id=Subquery(active_admission_subquery))
+        .order_by('ward__ward_type', 'ward__name', 'bed_number')
+    )
+
+    payload_beds = []
+    for bed in beds:
+        _apply_bed_status_to_counts(summary, bed.status)
+        if bed.ward_id in ward_entries:
+            _apply_bed_status_to_counts(ward_entries[bed.ward_id], bed.status)
+        payload_beds.append({
+            'id': str(bed.id),
+            'bedNumber': bed.bed_number,
+            'wardName': bed.ward.name,
+            'wardType': bed.ward.ward_type,
+            'status': bed.status,
+            'heldBy': bed.held_by.username if bed.held_by_id else None,
+            'holdExpiresAt': format_utc_iso(bed.hold_expires_at),
+            'version': bed.version,
+            'activeAdmissionId': (
+                str(bed.active_admission_id) if bed.active_admission_id else None
+            ),
+        })
+
+    return {
+        'hospitalCode': hospital.code,
+        'publicStatusPaused': hospital.public_status_paused,
+        'publicPauseReason': hospital.public_pause_reason,
+        'publicPausedAt': format_utc_iso(hospital.public_paused_at),
+        'pendingCheckCount': summary['pendingCount'],
+        'summary': summary,
+        'wards': list(ward_entries.values()),
+        'beds': payload_beds,
+    }
+
+
+def _validate_bed_addition_quantity(raw_quantity):
+    if (
+        isinstance(raw_quantity, bool)
+        or not isinstance(raw_quantity, int)
+        or raw_quantity < 1
+        or raw_quantity > MAX_BEDS_PER_BATCH
+    ):
+        raise BadRequestError(
+            f'quantity must be an integer between 1 and {MAX_BEDS_PER_BATCH}.'
+        )
+    return raw_quantity
+
+
+def _generate_next_bed_numbers(ward, existing_numbers, quantity):
+    """Generate sequential bed numbers matching the ward's existing prefix/padding."""
+    default_prefix = DEFAULT_WARD_BED_PREFIX.get(ward.ward_type, 'BED')
+    prefix = default_prefix
+    max_num = 0
+    pad_width = 3
+    prefix_counts = {}
+
+    for raw_number in existing_numbers:
+        match = BED_NUMBER_PATTERN.match(str(raw_number or '').strip())
+        if not match:
+            continue
+        p = match.group(1).upper()
+        digits = match.group(2)
+        prefix_counts[p] = prefix_counts.get(p, 0) + 1
+        num_val = int(digits)
+        if num_val > max_num:
+            max_num = num_val
+        if len(digits) > pad_width:
+            pad_width = len(digits)
+
+    if prefix_counts:
+        prefix = max(prefix_counts.items(), key=lambda item: (item[1], item[0] == default_prefix))[0]
+        # Recompute max sequence strictly for the chosen prefix when mixed prefixes exist.
+        max_num = 0
+        pad_width = 3
+        for raw_number in existing_numbers:
+            match = BED_NUMBER_PATTERN.match(str(raw_number or '').strip())
+            if match and match.group(1).upper() == prefix:
+                digits = match.group(2)
+                num_val = int(digits)
+                if num_val > max_num:
+                    max_num = num_val
+                if len(digits) > pad_width:
+                    pad_width = len(digits)
+
+    existing_set = set(existing_numbers)
+    generated = []
+    seq = max_num + 1
+    while len(generated) < quantity:
+        candidate = f'{prefix}-{seq:0{pad_width}d}'
+        if candidate not in existing_set:
+            generated.append(candidate)
+            existing_set.add(candidate)
+        seq += 1
+    return generated
+
+
+def _fetch_existing_bed_batch(
+    hospital_code,
+    idempotency_key,
+    profile,
+    *,
+    expected_ward_id,
+    expected_quantity,
+):
+    batch = (
+        BedAdditionBatch.objects.select_related('hospital', 'ward')
+        .filter(hospital__code=hospital_code, idempotency_key=idempotency_key)
+        .first()
+    )
+    if batch is None:
+        return None
+    if batch.hospital_id != profile.hospital_id:
+        raise BedPermissionError(
+            'This Idempotency-Key belongs to another hospital.',
+            reason_code='HOSPITAL_SCOPE_DENIED',
+            target_hospital=batch.hospital,
+        )
+    if batch.ward_id != expected_ward_id or batch.quantity != expected_quantity:
+        raise BedConflictError(
+            'Idempotency-Key has already been used for a different bed addition request.'
+        )
+    return batch
+
+
+def _serialize_bed_batch_response(batch, *, replayed):
+    beds = list(
+        Bed.objects.filter(
+            ward=batch.ward,
+            bed_number__in=batch.bed_numbers,
+        ).order_by('bed_number')
+    )
+    counts = _compute_ward_capacity_counts(batch.ward)
+    return {
+        'batchId': str(batch.id),
+        'hospitalCode': batch.hospital.code,
+        'wardId': str(batch.ward_id),
+        'wardName': batch.ward.name,
+        'wardType': batch.ward.ward_type,
+        'quantity': batch.quantity,
+        'status': Bed.BedStatus.PENDING_CHECK,
+        'replayed': replayed,
+        'bedNumbers': list(batch.bed_numbers),
+        'beds': [
+            {
+                'id': str(b.id),
+                'bedNumber': b.bed_number,
+                'status': b.status,
+            }
+            for b in beds
+        ],
+        **counts,
+    }
+
+
+def add_beds_to_ward(
+    hospital_code,
+    ward_id,
+    *,
+    raw_quantity,
+    raw_dry_run=False,
+    idempotency_key='',
+    user,
+    profile,
+    request_meta=None,
+):
+    """Add PENDING_CHECK beds to a ward safely, idempotently, and atomically.
+
+    Returns (payload, created). created=False indicates replay or dryRun preview.
+    """
+    if (
+        profile is None
+        or profile.role != StaffProfile.Role.HOSPITAL_ADMIN
+        or profile.hospital_id is None
+        or profile.hospital.code != hospital_code
+    ):
+        raise BedPermissionError(
+            'Only a hospital administrator for this hospital can add beds.',
+            reason_code='ROLE_NOT_AUTHORIZED',
+        )
+
+    if not isinstance(raw_dry_run, bool):
+        raise BadRequestError('dryRun must be a boolean (true or false).')
+    dry_run = raw_dry_run
+
+    quantity = _validate_bed_addition_quantity(raw_quantity)
+
+    cleaned_key = ''
+    if not dry_run:
+        if not isinstance(idempotency_key, str):
+            raise BadRequestError('Idempotency-Key header is required.')
+        cleaned_key = idempotency_key.strip()
+        if not cleaned_key:
+            raise BadRequestError('Idempotency-Key header is required.')
+        if len(cleaned_key) > 128:
+            raise BadRequestError('Idempotency-Key header must be 128 characters or fewer.')
+
+    try:
+        ward_uuid = ward_id if isinstance(ward_id, uuid.UUID) else uuid.UUID(str(ward_id))
+    except (ValueError, TypeError) as exc:
+        raise BadRequestError('wardId must be a valid UUID.') from exc
+
+    meta = request_meta or {}
+
+    with transaction.atomic():
+        if not dry_run:
+            # Fast-path replay check (scope first, then exact wardId + quantity match).
+            existing = _fetch_existing_bed_batch(
+                hospital_code,
+                cleaned_key,
+                profile,
+                expected_ward_id=ward_uuid,
+                expected_quantity=quantity,
+            )
+            if existing is not None:
+                return _serialize_bed_batch_response(existing, replayed=True), False
+
+        try:
+            ward = (
+                Ward.objects.select_for_update(of=('self',))
+                .select_related('hospital')
+                .get(id=ward_uuid)
+            )
+        except Ward.DoesNotExist as exc:
+            raise BedNotFoundError('Ward not found.') from exc
+
+        if ward.hospital_id != profile.hospital_id or ward.hospital.code != hospital_code:
+            raise BedPermissionError(
+                'You do not have permission to add beds to a ward at another hospital.',
+                reason_code='HOSPITAL_SCOPE_DENIED',
+                target_hospital=ward.hospital,
+            )
+
+        if not ward.hospital.is_active:
+            raise BedNotFoundError('Active hospital not found.')
+
+        if not dry_run:
+            # Re-check after acquiring the Ward lock so queued identical calls replay cleanly.
+            existing = _fetch_existing_bed_batch(
+                hospital_code,
+                cleaned_key,
+                profile,
+                expected_ward_id=ward_uuid,
+                expected_quantity=quantity,
+            )
+            if existing is not None:
+                return _serialize_bed_batch_response(existing, replayed=True), False
+
+        existing_rows = list(
+            Bed.objects.filter(ward=ward).values_list('bed_number', 'status')
+        )
+        existing_numbers = [row[0] for row in existing_rows]
+        proposed_numbers = _generate_next_bed_numbers(ward, existing_numbers, quantity)
+
+        counts = _empty_capacity_counts()
+        for _, bed_status in existing_rows:
+            _apply_bed_status_to_counts(counts, bed_status)
+
+        if dry_run:
+            projected = {
+                **counts,
+                'physicalCapacity': counts['physicalCapacity'] + quantity,
+                'pendingCount': counts['pendingCount'] + quantity,
+            }
+            return {
+                'dryRun': True,
+                'hospitalCode': ward.hospital.code,
+                'wardId': str(ward.id),
+                'wardName': ward.name,
+                'wardType': ward.ward_type,
+                'quantity': quantity,
+                'status': Bed.BedStatus.PENDING_CHECK,
+                'proposedBedNumbers': proposed_numbers,
+                'currentCounts': counts,
+                'projectedCounts': projected,
+                **projected,
+            }, False
+
+        try:
+            # Savepoint catches concurrent duplicate Idempotency-Key across wards in the same hospital.
+            with transaction.atomic():
+                batch = BedAdditionBatch.objects.create(
+                    hospital=ward.hospital,
+                    ward=ward,
+                    idempotency_key=cleaned_key,
+                    quantity=quantity,
+                    bed_numbers=proposed_numbers,
+                    created_by=user,
+                )
+        except IntegrityError:
+            existing = _fetch_existing_bed_batch(
+                hospital_code,
+                cleaned_key,
+                profile,
+                expected_ward_id=ward_uuid,
+                expected_quantity=quantity,
+            )
+            if existing is not None:
+                return _serialize_bed_batch_response(existing, replayed=True), False
+            raise
+
+        created_beds = Bed.objects.bulk_create([
+            Bed(
+                ward=ward,
+                bed_number=bed_number,
+                status=Bed.BedStatus.PENDING_CHECK,
+            )
+            for bed_number in proposed_numbers
+        ])
+
+        record_audit_event(
+            action=AuditEvent.Action.BEDS_ADDED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=ward.hospital,
+            actor=user,
+            profile=profile,
+            target_type='WARD',
+            target_id=str(ward.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'wardId': str(ward.id),
+                'wardName': ward.name,
+                'wardType': ward.ward_type,
+                'quantity': quantity,
+                'bedNumbers': proposed_numbers,
+                'bedStatus': Bed.BedStatus.PENDING_CHECK,
+                'bedAdditionBatchId': str(batch.id),
+            },
+        )
+
+        updated_counts = {
+            **counts,
+            'physicalCapacity': counts['physicalCapacity'] + quantity,
+            'pendingCount': counts['pendingCount'] + quantity,
+        }
+        return {
+            'batchId': str(batch.id),
+            'hospitalCode': ward.hospital.code,
+            'wardId': str(ward.id),
+            'wardName': ward.name,
+            'wardType': ward.ward_type,
+            'quantity': quantity,
+            'status': Bed.BedStatus.PENDING_CHECK,
+            'replayed': False,
+            'bedNumbers': proposed_numbers,
+            'beds': [
+                {
+                    'id': str(b.id),
+                    'bedNumber': b.bed_number,
+                    'status': b.status,
+                }
+                for b in created_beds
+            ],
+            **updated_counts,
+        }, True
 
 
 def get_public_token_status(tracking_code: str) -> dict:

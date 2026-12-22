@@ -3,6 +3,7 @@ from django.urls import path
 from .views import (
     CareGridTokenObtainPairView,
     CareGridTokenRefreshView,
+    add_ward_beds_view,
     auth_me,
     call_next_token_view,
     city_availability,
@@ -37,6 +38,11 @@ urlpatterns = [
     path('auth/refresh', CareGridTokenRefreshView.as_view(), name='auth-refresh'),
     path('auth/me', auth_me, name='auth-me'),
     path('hospitals/<str:hospital_code>/beds', hospital_beds, name='hospital-beds'),
+    path(
+        'hospitals/<str:hospital_code>/wards/<uuid:ward_id>/beds',
+        add_ward_beds_view,
+        name='ward-add-beds',
+    ),
     path('beds/<uuid:bed_id>/hold', hold_bed_view, name='bed-hold'),
     path(
         'beds/<uuid:bed_id>/release-hold',

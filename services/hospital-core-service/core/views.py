@@ -1,7 +1,6 @@
 import uuid
 
 from django.db import DatabaseError, connection
-from django.db.models import OuterRef, Subquery
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import AuthenticationFailed
@@ -10,7 +9,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
-from .models import Admission, AuditEvent, Bed, Hospital
+from .models import AuditEvent
 from .permissions import (
     CanManageHospitalBeds,
     CanManageHospitalQueue,
@@ -38,6 +37,7 @@ from .services import (
     SignupConflictError,
     SignupValidationError,
     TokenNotFoundError,
+    add_beds_to_ward,
     admit_patient,
     call_next_opd_token,
     create_opd_queue,
@@ -45,6 +45,7 @@ from .services import (
     extract_client_ip,
     format_utc_iso,
     get_city_availability_payload,
+    get_hospital_beds_payload,
     get_public_cities,
     get_public_token_status,
     hold_bed,
@@ -318,54 +319,52 @@ def auth_me(request):
 @permission_classes([IsAuthenticated, HasHospitalScope])
 def hospital_beds(request, hospital_code):
     """Protected multi-tenant endpoint listing individual beds for one hospital."""
-    hospital = Hospital.objects.filter(code=hospital_code, is_active=True).first()
-    if hospital is None:
+    try:
+        payload = get_hospital_beds_payload(hospital_code)
+    except BedNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+
+    return Response(payload, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, HasHospitalScope, IsHospitalAdminForHospital])
+def add_ward_beds_view(request, hospital_code, ward_id):
+    """Hospital-admin endpoint to preview or idempotently add PENDING_CHECK beds to a ward."""
+    if not isinstance(request.data, dict):
         return Response(
-            {'detail': 'Active hospital not found.'},
-            status=status.HTTP_404_NOT_FOUND,
+            {'detail': 'Request body must be a JSON object.'},
+            status=status.HTTP_400_BAD_REQUEST,
         )
 
-    active_admission_subquery = (
-        Admission.objects.filter(
-            bed_id=OuterRef('pk'),
-            status=Admission.Status.ACTIVE,
+    profile = get_staff_profile(request.user)
+    raw_dry_run = request.data.get('dryRun', False)
+    try:
+        payload, created = add_beds_to_ward(
+            hospital_code,
+            ward_id,
+            raw_quantity=request.data.get('quantity'),
+            raw_dry_run=raw_dry_run,
+            idempotency_key=request.headers.get('Idempotency-Key', ''),
+            user=request.user,
+            profile=profile,
+            request_meta=_request_meta(request),
         )
-        .values('id')[:1]
-    )
-
-    beds = (
-        Bed.objects.filter(ward__hospital=hospital)
-        .select_related('ward', 'held_by')
-        .annotate(active_admission_id=Subquery(active_admission_subquery))
-        .order_by('ward__ward_type', 'ward__name', 'bed_number')
-    )
-
-    payload_beds = [
-        {
-            'id': str(bed.id),
-            'bedNumber': bed.bed_number,
-            'wardName': bed.ward.name,
-            'wardType': bed.ward.ward_type,
-            'status': bed.status,
-            'heldBy': bed.held_by.username if bed.held_by_id else None,
-            'holdExpiresAt': format_utc_iso(bed.hold_expires_at),
-            'version': bed.version,
-            'activeAdmissionId': (
-                str(bed.active_admission_id) if bed.active_admission_id else None
-            ),
-        }
-        for bed in beds
-    ]
+    except BadRequestError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except BedNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except BedPermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='WARD', target_id=ward_id
+        )
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except BedConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
 
     return Response(
-        {
-            'hospitalCode': hospital.code,
-            'publicStatusPaused': hospital.public_status_paused,
-            'publicPauseReason': hospital.public_pause_reason,
-            'publicPausedAt': format_utc_iso(hospital.public_paused_at),
-            'beds': payload_beds,
-        },
-        status=status.HTTP_200_OK,
+        payload,
+        status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
     )
 
 

@@ -5,6 +5,7 @@ from .models import (
     Admission,
     AuditEvent,
     Bed,
+    BedAdditionBatch,
     Hospital,
     OpdQueue,
     OpdToken,
@@ -186,6 +187,43 @@ class BedAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     @admin.display(description='Hospital', ordering='ward__hospital__name')
     def hospital_name(self, obj):
         return obj.ward.hospital.name
+
+
+@admin.register(BedAdditionBatch)
+class BedAdditionBatchAdmin(admin.ModelAdmin):
+    """Strictly read-only admin view preserving idempotency batch history."""
+
+    list_display = (
+        'created_at',
+        'hospital',
+        'ward',
+        'quantity',
+        'idempotency_key',
+        'created_by',
+    )
+    list_filter = ('hospital', 'ward__ward_type')
+    search_fields = ('hospital__code', 'ward__name', 'idempotency_key', 'created_by__username')
+    list_select_related = ('hospital', 'ward', 'created_by')
+    readonly_fields = (
+        'id',
+        'hospital',
+        'ward',
+        'idempotency_key',
+        'quantity',
+        'bed_numbers',
+        'created_by',
+        'created_at',
+    )
+    actions = None
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(StaffProfile)

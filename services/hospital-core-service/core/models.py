@@ -87,6 +87,7 @@ class Bed(models.Model):
         HELD = 'HELD', 'Held'
         OCCUPIED = 'OCCUPIED', 'Occupied'
         CLEANING = 'CLEANING', 'Cleaning'
+        PENDING_CHECK = 'PENDING_CHECK', 'Pending Readiness Check'
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     ward = models.ForeignKey(
@@ -128,6 +129,45 @@ class Bed(models.Model):
 
     def __str__(self):
         return f'{self.ward.name} - {self.bed_number} ({self.status})'
+
+
+class BedAdditionBatch(models.Model):
+    """Tracks idempotent bulk bed-addition requests per hospital."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    hospital = models.ForeignKey(
+        Hospital,
+        on_delete=models.PROTECT,
+        related_name='bed_addition_batches',
+    )
+    ward = models.ForeignKey(
+        Ward,
+        on_delete=models.PROTECT,
+        related_name='bed_addition_batches',
+    )
+    idempotency_key = models.CharField(max_length=128)
+    quantity = models.PositiveIntegerField()
+    bed_numbers = models.JSONField(default=list)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='bed_addition_batches',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['hospital', 'idempotency_key'],
+                name='uniq_bed_addition_idempotency_per_hospital',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.hospital.code} - {self.ward.name} (+{self.quantity})'
 
 
 class StaffProfile(models.Model):
@@ -408,6 +448,7 @@ class AuditEvent(models.Model):
         ADMIN_RECORD_CHANGED = 'ADMIN_RECORD_CHANGED', 'Admin Record Changed'
         ADMIN_RECORD_DELETED = 'ADMIN_RECORD_DELETED', 'Admin Record Deleted'
         USER_SIGNED_UP = 'USER_SIGNED_UP', 'User Signed Up'
+        BEDS_ADDED = 'BEDS_ADDED', 'Beds Added'
 
     class Outcome(models.TextChoices):
         SUCCESS = 'SUCCESS', 'Success'

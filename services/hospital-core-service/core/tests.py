@@ -21,6 +21,7 @@ from core.models import (
     Admission,
     AuditEvent,
     Bed,
+    BedAdditionBatch,
     Hospital,
     OpdQueue,
     OpdToken,
@@ -33,6 +34,7 @@ from core.services import (
     PUBLIC_TOKEN_NOTICE,
     BedConflictError,
     QueueConflictError,
+    add_beds_to_ward,
     admit_patient,
     call_next_opd_token,
     compute_hospital_status,
@@ -4107,3 +4109,435 @@ class PublicSignupAndAccessProfileTests(TestCase):
             content_type='application/json',
         )
         self.assertEqual(expired_res.status_code, 401)
+
+
+class PendingCheckAndBulkBedAdditionAPITests(TestCase):
+    def setUp(self):
+        call_command('seed_caregrid')
+        self.password = 'CareGrid-Test-Pass-2026!'
+        user_model = get_user_model()
+
+        self.hosp1 = Hospital.objects.get(code='hosp-001')
+        self.hosp2 = Hospital.objects.get(code='hosp-002')
+        self.hosp1_icu = Ward.objects.get(hospital=self.hosp1, ward_type=Ward.WardType.ICU)
+        self.hosp1_hdu = Ward.objects.get(hospital=self.hosp1, ward_type=Ward.WardType.HDU)
+        self.hosp2_icu = Ward.objects.get(hospital=self.hosp2, ward_type=Ward.WardType.ICU)
+
+        def make_staff(username, role, hospital):
+            u = user_model.objects.create_user(username=username, password=self.password)
+            StaffProfile.objects.create(user=u, role=role, hospital=hospital)
+            return u
+
+        self.admin_hosp1 = make_staff('admin_h1_3a', StaffProfile.Role.HOSPITAL_ADMIN, self.hosp1)
+        self.admin_hosp2 = make_staff('admin_h2_3a', StaffProfile.Role.HOSPITAL_ADMIN, self.hosp2)
+        self.nurse_hosp1 = make_staff('nurse_h1_3a', StaffProfile.Role.TRIAGE_NURSE, self.hosp1)
+        self.doctor_hosp1 = make_staff('doctor_h1_3a', StaffProfile.Role.DOCTOR, self.hosp1)
+        self.pharm_hosp1 = make_staff('pharm_h1_3a', StaffProfile.Role.PHARMACY_MANAGER, self.hosp1)
+        self.city_auth = make_staff('city_3a', StaffProfile.Role.CITY_AUTHORITY, None)
+
+        self.public_user = user_model.objects.create_user(username='pub_3a', password=self.password)
+        PublicUserProfile.objects.create(user=self.public_user, saved_city='New Delhi')
+
+        self.add_url = reverse('ward-add-beds', args=['hosp-001', self.hosp1_icu.id])
+        self.hosp1_beds_url = reverse('hospital-beds', args=['hosp-001'])
+        self.city_url = reverse('city-availability')
+
+    def _auth(self, user):
+        token = str(AccessToken.for_user(user))
+        return {'HTTP_AUTHORIZATION': f'Bearer {token}'}
+
+    def _post_add(self, user, body, *, url=None, key=None):
+        headers = self._auth(user)
+        if key is not None:
+            headers['HTTP_IDEMPOTENCY_KEY'] = key
+        return self.client.post(
+            url or self.add_url,
+            body,
+            content_type='application/json',
+            **headers,
+        )
+
+    def test_rbac_strictly_restricts_bulk_bed_addition_to_same_hospital_admin(self):
+        forbidden_users = (
+            self.admin_hosp2,
+            self.nurse_hosp1,
+            self.doctor_hosp1,
+            self.pharm_hosp1,
+            self.city_auth,
+            self.public_user,
+        )
+        for idx, user in enumerate(forbidden_users):
+            res = self._post_add(user, {'quantity': 2}, key=f'rbac-deny-{idx}')
+            self.assertEqual(res.status_code, 403, f'Expected 403 for {user.username}')
+
+        # Cross-hospital ward UUID under own hospital URL must still return 403.
+        cross_ward_url = reverse('ward-add-beds', args=['hosp-001', self.hosp2_icu.id])
+        cross_res = self._post_add(
+            self.admin_hosp1,
+            {'quantity': 2},
+            url=cross_ward_url,
+            key='rbac-cross-ward',
+        )
+        self.assertEqual(cross_res.status_code, 403)
+        self.assertEqual(BedAdditionBatch.objects.count(), 0)
+        self.assertEqual(AuditEvent.objects.filter(action=AuditEvent.Action.BEDS_ADDED).count(), 0)
+
+        # Same-hospital HOSPITAL_ADMIN succeeds with 201.
+        ok_res = self._post_add(self.admin_hosp1, {'quantity': 2}, key='rbac-ok-1')
+        self.assertEqual(ok_res.status_code, 201)
+        self.assertEqual(ok_res.json()['status'], Bed.BedStatus.PENDING_CHECK)
+        self.assertEqual(ok_res.json()['bedNumbers'], ['ICU-021', 'ICU-022'])
+
+    def test_capacity_math_public_load_exclusion_and_readiness_verification(self):
+        # Baseline hosp-001 ICU: 20 physical / 20 operational / 6 available / 0 pending -> NORMAL.
+        base_staff = self.client.get(self.hosp1_beds_url, **self._auth(self.admin_hosp1)).json()
+        base_icu = next(w for w in base_staff['wards'] if w['id'] == str(self.hosp1_icu.id))
+        self.assertEqual(base_icu['physicalCapacity'], 20)
+        self.assertEqual(base_icu['operationalCapacity'], 20)
+        self.assertEqual(base_icu['availableCount'], 6)
+        self.assertEqual(base_icu['pendingCount'], 0)
+        self.assertEqual(base_staff['pendingCheckCount'], 0)
+
+        # Pause hosp-002 to verify paused masking stays intact.
+        self.hosp2.public_status_paused = True
+        self.hosp2.save(update_fields=['public_status_paused'])
+
+        # Add 5 PENDING_CHECK beds to hosp-001 ICU.
+        add_res = self._post_add(self.admin_hosp1, {'quantity': 5}, key='cap-math-1')
+        self.assertEqual(add_res.status_code, 201)
+        add_data = add_res.json()
+        self.assertEqual(add_data['physicalCapacity'], 25)
+        self.assertEqual(add_data['operationalCapacity'], 20)
+        self.assertEqual(add_data['availableCount'], 6)
+        self.assertEqual(add_data['pendingCount'], 5)
+        self.assertEqual(add_data['bedNumbers'], ['ICU-021', 'ICU-022', 'ICU-023', 'ICU-024', 'ICU-025'])
+
+        # Staff/admin GET /beds exposes separated counts cleanly.
+        after_add_staff = self.client.get(self.hosp1_beds_url, **self._auth(self.admin_hosp1)).json()
+        after_add_icu = next(w for w in after_add_staff['wards'] if w['id'] == str(self.hosp1_icu.id))
+        self.assertEqual(after_add_staff['pendingCheckCount'], 5)
+        self.assertEqual(after_add_icu['physicalCapacity'], 25)
+        self.assertEqual(after_add_icu['operationalCapacity'], 20)
+        self.assertEqual(after_add_icu['availableCount'], 6)
+        self.assertEqual(after_add_icu['pendingCount'], 5)
+
+        # Public city-availability (still 1 SQL query) excludes PENDING_CHECK from totals & load.
+        with self.assertNumQueries(1):
+            pub_res = self.client.get(self.city_url)
+        self.assertEqual(pub_res.status_code, 200)
+        by_code = {h['id']: h for h in pub_res.json()['hospitals']}
+        self.assertEqual(by_code['hosp-001']['beds']['icu'], {'available': 6, 'total': 20})
+        self.assertEqual(by_code['hosp-001']['status'], 'NORMAL')
+        self.assertEqual(by_code['hosp-002']['status'], 'PAUSED')
+        self.assertIsNone(by_code['hosp-002']['beds']['icu']['available'])
+        self.assertIsNone(by_code['hosp-002']['beds']['icu']['total'])
+
+        # Filtered ?city= query also stays 1 SQL query.
+        with self.assertNumQueries(1):
+            filtered_pub = self.client.get(f'{self.city_url}?city=New%20Delhi')
+        self.assertEqual(filtered_pub.status_code, 200)
+        filtered_h1 = next(h for h in filtered_pub.json()['hospitals'] if h['id'] == 'hosp-001')
+        self.assertEqual(filtered_h1['beds']['icu'], {'available': 6, 'total': 20})
+
+        # Confirm 2 PENDING_CHECK beds via mark-ready (requires both attestations).
+        created_beds = add_data['beds']
+        for pending_bed in created_beds[:2]:
+            ready_url = reverse('bed-mark-ready', args=[pending_bed['id']])
+            # Missing confirmation -> 400
+            bad = self.client.post(
+                ready_url,
+                {'cleaningConfirmed': True, 'staffAndEquipmentReady': False},
+                content_type='application/json',
+                **self._auth(self.admin_hosp1),
+            )
+            self.assertEqual(bad.status_code, 400)
+
+            ok = self.client.post(
+                ready_url,
+                {'cleaningConfirmed': True, 'staffAndEquipmentReady': True},
+                content_type='application/json',
+                **self._auth(self.admin_hosp1),
+            )
+            self.assertEqual(ok.status_code, 200)
+            self.assertEqual(ok.json()['status'], Bed.BedStatus.AVAILABLE)
+
+        # Now: 25 physical / 22 operational / 8 available / 3 pending.
+        after_ready_staff = self.client.get(self.hosp1_beds_url, **self._auth(self.admin_hosp1)).json()
+        after_ready_icu = next(w for w in after_ready_staff['wards'] if w['id'] == str(self.hosp1_icu.id))
+        self.assertEqual(after_ready_staff['pendingCheckCount'], 3)
+        self.assertEqual(after_ready_icu['physicalCapacity'], 25)
+        self.assertEqual(after_ready_icu['operationalCapacity'], 22)
+        self.assertEqual(after_ready_icu['availableCount'], 8)
+        self.assertEqual(after_ready_icu['pendingCount'], 3)
+
+        pub_after = self.client.get(self.city_url).json()
+        pub_h1_after = next(h for h in pub_after['hospitals'] if h['id'] == 'hosp-001')
+        self.assertEqual(pub_h1_after['beds']['icu'], {'available': 8, 'total': 22})
+
+    def test_pending_beds_never_lower_public_hospital_load_band(self):
+        # hosp-003 ICU has 0 available / 18 total -> DIVERSION.
+        # Adding 10 PENDING_CHECK beds must NOT change operational total (18) or status (DIVERSION).
+        h3 = Hospital.objects.get(code='hosp-003')
+        h3_icu = Ward.objects.get(hospital=h3, ward_type=Ward.WardType.ICU)
+        admin_h3 = get_user_model().objects.create_user(username='admin_h3_3a', password=self.password)
+        StaffProfile.objects.create(user=admin_h3, role=StaffProfile.Role.HOSPITAL_ADMIN, hospital=h3)
+
+        url = reverse('ward-add-beds', args=['hosp-003', h3_icu.id])
+        res = self._post_add(admin_h3, {'quantity': 10}, url=url, key='h3-load-check')
+        self.assertEqual(res.status_code, 201)
+
+        pub = self.client.get(self.city_url).json()
+        pub_h3 = next(h for h in pub['hospitals'] if h['id'] == 'hosp-003')
+        self.assertEqual(pub_h3['beds']['icu'], {'available': 0, 'total': 18})
+        self.assertEqual(pub_h3['status'], 'DIVERSION')
+
+        # A hospital with ONLY PENDING_CHECK beds reports 0/0 operational and DIVERSION.
+        only_pending = Hospital.objects.create(
+            code='hosp-pend-only',
+            name='Pending Only Clinic',
+            area='Test Area',
+            city='Pune',
+            distance_km=Decimal('9.00'),
+            emergency_phone='+91-20-2300-0001',
+            avg_opd_wait_mins=0,
+        )
+        po_ward = Ward.objects.create(
+            hospital=only_pending,
+            name='ICU Ward',
+            ward_type=Ward.WardType.ICU,
+        )
+        Bed.objects.create(ward=po_ward, bed_number='ICU-001', status=Bed.BedStatus.PENDING_CHECK)
+        pub_pune = self.client.get(f'{self.city_url}?city=Pune').json()['hospitals']
+        self.assertEqual(pub_pune[0]['beds']['icu'], {'available': 0, 'total': 0})
+        self.assertEqual(pub_pune[0]['status'], 'DIVERSION')
+
+    def test_pending_check_beds_cannot_be_held_or_admitted(self):
+        add_res = self._post_add(self.admin_hosp1, {'quantity': 1}, key='guard-pending-1')
+        self.assertEqual(add_res.status_code, 201)
+        pending_bed_id = add_res.json()['beds'][0]['id']
+
+        hold_res = self.client.post(
+            reverse('bed-hold', args=[pending_bed_id]),
+            content_type='application/json',
+            **self._auth(self.nurse_hosp1),
+        )
+        self.assertEqual(hold_res.status_code, 409)
+        self.assertIn('PENDING_CHECK', hold_res.json()['detail'])
+
+        admit_res = self.client.post(
+            reverse('create-admission'),
+            {'bedId': pending_bed_id, 'patientReference': 'PAT-3A-BLOCK'},
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='admit-pending-block',
+            **self._auth(self.nurse_hosp1),
+        )
+        self.assertEqual(admit_res.status_code, 409)
+        self.assertIn('PENDING_CHECK', admit_res.json()['detail'])
+
+    def test_validation_and_dry_run_preview(self):
+        for bad_qty in (0, -5, 1000, 2.5, True, '5', 'abc', None):
+            body = {} if bad_qty is None else {'quantity': bad_qty}
+            res = self._post_add(self.admin_hosp1, body, key='bad-qty-key')
+            self.assertEqual(res.status_code, 400, f'Expected 400 for quantity={bad_qty!r}')
+
+        # Missing / blank Idempotency-Key when dryRun is false -> 400.
+        self.assertEqual(self._post_add(self.admin_hosp1, {'quantity': 2}).status_code, 400)
+        self.assertEqual(self._post_add(self.admin_hosp1, {'quantity': 2}, key='   ').status_code, 400)
+
+        # dryRun: true requires no Idempotency-Key and writes zero rows or audit events.
+        before_beds = Bed.objects.filter(ward=self.hosp1_icu).count()
+        before_audits = AuditEvent.objects.filter(action=AuditEvent.Action.BEDS_ADDED).count()
+        dry_res = self._post_add(self.admin_hosp1, {'quantity': 3, 'dryRun': True})
+        self.assertEqual(dry_res.status_code, 200)
+        dry_data = dry_res.json()
+        self.assertIs(dry_data['dryRun'], True)
+        self.assertEqual(dry_data['proposedBedNumbers'], ['ICU-021', 'ICU-022', 'ICU-023'])
+        self.assertEqual(dry_data['projectedCounts']['physicalCapacity'], 23)
+        self.assertEqual(dry_data['projectedCounts']['operationalCapacity'], 20)
+        self.assertEqual(dry_data['projectedCounts']['availableCount'], 6)
+        self.assertEqual(dry_data['projectedCounts']['pendingCount'], 3)
+        self.assertEqual(Bed.objects.filter(ward=self.hosp1_icu).count(), before_beds)
+        self.assertEqual(BedAdditionBatch.objects.count(), 0)
+        self.assertEqual(AuditEvent.objects.filter(action=AuditEvent.Action.BEDS_ADDED).count(), before_audits)
+
+    def test_idempotency_replay_and_mismatch_conflict(self):
+        first = self._post_add(self.admin_hosp1, {'quantity': 3}, key='idem-batch-1')
+        self.assertEqual(first.status_code, 201)
+        self.assertIs(first.json()['replayed'], False)
+        self.assertEqual(Bed.objects.filter(ward=self.hosp1_icu).count(), 23)
+
+        # Identical key + ward + quantity -> 200 replay, zero extra beds or audit rows.
+        replay = self._post_add(self.admin_hosp1, {'quantity': 3}, key='idem-batch-1')
+        self.assertEqual(replay.status_code, 200)
+        self.assertIs(replay.json()['replayed'], True)
+        self.assertEqual(replay.json()['batchId'], first.json()['batchId'])
+        self.assertEqual(replay.json()['bedNumbers'], first.json()['bedNumbers'])
+        self.assertEqual(Bed.objects.filter(ward=self.hosp1_icu).count(), 23)
+        self.assertEqual(AuditEvent.objects.filter(action=AuditEvent.Action.BEDS_ADDED).count(), 1)
+
+        # Same key + changed quantity -> 409 Conflict.
+        diff_qty = self._post_add(self.admin_hosp1, {'quantity': 4}, key='idem-batch-1')
+        self.assertEqual(diff_qty.status_code, 409)
+        self.assertEqual(Bed.objects.filter(ward=self.hosp1_icu).count(), 23)
+        self.assertEqual(AuditEvent.objects.filter(action=AuditEvent.Action.BEDS_ADDED).count(), 1)
+
+        # Same key + different ward in same hospital -> 409 Conflict.
+        hdu_url = reverse('ward-add-beds', args=['hosp-001', self.hosp1_hdu.id])
+        diff_ward = self._post_add(self.admin_hosp1, {'quantity': 3}, url=hdu_url, key='idem-batch-1')
+        self.assertEqual(diff_ward.status_code, 409)
+        self.assertEqual(Bed.objects.filter(ward=self.hosp1_hdu).count(), 15)
+        self.assertEqual(AuditEvent.objects.filter(action=AuditEvent.Action.BEDS_ADDED).count(), 1)
+
+    def test_audit_event_recorded_and_fails_closed_on_db_error(self):
+        ok_res = self._post_add(self.admin_hosp1, {'quantity': 2}, key='audit-ok-1')
+        self.assertEqual(ok_res.status_code, 201)
+
+        event = AuditEvent.objects.get(action=AuditEvent.Action.BEDS_ADDED)
+        self.assertEqual(event.outcome, AuditEvent.Outcome.SUCCESS)
+        self.assertEqual(event.actor_id, self.admin_hosp1.id)
+        self.assertEqual(event.actor_role, StaffProfile.Role.HOSPITAL_ADMIN)
+        self.assertEqual(event.hospital_id, self.hosp1.id)
+        self.assertEqual(event.target_type, 'WARD')
+        self.assertEqual(event.target_id, str(self.hosp1_icu.id))
+        self.assertEqual(event.metadata['wardId'], str(self.hosp1_icu.id))
+        self.assertEqual(event.metadata['quantity'], 2)
+        self.assertEqual(event.metadata['bedNumbers'], ['ICU-021', 'ICU-022'])
+        self.assertEqual(event.metadata['bedStatus'], Bed.BedStatus.PENDING_CHECK)
+        self.assertEqual(event.metadata['bedAdditionBatchId'], ok_res.json()['batchId'])
+
+        # Force DB failure during audit write -> entire transaction rolls back.
+        before_beds = Bed.objects.filter(ward=self.hosp1_icu).count()
+        before_batches = BedAdditionBatch.objects.count()
+        with patch('core.models.AuditEvent.objects.create', side_effect=DatabaseError('audit disk full')):
+            with self.assertRaises(DatabaseError):
+                add_beds_to_ward(
+                    'hosp-001',
+                    self.hosp1_icu.id,
+                    raw_quantity=3,
+                    idempotency_key='audit-fail-closed-1',
+                    user=self.admin_hosp1,
+                    profile=self.admin_hosp1.staff_profile,
+                )
+
+        self.assertEqual(Bed.objects.filter(ward=self.hosp1_icu).count(), before_beds)
+        self.assertEqual(BedAdditionBatch.objects.count(), before_batches)
+
+
+class BulkBedAdditionConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        self.password = 'CareGrid-Test-Pass-2026!'
+        self.hospital = Hospital.objects.create(
+            code='conc-3a',
+            name='Concurrency Test Hospital',
+            area='Central',
+            city='New Delhi',
+            distance_km=Decimal('1.00'),
+            emergency_phone='+91-11-2300-3333',
+            avg_opd_wait_mins=10,
+        )
+        self.icu_ward = Ward.objects.create(
+            hospital=self.hospital,
+            name='ICU Ward',
+            ward_type=Ward.WardType.ICU,
+        )
+        self.hdu_ward = Ward.objects.create(
+            hospital=self.hospital,
+            name='HDU Ward',
+            ward_type=Ward.WardType.HDU,
+        )
+        Bed.objects.create(ward=self.icu_ward, bed_number='ICU-001', status=Bed.BedStatus.AVAILABLE)
+
+        user_model = get_user_model()
+        self.admin_user = user_model.objects.create_user(
+            username='conc_admin_3a',
+            password=self.password,
+        )
+        self.admin_profile = StaffProfile.objects.create(
+            user=self.admin_user,
+            role=StaffProfile.Role.HOSPITAL_ADMIN,
+            hospital=self.hospital,
+        )
+
+    def test_concurrent_additions_to_same_ward_produce_unique_bed_numbers(self):
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+        lock = threading.Lock()
+
+        def worker(key, qty):
+            try:
+                barrier.wait(timeout=5)
+                payload, created = add_beds_to_ward(
+                    self.hospital.code,
+                    self.icu_ward.id,
+                    raw_quantity=qty,
+                    idempotency_key=key,
+                    user=self.admin_user,
+                    profile=self.admin_profile,
+                )
+                with lock:
+                    results.append((created, payload['bedNumbers']))
+            except Exception as exc:
+                with lock:
+                    errors.append(exc)
+            finally:
+                connections.close_all()
+
+        t1 = threading.Thread(target=worker, args=('conc-key-1', 3))
+        t2 = threading.Thread(target=worker, args=('conc-key-2', 3))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(created for created, _ in results))
+        all_new = results[0][1] + results[1][1]
+        self.assertEqual(len(all_new), 6)
+        self.assertEqual(len(set(all_new)), 6)
+        self.assertEqual(
+            Bed.objects.filter(ward=self.icu_ward).count(),
+            7,
+        )
+        self.assertEqual(
+            Bed.objects.filter(ward=self.icu_ward, status=Bed.BedStatus.PENDING_CHECK).count(),
+            6,
+        )
+
+    def test_concurrent_same_key_different_wards_rejects_mismatch_with_conflict(self):
+        barrier = threading.Barrier(2)
+        outcomes = []
+        lock = threading.Lock()
+
+        def worker(ward_id):
+            try:
+                barrier.wait(timeout=5)
+                payload, created = add_beds_to_ward(
+                    self.hospital.code,
+                    ward_id,
+                    raw_quantity=2,
+                    idempotency_key='shared-cross-ward-key',
+                    user=self.admin_user,
+                    profile=self.admin_profile,
+                )
+                with lock:
+                    outcomes.append(('CREATED' if created else 'REPLAY', payload['wardId']))
+            except BedConflictError:
+                with lock:
+                    outcomes.append(('CONFLICT', str(ward_id)))
+            finally:
+                connections.close_all()
+
+        t1 = threading.Thread(target=worker, args=(self.icu_ward.id,))
+        t2 = threading.Thread(target=worker, args=(self.hdu_ward.id,))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+
+        statuses = sorted(kind for kind, _ in outcomes)
+        self.assertEqual(statuses, ['CONFLICT', 'CREATED'])
+        self.assertEqual(BedAdditionBatch.objects.count(), 1)
+        self.assertEqual(AuditEvent.objects.filter(action=AuditEvent.Action.BEDS_ADDED).count(), 1)
+        self.assertEqual(Bed.objects.filter(status=Bed.BedStatus.PENDING_CHECK).count(), 2)
