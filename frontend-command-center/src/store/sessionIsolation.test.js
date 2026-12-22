@@ -40,13 +40,16 @@ function createTestStore() {
   })
 }
 
-function signIn(store, { accessToken, refreshToken, username, role, hospitalCode }) {
+function signIn(
+  store,
+  { accessToken, refreshToken, username, role, hospitalCode, savedCity = null }
+) {
   store.dispatch({
     type: loginAndLoadProfile.fulfilled.type,
     payload: {
       accessToken,
       refreshToken,
-      user: { username, role, hospitalCode },
+      user: { username, role, hospitalCode, savedCity },
     },
   })
 }
@@ -505,5 +508,121 @@ describe('Redux session-epoch isolation', () => {
     assert.equal(store.getState().auth.user, null)
     assert.equal(store.getState().beds.hospitalData, null)
     assert.equal(store.getState().beds.status, 'idle')
+  })
+
+  it('clears auth (including savedCity), beds, and opd on logout for both PUBLIC_USER and staff', async () => {
+    globalThis.fetch = async (url) => {
+      if (url.includes('/hospitals/hosp-001/beds')) {
+        return makeJsonResponse({
+          hospitalCode: 'hosp-001',
+          beds: [{ id: 'b1', bedNumber: 'ICU-101', status: 'AVAILABLE' }],
+        })
+      }
+      if (url.includes('/hospitals/hosp-001/opd-queues')) {
+        return makeJsonResponse({
+          hospitalCode: 'hosp-001',
+          serviceDate: '2026-12-22',
+          queues: [{ id: 'q-1', code: 'GEN-OPD', name: 'General OPD' }],
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    }
+
+    const store = createTestStore()
+
+    // PUBLIC_USER signs in and logs out -> savedCity and user cleared.
+    signIn(store, {
+      accessToken: 'token-pub',
+      refreshToken: 'refresh-pub',
+      username: 'citizen_demo',
+      role: 'PUBLIC_USER',
+      hospitalCode: null,
+      savedCity: 'New Delhi',
+    })
+    assert.equal(store.getState().auth.user?.savedCity, 'New Delhi')
+
+    store.dispatch(logout())
+    assert.equal(store.getState().auth.user, null)
+    assert.equal(store.getState().auth.accessToken, null)
+    assert.equal(store.getState().auth.refreshToken, null)
+    assert.equal(store.getState().beds.hospitalData, null)
+    assert.deepEqual(store.getState().opd.queues, [])
+
+    // TRIAGE_NURSE signs in, loads beds + OPD, logs out -> all 3 slices cleared.
+    signIn(store, {
+      accessToken: 'token-nurse',
+      refreshToken: 'refresh-nurse',
+      username: 'nurse_hosp001',
+      role: 'TRIAGE_NURSE',
+      hospitalCode: 'hosp-001',
+    })
+    await store.dispatch(loadHospitalBeds('hosp-001'))
+    await store.dispatch(loadHospitalOpdQueues('hosp-001'))
+    assert.equal(store.getState().beds.hospitalData?.hospitalCode, 'hosp-001')
+    assert.equal(store.getState().opd.queues.length, 1)
+
+    store.dispatch(logout())
+    assert.equal(store.getState().auth.user, null)
+    assert.equal(store.getState().beds.hospitalData, null)
+    assert.deepEqual(store.getState().opd.queues, [])
+  })
+
+  it('prevents delayed TRIAGE_NURSE bed/OPD responses from leaking into a subsequent PUBLIC_USER session', async () => {
+    const nurseBedsDeferred = createDeferred()
+    const nurseOpdDeferred = createDeferred()
+
+    globalThis.fetch = async (url) => {
+      if (url.includes('/hospitals/hosp-001/beds')) {
+        return nurseBedsDeferred.promise
+      }
+      if (url.includes('/hospitals/hosp-001/opd-queues')) {
+        return nurseOpdDeferred.promise
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    }
+
+    const store = createTestStore()
+
+    signIn(store, {
+      accessToken: 'token-nurse',
+      refreshToken: 'refresh-nurse',
+      username: 'nurse_hosp001',
+      role: 'TRIAGE_NURSE',
+      hospitalCode: 'hosp-001',
+    })
+    const bedsPromise = store.dispatch(loadHospitalBeds('hosp-001'))
+    const opdPromise = store.dispatch(loadHospitalOpdQueues('hosp-001'))
+
+    store.dispatch(logout())
+
+    // PUBLIC_USER signs in on the same shared browser before staff responses arrive.
+    signIn(store, {
+      accessToken: 'token-pub',
+      refreshToken: 'refresh-pub',
+      username: 'citizen_demo',
+      role: 'PUBLIC_USER',
+      hospitalCode: null,
+      savedCity: 'Jaipur',
+    })
+
+    nurseBedsDeferred.resolve(
+      makeJsonResponse({
+        hospitalCode: 'hosp-001',
+        beds: [{ id: 'b1', bedNumber: 'ICU-101', status: 'OCCUPIED' }],
+      })
+    )
+    nurseOpdDeferred.resolve(
+      makeJsonResponse({
+        hospitalCode: 'hosp-001',
+        serviceDate: '2026-12-22',
+        queues: [{ id: 'q-1', code: 'GEN-OPD', name: 'General OPD' }],
+      })
+    )
+    await Promise.all([bedsPromise, opdPromise])
+
+    assert.equal(store.getState().auth.user?.role, 'PUBLIC_USER')
+    assert.equal(store.getState().auth.user?.savedCity, 'Jaipur')
+    assert.equal(store.getState().beds.hospitalData, null)
+    assert.deepEqual(store.getState().opd.queues, [])
   })
 })

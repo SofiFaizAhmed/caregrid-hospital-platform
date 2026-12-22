@@ -63,6 +63,13 @@ async function requestJsonWithMeta(path, options = {}) {
       )
     }
 
+    if (response.status === 429) {
+      throw new ApiError(
+        detail || 'Too many requests. Please wait a moment and try again.',
+        { status: 429, type: 'rate_limit' }
+      )
+    }
+
     throw new ApiError(
       detail ||
         `CareGrid Core API returned HTTP ${response.status} (${response.statusText || 'request failed'}).`,
@@ -107,8 +114,42 @@ export async function loginStaff(username, password) {
 }
 
 /**
- * Fetch the authenticated staff member's server-verified profile.
- * Returns { username, role, hospitalCode }.
+ * Self-register a non-staff PUBLIC_USER account.
+ * Sends strictly the 4 allowlisted fields (never role/hospital/flags).
+ */
+export async function signupPublicUser({
+  username,
+  password,
+  passwordConfirm,
+  city,
+}) {
+  const data = await requestJson('/api/core/auth/signup', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      username,
+      password,
+      passwordConfirm,
+      city,
+    }),
+  })
+
+  if (!data || typeof data.username !== 'string' || data.role !== 'PUBLIC_USER') {
+    throw new ApiError(
+      'Sign-up server returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Fetch the authenticated user's server-verified profile.
+ * Returns { username, role, hospitalCode, savedCity }.
  */
 export async function fetchCurrentStaff(accessToken) {
   const data = await requestJson('/api/core/auth/me', {
@@ -130,6 +171,7 @@ export async function fetchCurrentStaff(accessToken) {
     username: data.username,
     role: data.role ?? null,
     hospitalCode: data.hospitalCode ?? null,
+    savedCity: data.savedCity ?? null,
   }
 }
 
