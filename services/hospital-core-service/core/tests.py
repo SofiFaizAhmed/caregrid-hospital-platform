@@ -3929,3 +3929,28 @@ class PublicSignupAndAccessProfileTests(TestCase):
         self.assertTrue(pub_user.check_password(self.valid_password))
         self.assertFalse(pub_user.is_staff)
         self.assertFalse(pub_user.is_superuser)
+
+    def test_refresh_rejects_malformed_and_expired_tokens_with_401(self):
+        # Malformed refresh token must return HTTP 401, not 500.
+        malformed_res = self.client.post(
+            self.refresh_url,
+            {'refresh': 'not-a-valid-token'},
+            content_type='application/json',
+        )
+        self.assertEqual(malformed_res.status_code, 401)
+
+        # Expired refresh token must return HTTP 401, not 500.
+        user = get_user_model().objects.create_user(
+            username='expired_refresh_user',
+            password=self.valid_password,
+        )
+        PublicUserProfile.objects.create(user=user, saved_city='New Delhi')
+        expired_refresh = RefreshToken.for_user(user)
+        expired_refresh.set_exp(lifetime=timedelta(seconds=-10))
+
+        expired_res = self.client.post(
+            self.refresh_url,
+            {'refresh': str(expired_refresh)},
+            content_type='application/json',
+        )
+        self.assertEqual(expired_res.status_code, 401)

@@ -156,9 +156,8 @@ class CareGridTokenRefreshView(TokenRefreshView):
     serializer_class = CareGridTokenRefreshSerializer
 
     def post(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
         try:
-            serializer.is_valid(raise_exception=True)
+            return super().post(request, *args, **kwargs)
         except AccessProfileError as exc:
             record_security_audit_event(
                 action=AuditEvent.Action.ACCESS_DENIED,
@@ -170,8 +169,6 @@ class CareGridTokenRefreshView(TokenRefreshView):
                 source_ip=extract_client_ip(request),
             )
             return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
-
-        return Response(serializer.validated_data, status=status.HTTP_200_OK)
 
 
 @api_view(['POST'])
