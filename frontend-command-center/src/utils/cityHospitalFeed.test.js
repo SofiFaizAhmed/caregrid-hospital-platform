@@ -8,6 +8,7 @@ import {
   computeCityBedTotals,
   createInitialCityFeedState,
   filterHospitalsByQuery,
+  getHospitalStatusMeta,
   groupAndSummarizeByCity,
   normalizeCityName,
 } from './cityHospitalFeed.js'
@@ -207,5 +208,56 @@ describe('cityHospitalFeed helpers', () => {
     assert.deepEqual(pune.totals.icu, { available: 2, total: 6 })
 
     assert.equal(unspec.hospitals[0].id, 'no-city')
+  })
+
+  it('distinguishes empty city, all-paused city, and live 0/10 hospital accurately', () => {
+    const empty = computeCityBedTotals([])
+    assert.equal(empty.isEmpty, true)
+    assert.equal(empty.allPaused, false)
+    assert.equal(empty.liveCount, 0)
+    assert.equal(empty.pausedCount, 0)
+
+    const allPaused = computeCityBedTotals([HOSP_ND_PAUSED])
+    assert.equal(allPaused.isEmpty, false)
+    assert.equal(allPaused.allPaused, true)
+    assert.equal(allPaused.liveCount, 0)
+    assert.equal(allPaused.pausedCount, 1)
+
+    const zeroOpenLive = computeCityBedTotals([
+      {
+        id: 'nd-zero',
+        name: 'Full Live Hospital',
+        area: 'Central',
+        status: 'CRITICAL',
+        publicStatusPaused: false,
+        beds: {
+          icu: { available: 0, total: 10 },
+          hdu: { available: 0, total: 4 },
+          general: { available: 0, total: 20 },
+        },
+      },
+    ])
+    assert.equal(zeroOpenLive.isEmpty, false)
+    assert.equal(zeroOpenLive.allPaused, false)
+    assert.equal(zeroOpenLive.liveCount, 1)
+    assert.deepEqual(zeroOpenLive.icu, { available: 0, total: 10 })
+  })
+
+  it('maps paused, known, and unknown statuses without defaulting unknown to Normal', () => {
+    assert.equal(getHospitalStatusMeta(HOSP_ND_PAUSED).label, 'Availability Paused')
+    assert.equal(getHospitalStatusMeta(HOSP_ND_PAUSED).isPaused, true)
+    assert.equal(getHospitalStatusMeta({ status: 'NORMAL' }).label, 'Normal')
+    assert.equal(getHospitalStatusMeta({ status: 'LIMITED' }).label, 'Limited')
+    assert.equal(getHospitalStatusMeta({ status: 'BUSY' }).label, 'Busy')
+    assert.equal(getHospitalStatusMeta({ status: 'HIGH_LOAD' }).label, 'High Load')
+    assert.equal(getHospitalStatusMeta({ status: 'CRITICAL' }).label, 'Critical')
+    assert.equal(getHospitalStatusMeta({ status: 'DIVERSION' }).label, 'Diversion')
+
+    for (const badStatus of [undefined, null, '', 'WEIRD_STATE', 'STANDBY']) {
+      const meta = getHospitalStatusMeta({ status: badStatus })
+      assert.equal(meta.key, 'UNKNOWN')
+      assert.equal(meta.label, 'Status Unknown')
+      assert.match(meta.badgeClass, /secondary/)
+    }
   })
 })

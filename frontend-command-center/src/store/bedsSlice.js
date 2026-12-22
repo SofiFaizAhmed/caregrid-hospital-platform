@@ -3,13 +3,18 @@ import {
   ApiError,
   admitPatient,
   dischargeBed,
-  fetchCityAvailability,
   fetchHospitalBeds,
+  fetchPublicCities,
+  fetchPublicCityAvailability,
   holdHospitalBed,
   markBedReady,
   releaseBedHold,
   updateHospitalPublicVisibility,
 } from '../services/api.js'
+import {
+  canFetchCityAvailability,
+  normalizeCityName,
+} from '../utils/cityHospitalFeed.js'
 import { executeWithAuthRefresh } from './authRefresh.js'
 import {
   expireSession,
@@ -20,7 +25,17 @@ import {
 
 const initialState = {
   hospitalData: null, // { hospitalCode, beds: [...] }
-  cityData: null, // { updatedAt, hospitals: [...] }
+  cityOverviewCities: [],
+  cityOverviewCitiesLoading: false,
+  cityOverviewCitiesError: null,
+  cityOverviewSelectedCity: '',
+  cityOverviewRequestSeq: 0,
+  cityOverviewActiveRequestId: null,
+  cityOverviewLastFetchedAt: null,
+  cityOverviewUpdatedAt: null,
+  cityOverviewHospitals: [],
+  cityOverviewStatus: 'idle', // 'idle' | 'loading' | 'loaded' | 'error'
+  cityOverviewError: null,
   status: 'idle', // 'idle' | 'loading' | 'succeeded' | 'failed'
   error: null,
   lastUpdated: null,
@@ -83,16 +98,16 @@ export const loadHospitalBeds = createAsyncThunk(
   }
 )
 
-export const loadCityOverview = createAsyncThunk(
-  'beds/loadCityOverview',
+export const loadCityOverviewCities = createAsyncThunk(
+  'beds/loadCityOverviewCities',
   async (_, { getState, signal, rejectWithValue }) => {
     const requestSessionId = getState().auth.sessionId
     try {
-      const data = await fetchCityAvailability(signal)
+      const data = await fetchPublicCities({ signal })
       if (getState().auth.sessionId !== requestSessionId) {
         return rejectWithValue({ staleSession: true })
       }
-      return data
+      return data.cities
     } catch (error) {
       if (error?.name === 'AbortError' || signal.aborted) {
         throw error
@@ -101,9 +116,59 @@ export const loadCityOverview = createAsyncThunk(
         return rejectWithValue({ staleSession: true })
       }
       if (error instanceof ApiError) {
-        return rejectWithValue(error.message)
+        return rejectWithValue({ message: error.message })
       }
-      return rejectWithValue('Unable to load citywide availability right now.')
+      return rejectWithValue({ message: 'Unable to load available cities.' })
+    }
+  }
+)
+
+export const loadCityOverview = createAsyncThunk(
+  'beds/loadCityOverview',
+  async (rawCity, { getState, requestId, signal, rejectWithValue }) => {
+    const requestedCity = normalizeCityName(rawCity)
+    if (!canFetchCityAvailability(requestedCity)) {
+      return rejectWithValue({ skippedBlankCity: true })
+    }
+
+    const requestSessionId = getState().auth.sessionId
+    const isStale = () => {
+      const state = getState()
+      return (
+        state.auth.sessionId !== requestSessionId ||
+        state.beds.cityOverviewActiveRequestId !== requestId ||
+        normalizeCityName(state.beds.cityOverviewSelectedCity).toLowerCase() !==
+          requestedCity.toLowerCase()
+      )
+    }
+
+    try {
+      const data = await fetchPublicCityAvailability(requestedCity, { signal })
+      if (isStale()) {
+        return rejectWithValue({ staleCityOverview: true })
+      }
+      return {
+        city: requestedCity,
+        updatedAt: data.updatedAt,
+        fetchedAt: new Date().toISOString(),
+        hospitals: data.hospitals,
+      }
+    } catch (error) {
+      if (error?.name === 'AbortError' || signal.aborted) {
+        throw error
+      }
+      if (isStaleSessionError(error, getState, requestSessionId)) {
+        return rejectWithValue({ staleSession: true })
+      }
+      if (isStale()) {
+        return rejectWithValue({ staleCityOverview: true })
+      }
+      if (error instanceof ApiError) {
+        return rejectWithValue({ message: error.message })
+      }
+      return rejectWithValue({
+        message: 'Unable to load city hospital availability right now.',
+      })
     }
   }
 )
@@ -385,6 +450,17 @@ const bedsSlice = createSlice({
     clearActionFeedback(state) {
       state.actionFeedback = null
     },
+    selectCityOverviewCity(state, action) {
+      const normalized = normalizeCityName(action.payload)
+      state.cityOverviewSelectedCity = normalized
+      state.cityOverviewRequestSeq += 1
+      state.cityOverviewActiveRequestId = null
+      state.cityOverviewHospitals = []
+      state.cityOverviewLastFetchedAt = null
+      state.cityOverviewUpdatedAt = null
+      state.cityOverviewError = null
+      state.cityOverviewStatus = normalized ? 'loading' : 'idle'
+    },
   },
   extraReducers: (builder) => {
     builder
@@ -401,7 +477,6 @@ const bedsSlice = createSlice({
       .addCase(loadHospitalBeds.fulfilled, (state, action) => {
         state.status = 'succeeded'
         state.hospitalData = action.payload
-        state.cityData = null
         state.error = null
         state.lastUpdated = new Date().toISOString()
       })
@@ -413,23 +488,75 @@ const bedsSlice = createSlice({
         state.error = action.payload || 'Unable to load hospital beds.'
       })
 
-      .addCase(loadCityOverview.pending, (state) => {
-        state.status = 'loading'
-        state.error = null
+      .addCase(loadCityOverviewCities.pending, (state) => {
+        state.cityOverviewCitiesLoading = true
+        state.cityOverviewCitiesError = null
       })
-      .addCase(loadCityOverview.fulfilled, (state, action) => {
-        state.status = 'succeeded'
-        state.cityData = action.payload
-        state.hospitalData = null
-        state.error = null
-        state.lastUpdated = action.payload.updatedAt
+      .addCase(loadCityOverviewCities.fulfilled, (state, action) => {
+        state.cityOverviewCitiesLoading = false
+        state.cityOverviewCities = action.payload
+        state.cityOverviewCitiesError = null
       })
-      .addCase(loadCityOverview.rejected, (state, action) => {
+      .addCase(loadCityOverviewCities.rejected, (state, action) => {
         if (shouldIgnoreRejected(action)) {
           return
         }
-        state.status = 'failed'
-        state.error = action.payload || 'Unable to load citywide availability.'
+        state.cityOverviewCitiesLoading = false
+        state.cityOverviewCitiesError =
+          action.payload?.message || 'Unable to load available cities.'
+      })
+
+      .addCase(loadCityOverview.pending, (state, action) => {
+        const argCity = normalizeCityName(action.meta.arg)
+        if (!canFetchCityAvailability(argCity)) {
+          return
+        }
+        const isDifferentCity =
+          argCity.toLowerCase() !==
+          normalizeCityName(state.cityOverviewSelectedCity).toLowerCase()
+        if (isDifferentCity) {
+          state.cityOverviewSelectedCity = argCity
+          state.cityOverviewHospitals = []
+          state.cityOverviewLastFetchedAt = null
+          state.cityOverviewUpdatedAt = null
+        }
+        state.cityOverviewRequestSeq += 1
+        state.cityOverviewActiveRequestId = action.meta.requestId
+        state.cityOverviewStatus = 'loading'
+        state.cityOverviewError = null
+      })
+      .addCase(loadCityOverview.fulfilled, (state, action) => {
+        const matchesRequest =
+          action.meta.requestId === state.cityOverviewActiveRequestId
+        const matchesCity =
+          normalizeCityName(action.payload.city).toLowerCase() ===
+          normalizeCityName(state.cityOverviewSelectedCity).toLowerCase()
+        if (!matchesRequest || !matchesCity) {
+          return
+        }
+        state.cityOverviewStatus = 'loaded'
+        state.cityOverviewHospitals = action.payload.hospitals
+        state.cityOverviewUpdatedAt = action.payload.updatedAt
+        state.cityOverviewLastFetchedAt = action.payload.fetchedAt
+        state.cityOverviewError = null
+        state.cityOverviewActiveRequestId = null
+        state.hospitalData = null
+        state.lastUpdated = action.payload.updatedAt
+      })
+      .addCase(loadCityOverview.rejected, (state, action) => {
+        if (
+          shouldIgnoreRejected(action) ||
+          action.payload?.staleCityOverview ||
+          action.payload?.skippedBlankCity ||
+          action.meta.requestId !== state.cityOverviewActiveRequestId
+        ) {
+          return
+        }
+        state.cityOverviewStatus = 'error'
+        state.cityOverviewError =
+          action.payload?.message ||
+          'Unable to load city hospital availability.'
+        state.cityOverviewActiveRequestId = null
       })
 
       .addCase(holdBed.pending, (state, action) => {
@@ -695,5 +822,6 @@ const bedsSlice = createSlice({
   },
 })
 
-export const { clearActionFeedback } = bedsSlice.actions
+export const { clearActionFeedback, selectCityOverviewCity } =
+  bedsSlice.actions
 export default bedsSlice.reducer

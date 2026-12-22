@@ -11,32 +11,10 @@ import {
   createInitialCityFeedState,
   filterHospitalsByQuery,
   formatFeedTimestamp,
+  getHospitalStatusMeta,
   isHospitalPaused,
   normalizeCityName,
 } from '../utils/cityHospitalFeed.js'
-
-const STATUS_BADGE_META = {
-  NORMAL: {
-    label: 'Normal',
-    className:
-      'bg-success-subtle text-success-emphasis border border-success-subtle',
-  },
-  HIGH_LOAD: {
-    label: 'High Load',
-    className:
-      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
-  },
-  DIVERSION: {
-    label: 'Diversion',
-    className:
-      'bg-danger-subtle text-danger-emphasis border border-danger-subtle',
-  },
-  PAUSED: {
-    label: 'Availability Paused',
-    className:
-      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
-  },
-}
 
 const FEED_STATUS_BADGES = {
   idle: {
@@ -421,46 +399,64 @@ function CityHospitalBrowser({ initialCity = '' }) {
       ) : (
         <>
           {/* Pause-safe city summary bar */}
-          <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
-            <h3 className="h6 fw-bold text-dark mb-0">
-              {selectedCity} Bed Summary
-            </h3>
-            <span className="small text-secondary">
-              {totals.pausedCount > 0
-                ? `${totals.liveCount} reporting live · ${totals.pausedCount} paused (excluded from totals)`
-                : `${totals.liveCount} ${
-                    totals.liveCount === 1 ? 'hospital' : 'hospitals'
-                  } reporting live`}
-            </span>
-          </div>
+          {totals.allPaused ? (
+            <div
+              className="alert alert-warning border shadow-sm mb-4"
+              role="status"
+            >
+              <strong className="d-block">No hospitals reporting</strong>
+              <span className="small">
+                All {totals.pausedCount} registered{' '}
+                {totals.pausedCount === 1 ? 'hospital' : 'hospitals'} in{' '}
+                <strong>{selectedCity}</strong>{' '}
+                {totals.pausedCount === 1 ? 'is' : 'are'} currently paused.
+                Numeric bed totals are hidden until live reporting resumes.
+              </span>
+            </div>
+          ) : (
+            <>
+              <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
+                <h3 className="h6 fw-bold text-dark mb-0">
+                  {selectedCity} Bed Summary
+                </h3>
+                <span className="small text-secondary">
+                  {totals.pausedCount > 0
+                    ? `${totals.liveCount} reporting live · ${totals.pausedCount} paused (excluded from totals)`
+                    : `${totals.liveCount} ${
+                        totals.liveCount === 1 ? 'hospital' : 'hospitals'
+                      } reporting live`}
+                </span>
+              </div>
 
-          <div className="row g-3 mb-4">
-            {[
-              { key: 'icu', label: 'ICU Beds' },
-              { key: 'hdu', label: 'HDU Beds' },
-              { key: 'general', label: 'General Beds' },
-            ].map(({ key, label }) => (
-              <div key={key} className="col-12 col-sm-4">
-                <div
-                  className={`card shadow-sm h-100 ${
-                    isStale ? 'border border-warning-subtle' : 'border-0'
-                  }`}
-                >
-                  <div className="card-body py-3">
-                    <div className="text-secondary small fw-medium">
-                      {label}
-                    </div>
-                    <div className="h4 fw-bold text-dark mb-0">
-                      {totals[key].available}{' '}
-                      <span className="fs-6 fw-normal text-secondary">
-                        / {totals[key].total} available
-                      </span>
+              <div className="row g-3 mb-4">
+                {[
+                  { key: 'icu', label: 'ICU Beds' },
+                  { key: 'hdu', label: 'HDU Beds' },
+                  { key: 'general', label: 'General Beds' },
+                ].map(({ key, label }) => (
+                  <div key={key} className="col-12 col-sm-4">
+                    <div
+                      className={`card shadow-sm h-100 ${
+                        isStale ? 'border border-warning-subtle' : 'border-0'
+                      }`}
+                    >
+                      <div className="card-body py-3">
+                        <div className="text-secondary small fw-medium">
+                          {label}
+                        </div>
+                        <div className="h4 fw-bold text-dark mb-0">
+                          {totals[key].available}{' '}
+                          <span className="fs-6 fw-normal text-secondary">
+                            / {totals[key].total} available
+                          </span>
+                        </div>
+                      </div>
                     </div>
                   </div>
-                </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </>
+          )}
 
           {visibleHospitals.length === 0 ? (
             <div
@@ -482,10 +478,7 @@ function CityHospitalBrowser({ initialCity = '' }) {
             <div className="row g-3">
               {visibleHospitals.map((hospital) => {
                 const paused = isHospitalPaused(hospital)
-                const badge = paused
-                  ? STATUS_BADGE_META.PAUSED
-                  : STATUS_BADGE_META[hospital.status] ||
-                    STATUS_BADGE_META.NORMAL
+                const badge = getHospitalStatusMeta(hospital)
 
                 return (
                   <div key={hospital.id} className="col-12 col-md-6 col-xl-4">
@@ -508,7 +501,7 @@ function CityHospitalBrowser({ initialCity = '' }) {
                           </div>
                           <div className="d-flex flex-column align-items-end gap-1 flex-shrink-0">
                             <span
-                              className={`badge rounded-pill ${badge.className}`}
+                              className={`badge rounded-pill ${badge.badgeClass}`}
                             >
                               {badge.label}
                             </span>

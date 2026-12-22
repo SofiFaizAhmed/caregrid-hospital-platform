@@ -11,9 +11,11 @@ import {
   dischargeBedThunk,
   holdBed,
   loadCityOverview,
+  loadCityOverviewCities,
   loadHospitalBeds,
   markBedReadyThunk,
   releaseBedHoldThunk,
+  selectCityOverviewCity,
   togglePublicVisibilityThunk,
 } from '../store/bedsSlice.js'
 
@@ -31,7 +33,15 @@ function DashboardPage() {
   } = useIdleLock(isAuthenticated)
   const {
     hospitalData,
-    cityData,
+    cityOverviewCities,
+    cityOverviewCitiesLoading,
+    cityOverviewCitiesError,
+    cityOverviewSelectedCity,
+    cityOverviewLastFetchedAt,
+    cityOverviewUpdatedAt,
+    cityOverviewHospitals,
+    cityOverviewStatus,
+    cityOverviewError,
     status,
     error,
     lastUpdated,
@@ -56,30 +66,42 @@ function DashboardPage() {
       return undefined
     }
 
-    if (!isCityAuthority && !hospitalCode) {
+    if (isCityAuthority) {
+      // Load city choices only — never request unfiltered availability automatically.
+      const promise = dispatch(loadCityOverviewCities())
+      return () => {
+        promise.abort()
+      }
+    }
+
+    if (!hospitalCode) {
       return undefined
     }
 
-    const promise = isCityAuthority
-      ? dispatch(loadCityOverview())
-      : dispatch(loadHospitalBeds(hospitalCode))
-
+    const promise = dispatch(loadHospitalBeds(hospitalCode))
     return () => {
       promise.abort()
     }
   }, [dispatch, user, isCityAuthority, hospitalCode])
 
+  function handleSelectCityOverview(city) {
+    dispatch(selectCityOverviewCity(city))
+    if (city && city.trim()) {
+      dispatch(loadCityOverview(city))
+    }
+  }
+
   function handleRefresh() {
     if (isCityAuthority) {
-      dispatch(loadCityOverview())
+      if (cityOverviewSelectedCity && cityOverviewSelectedCity.trim()) {
+        dispatch(loadCityOverview(cityOverviewSelectedCity))
+      }
     } else if (hospitalCode) {
       dispatch(loadHospitalBeds(hospitalCode))
     }
   }
 
-  const hasLoadedData = isCityAuthority
-    ? Boolean(cityData)
-    : Boolean(hospitalData)
+  const hasLoadedData = Boolean(hospitalData)
   const isInitialLoading =
     (status === 'idle' || status === 'loading') && !hasLoadedData
   const isRefreshing = status === 'loading' && hasLoadedData
@@ -146,7 +168,7 @@ function DashboardPage() {
           </div>
         ) : (
           <>
-            {status === 'failed' && error && (
+            {!isCityAuthority && status === 'failed' && error && (
               <div
                 className="alert alert-danger d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-4"
                 role="alert"
@@ -247,37 +269,19 @@ function DashboardPage() {
             )}
 
             {isCityAuthority ? (
-              isInitialLoading ? (
-                <section
-                  className="card border-0 shadow-sm"
-                  role="status"
-                  aria-live="polite"
-                  aria-busy="true"
-                >
-                  <div className="card-body py-5 d-flex flex-column align-items-center text-center gap-3">
-                    <div
-                      className="spinner-border text-primary"
-                      aria-hidden="true"
-                    />
-                    <div>
-                      <h1 className="h6 fw-semibold text-dark mb-1">
-                        Loading citywide hospital availability…
-                      </h1>
-                      <p className="text-secondary small mb-0">
-                        Fetching live capacity records from the CareGrid Core
-                        API.
-                      </p>
-                    </div>
-                  </div>
-                </section>
-              ) : cityData ? (
-                <CityOverview
-                  hospitals={cityData.hospitals}
-                  updatedAt={cityData.updatedAt}
-                  isRefreshing={isRefreshing}
-                  onRefresh={handleRefresh}
-                />
-              ) : null
+              <CityOverview
+                cities={cityOverviewCities}
+                citiesLoading={cityOverviewCitiesLoading}
+                citiesError={cityOverviewCitiesError}
+                selectedCity={cityOverviewSelectedCity}
+                hospitals={cityOverviewHospitals}
+                status={cityOverviewStatus}
+                error={cityOverviewError}
+                lastFetchedAt={cityOverviewLastFetchedAt}
+                updatedAt={cityOverviewUpdatedAt}
+                onSelectCity={handleSelectCityOverview}
+                onRefresh={handleRefresh}
+              />
             ) : activeTab === 'opd' ? (
               <div role="tabpanel" id="panel-opd" aria-labelledby="tab-opd">
                 <OpdQueuePanel

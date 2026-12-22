@@ -27,6 +27,86 @@ export function isHospitalPaused(hospital) {
   )
 }
 
+const KNOWN_STATUS_META = {
+  PAUSED: {
+    key: 'PAUSED',
+    label: 'Availability Paused',
+    badgeClass:
+      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+    dotClass: 'bg-warning',
+    isPaused: true,
+  },
+  NORMAL: {
+    key: 'NORMAL',
+    label: 'Normal',
+    badgeClass:
+      'bg-success-subtle text-success-emphasis border border-success-subtle',
+    dotClass: 'bg-success',
+    isPaused: false,
+  },
+  LIMITED: {
+    key: 'LIMITED',
+    label: 'Limited',
+    badgeClass:
+      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+    dotClass: 'bg-warning',
+    isPaused: false,
+  },
+  BUSY: {
+    key: 'BUSY',
+    label: 'Busy',
+    badgeClass:
+      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+    dotClass: 'bg-warning',
+    isPaused: false,
+  },
+  HIGH_LOAD: {
+    key: 'HIGH_LOAD',
+    label: 'High Load',
+    badgeClass:
+      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+    dotClass: 'bg-warning',
+    isPaused: false,
+  },
+  CRITICAL: {
+    key: 'CRITICAL',
+    label: 'Critical',
+    badgeClass:
+      'bg-danger-subtle text-danger-emphasis border border-danger-subtle',
+    dotClass: 'bg-danger',
+    isPaused: false,
+  },
+  DIVERSION: {
+    key: 'DIVERSION',
+    label: 'Diversion',
+    badgeClass:
+      'bg-danger-subtle text-danger-emphasis border border-danger-subtle',
+    dotClass: 'bg-danger',
+    isPaused: false,
+  },
+}
+
+const UNKNOWN_STATUS_META = {
+  key: 'UNKNOWN',
+  label: 'Status Unknown',
+  badgeClass:
+    'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
+  dotClass: 'bg-secondary',
+  isPaused: false,
+}
+
+/**
+ * Shared hospital status badge metadata for CityOverview and CityHospitalBrowser.
+ * Never defaults unrecognized or missing statuses to green "Normal".
+ */
+export function getHospitalStatusMeta(hospital) {
+  if (isHospitalPaused(hospital)) {
+    return KNOWN_STATUS_META.PAUSED
+  }
+  const normalized = String(hospital?.status ?? '').trim().toUpperCase()
+  return KNOWN_STATUS_META[normalized] || UNKNOWN_STATUS_META
+}
+
 /**
  * Pause-safe bed totals aggregator (zero NaNs).
  * Excludes paused hospitals and null/non-finite bed counts.
@@ -66,6 +146,8 @@ export function computeCityBedTotals(hospitals = []) {
   }
 
   return {
+    isEmpty: list.length === 0,
+    allPaused: list.length > 0 && liveCount === 0,
     liveCount,
     pausedCount,
     icu: totals.icu,
