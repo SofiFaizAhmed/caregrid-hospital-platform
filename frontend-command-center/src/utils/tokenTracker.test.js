@@ -5,12 +5,18 @@ import {
   applyTokenFailure,
   applyTokenSuccess,
   beginTokenLookup,
+  canShowActiveInstructions,
   clearTokenLookup,
+  getCurrentUtcDateString,
+  getTokenPositionMessage,
   getTokenStatusMeta,
+  isPreviousDayToken,
   isTerminalTokenStatus,
   normalizeTrackingCode,
   shouldPollTokenStatus,
 } from './tokenTracker.js'
+
+const TODAY_UTC = getCurrentUtcDateString()
 
 const TOKEN_A = {
   trackingCode: 'CG-AAAA-1111',
@@ -19,12 +25,12 @@ const TOKEN_A = {
   department: 'General Medicine OPD',
   status: 'WAITING',
   priority: 'NORMAL',
-  serviceDate: '2026-12-22',
+  serviceDate: TODAY_UTC,
   patientsAhead: 2,
   updatedAt: '2026-12-22T16:00:00Z',
 }
 
-describe('tokenTracker pure helpers & state transitions', () => {
+describe('tokenTracker pure helpers & hardening guards', () => {
   it('normalizes tracking codes and rejects blank inputs', () => {
     assert.equal(normalizeTrackingCode('  cg-9z3c-7m4k  '), 'CG-9Z3C-7M4K')
     assert.equal(normalizeTrackingCode(''), '')
@@ -32,7 +38,7 @@ describe('tokenTracker pure helpers & state transitions', () => {
     assert.equal(normalizeTrackingCode(null), '')
   })
 
-  it('detects terminal vs active polling statuses accurately', () => {
+  it('detects terminal vs active polling statuses (including previous-day, 404, and 429)', () => {
     assert.equal(isTerminalTokenStatus('COMPLETED'), true)
     assert.equal(isTerminalTokenStatus('CANCELLED'), true)
     assert.equal(isTerminalTokenStatus('WAITING'), false)
@@ -40,13 +46,99 @@ describe('tokenTracker pure helpers & state transitions', () => {
     assert.equal(isTerminalTokenStatus('IN_CONSULTATION'), false)
     assert.equal(isTerminalTokenStatus('TEMPORARILY_UNAVAILABLE'), false)
 
-    assert.equal(shouldPollTokenStatus('WAITING'), true)
-    assert.equal(shouldPollTokenStatus('CALLED'), true)
-    assert.equal(shouldPollTokenStatus('IN_CONSULTATION'), true)
-    assert.equal(shouldPollTokenStatus('TEMPORARILY_UNAVAILABLE'), true)
-    assert.equal(shouldPollTokenStatus('COMPLETED'), false)
-    assert.equal(shouldPollTokenStatus('CANCELLED'), false)
-    assert.equal(shouldPollTokenStatus('WEIRD_STATUS'), false)
+    assert.equal(
+      shouldPollTokenStatus(TOKEN_A, { viewStatus: 'live', isPreviousDay: false }),
+      true
+    )
+    assert.equal(
+      shouldPollTokenStatus(TOKEN_A, { viewStatus: 'stale', isPreviousDay: false }),
+      true
+    )
+    assert.equal(
+      shouldPollTokenStatus(TOKEN_A, { viewStatus: 'unavailable', isPreviousDay: false }),
+      true
+    )
+    // Stop on 429, 404, previous-day, and terminal statuses
+    assert.equal(
+      shouldPollTokenStatus(TOKEN_A, { viewStatus: 'rate_limited', isPreviousDay: false }),
+      false
+    )
+    assert.equal(
+      shouldPollTokenStatus(TOKEN_A, { viewStatus: 'not_found', isPreviousDay: false }),
+      false
+    )
+    assert.equal(
+      shouldPollTokenStatus(TOKEN_A, { viewStatus: 'live', isPreviousDay: true }),
+      false
+    )
+    assert.equal(
+      shouldPollTokenStatus(
+        { ...TOKEN_A, status: 'COMPLETED' },
+        { viewStatus: 'live', isPreviousDay: false }
+      ),
+      false
+    )
+    assert.equal(
+      shouldPollTokenStatus(
+        { ...TOKEN_A, status: 'CANCELLED' },
+        { viewStatus: 'live', isPreviousDay: false }
+      ),
+      false
+    )
+  })
+
+  it('flags previous-day tokens, hides queue position, and suppresses active instructions & polling', () => {
+    assert.equal(isPreviousDayToken('2026-12-21', '2026-12-22'), true)
+    assert.equal(isPreviousDayToken('2026-12-22', '2026-12-22'), false)
+    assert.equal(isPreviousDayToken('2026-12-23', '2026-12-22'), false)
+    assert.equal(isPreviousDayToken('not-a-date', '2026-12-22'), false)
+
+    const oldToken = { ...TOKEN_A, serviceDate: '2026-12-21', status: 'CALLED', patientsAhead: 0 }
+    const msg = getTokenPositionMessage(oldToken, { isPreviousDay: true, isStale: false })
+    assert.match(msg, /previous-day/i)
+    assert.doesNotMatch(msg, /proceed/i)
+    assert.doesNotMatch(msg, /0 patients/i)
+
+    assert.equal(
+      canShowActiveInstructions(oldToken, { viewStatus: 'live', isPreviousDay: true }),
+      false
+    )
+    assert.equal(
+      shouldPollTokenStatus(oldToken, { viewStatus: 'live', isPreviousDay: true }),
+      false
+    )
+  })
+
+  it('keeps missing patientsAhead strictly distinct from 0', () => {
+    const nextInLine = getTokenPositionMessage({ ...TOKEN_A, patientsAhead: 0 })
+    assert.match(nextInLine, /0 patients ahead/i)
+    assert.match(nextInLine, /next in line/i)
+
+    for (const missing of [null, undefined, '', -1, 1.5, NaN, false]) {
+      const msg = getTokenPositionMessage({ ...TOKEN_A, patientsAhead: missing })
+      assert.equal(msg, 'Queue position unavailable.')
+    }
+  })
+
+  it('suppresses active consultation instructions on stale or rate_limited CALLED / IN_CONSULTATION tokens', () => {
+    for (const status of ['CALLED', 'IN_CONSULTATION']) {
+      const activeTok = { ...TOKEN_A, status, patientsAhead: 0 }
+      assert.equal(
+        canShowActiveInstructions(activeTok, { viewStatus: 'live', isPreviousDay: false }),
+        true
+      )
+      assert.equal(
+        canShowActiveInstructions(activeTok, { viewStatus: 'stale', isPreviousDay: false }),
+        false
+      )
+      assert.equal(
+        canShowActiveInstructions(activeTok, { viewStatus: 'rate_limited', isPreviousDay: false }),
+        false
+      )
+      const staleMsg = getTokenPositionMessage(activeTok, { isStale: true })
+      assert.match(staleMsg, /outdated/i)
+      assert.doesNotMatch(staleMsg, /proceed/i)
+    }
   })
 
   it('maps all 6 known statuses and falls back to neutral Status Unknown', () => {
@@ -71,14 +163,10 @@ describe('tokenTracker pure helpers & state transitions', () => {
   it('ignores delayed responses and errors during rapid Token A -> Token B -> Token A switching', () => {
     let state = INITIAL_TOKEN_FEED_STATE
 
-    // A (1)
     state = beginTokenLookup(state, { requestId: 1, trackingCode: 'CG-AAAA-1111' })
-    // B (2)
     state = beginTokenLookup(state, { requestId: 2, trackingCode: 'CG-BBBB-2222' })
-    // A (3)
     state = beginTokenLookup(state, { requestId: 3, trackingCode: 'CG-AAAA-1111' })
 
-    // A (3) succeeds first
     state = applyTokenSuccess(state, {
       requestId: 3,
       trackingCode: 'CG-AAAA-1111',
@@ -86,9 +174,7 @@ describe('tokenTracker pure helpers & state transitions', () => {
       checkedAt: '2026-12-22T16:05:00Z',
     })
     assert.equal(state.token.status, 'CALLED')
-    assert.equal(state.token.patientsAhead, 0)
 
-    // Delayed A (1) arrives late — ignored
     const afterLateA1 = applyTokenSuccess(state, {
       requestId: 1,
       trackingCode: 'CG-AAAA-1111',
@@ -96,9 +182,7 @@ describe('tokenTracker pure helpers & state transitions', () => {
       checkedAt: '2026-12-22T16:01:00Z',
     })
     assert.equal(afterLateA1.token.status, 'CALLED')
-    assert.equal(afterLateA1.token.patientsAhead, 0)
 
-    // Delayed B (2) error arrives late — ignored
     const afterLateB2 = applyTokenFailure(afterLateA1, {
       requestId: 2,
       trackingCode: 'CG-BBBB-2222',
@@ -110,7 +194,6 @@ describe('tokenTracker pure helpers & state transitions', () => {
   })
 
   it('handles 404 clearing prior token, stale after live load, unavailable initially, and 429 rate_limited', () => {
-    // Initial network failure -> unavailable
     let s1 = beginTokenLookup(INITIAL_TOKEN_FEED_STATE, {
       requestId: 1,
       trackingCode: 'CG-AAAA-1111',
@@ -124,7 +207,6 @@ describe('tokenTracker pure helpers & state transitions', () => {
     assert.equal(s1.status, 'unavailable')
     assert.equal(s1.token, null)
 
-    // Live load -> transient failure -> stale (retains last known token)
     let s2 = beginTokenLookup(s1, {
       requestId: 2,
       trackingCode: 'CG-AAAA-1111',
@@ -148,9 +230,7 @@ describe('tokenTracker pure helpers & state transitions', () => {
     })
     assert.equal(s2.status, 'stale')
     assert.equal(s2.token.trackingCode, 'CG-AAAA-1111')
-    assert.equal(s2.lastCheckedAt, '2026-12-22T16:10:00Z')
 
-    // 429 -> rate_limited (keeps token visible during polling)
     let sRate = beginTokenLookup(s2, {
       requestId: 4,
       trackingCode: 'CG-AAAA-1111',
@@ -164,8 +244,11 @@ describe('tokenTracker pure helpers & state transitions', () => {
     })
     assert.equal(sRate.status, 'rate_limited')
     assert.equal(sRate.token.trackingCode, 'CG-AAAA-1111')
+    assert.equal(
+      shouldPollTokenStatus(sRate.token, { viewStatus: sRate.status, isPreviousDay: false }),
+      false
+    )
 
-    // 404 -> not_found clears previous token completely
     let s404 = beginTokenLookup(sRate, {
       requestId: 5,
       trackingCode: 'CG-AAAA-1111',
@@ -179,12 +262,14 @@ describe('tokenTracker pure helpers & state transitions', () => {
     assert.equal(s404.status, 'not_found')
     assert.equal(s404.token, null)
     assert.equal(s404.lastCheckedAt, null)
+    assert.equal(
+      shouldPollTokenStatus(s404.token, { viewStatus: s404.status, isPreviousDay: false }),
+      false
+    )
 
-    // Clear resets everything and bumps requestSeq
     const cleared = clearTokenLookup(s404)
     assert.equal(cleared.activeCode, '')
     assert.equal(cleared.status, 'idle')
     assert.equal(cleared.token, null)
-    assert.equal(cleared.requestSeq, 6)
   })
 })

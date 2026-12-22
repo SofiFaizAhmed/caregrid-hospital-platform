@@ -1,5 +1,7 @@
 export const TOKEN_POLL_INTERVAL_MS = 15_000
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
 // Exact OpdToken.Status values from hospital-core-service/core/models.py.
 const ACTIVE_POLL_STATUSES = new Set([
   'WAITING',
@@ -81,13 +83,87 @@ export function normalizeTrackingCode(raw) {
   return raw.trim().toUpperCase()
 }
 
+/**
+ * Returns today's date in UTC as YYYY-MM-DD (matching Django's TIME_ZONE = 'UTC').
+ */
+export function getCurrentUtcDateString(now = new Date()) {
+  const dateObj = now instanceof Date ? now : new Date(now)
+  if (Number.isNaN(dateObj.getTime())) {
+    return new Date().toISOString().slice(0, 10)
+  }
+  return dateObj.toISOString().slice(0, 10)
+}
+
+function isValidIsoDateString(value) {
+  if (typeof value !== 'string' || !ISO_DATE_RE.test(value)) {
+    return false
+  }
+  const parsed = new Date(`${value}T00:00:00Z`)
+  return (
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value
+  )
+}
+
+/**
+ * Returns true when serviceDate is a valid YYYY-MM-DD strictly earlier than todayUtc.
+ */
+export function isPreviousDayToken(
+  serviceDate,
+  todayUtc = getCurrentUtcDateString()
+) {
+  if (!isValidIsoDateString(serviceDate) || !isValidIsoDateString(todayUtc)) {
+    return false
+  }
+  return serviceDate < todayUtc
+}
+
 export function isTerminalTokenStatus(status) {
   const normalized = String(status ?? '').trim().toUpperCase()
   return TERMINAL_TOKEN_STATUSES.has(normalized)
 }
 
-export function shouldPollTokenStatus(status) {
-  const normalized = String(status ?? '').trim().toUpperCase()
+/**
+ * Active consultation/action instructions may be shown ONLY when the snapshot is
+ * live, from the current service day, and in a known non-terminal status.
+ */
+export function canShowActiveInstructions(
+  token,
+  { viewStatus = 'idle', isPreviousDay = false } = {}
+) {
+  if (!token || viewStatus !== 'live' || isPreviousDay) {
+    return false
+  }
+  const normalized = String(token.status ?? '').trim().toUpperCase()
+  if (isTerminalTokenStatus(normalized)) {
+    return false
+  }
+  return ACTIVE_POLL_STATUSES.has(normalized)
+}
+
+/**
+ * Stop auto-polling on terminal statuses, previous-day tokens, 404 (not_found),
+ * and 429 (rate_limited). Continue polling active current-day tokens during
+ * 'live', 'stale', or 'unavailable' states.
+ */
+export function shouldPollTokenStatus(
+  token,
+  { viewStatus = 'idle', isPreviousDay = false } = {}
+) {
+  if (!token || isPreviousDay) {
+    return false
+  }
+  if (
+    viewStatus !== 'live' &&
+    viewStatus !== 'stale' &&
+    viewStatus !== 'unavailable'
+  ) {
+    return false
+  }
+  const normalized = String(token.status ?? '').trim().toUpperCase()
+  if (isTerminalTokenStatus(normalized)) {
+    return false
+  }
   return ACTIVE_POLL_STATUSES.has(normalized)
 }
 
@@ -107,30 +183,51 @@ export function getTokenPriorityMeta(priority) {
   )
 }
 
-export function getTokenPositionMessage(token) {
+export function getTokenPositionMessage(
+  token,
+  { isStale = false, isPreviousDay = false } = {}
+) {
+  if (isPreviousDay) {
+    return 'Previous-day token — current queue position not shown.'
+  }
+  if (isStale) {
+    return 'Status may be outdated — confirm with the hospital OPD desk.'
+  }
   if (!token) {
-    return 'Status unavailable — please check with the reception desk.'
+    return 'Queue position unavailable.'
   }
   if (token.status === 'WAITING') {
-    const count = Number(token.patientsAhead ?? 0)
-    if (count === 0) {
-      return '0 patients ahead — you are next in line'
+    const rawAhead = token.patientsAhead
+    if (
+      rawAhead === null ||
+      rawAhead === undefined ||
+      typeof rawAhead === 'boolean' ||
+      rawAhead === ''
+    ) {
+      return 'Queue position unavailable.'
     }
-    return `${count} ${count === 1 ? 'patient' : 'patients'} ahead`
+    const count = Number(rawAhead)
+    if (!Number.isInteger(count) || count < 0) {
+      return 'Queue position unavailable.'
+    }
+    if (count === 0) {
+      return '0 patients ahead — you are next in line.'
+    }
+    return `${count} ${count === 1 ? 'patient' : 'patients'} ahead.`
   }
   if (token.status === 'CALLED' || token.status === 'IN_CONSULTATION') {
-    return "It's your turn — please proceed to the consultation desk"
+    return "It's your turn — please proceed to the consultation desk."
   }
   if (token.status === 'TEMPORARILY_UNAVAILABLE') {
-    return 'Temporarily unavailable — please check with the reception desk'
+    return 'Temporarily unavailable — please check with the reception desk.'
   }
   if (token.status === 'COMPLETED') {
-    return 'Visit completed'
+    return 'Visit completed.'
   }
   if (token.status === 'CANCELLED') {
-    return 'Visit cancelled'
+    return 'Visit cancelled.'
   }
-  return 'Status unavailable — please check with the reception desk'
+  return 'Queue position unavailable.'
 }
 
 export const INITIAL_TOKEN_FEED_STATE = Object.freeze({
@@ -240,7 +337,7 @@ export function applyTokenFailure(
       status: 'rate_limited',
       errorMessage: message,
       isRefreshing: false,
-      // Preserve last known token on transient 429 during polling, but mark honestly.
+      // Keep last known snapshot only as outdated (active instructions suppressed, polling paused).
       token: state.hasLiveToken ? state.token : null,
     }
   }

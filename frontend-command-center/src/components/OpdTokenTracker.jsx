@@ -3,10 +3,12 @@ import { ApiError, fetchPublicTokenStatus } from '../services/api.js'
 import {
   INITIAL_TOKEN_FEED_STATE,
   TOKEN_POLL_INTERVAL_MS,
+  canShowActiveInstructions,
   formatTokenTimestamp,
   getTokenPositionMessage,
   getTokenPriorityMeta,
   getTokenStatusMeta,
+  isPreviousDayToken,
   isTerminalTokenStatus,
   normalizeTrackingCode,
   shouldPollTokenStatus,
@@ -113,12 +115,16 @@ function OpdTokenTracker() {
     [abortActiveRequest]
   )
 
+  const isPreviousDay = feed.token
+    ? isPreviousDayToken(feed.token.serviceDate)
+    : false
+
   const canPoll = Boolean(
     feed.activeCode &&
-      feed.token &&
-      shouldPollTokenStatus(feed.token.status) &&
-      feed.status !== 'not_found' &&
-      feed.status !== 'unavailable'
+      shouldPollTokenStatus(feed.token, {
+        viewStatus: feed.status,
+        isPreviousDay,
+      })
   )
 
   useEffect(() => {
@@ -193,9 +199,15 @@ function OpdTokenTracker() {
 
   const isLoading = feed.status === 'loading'
   const isStale = feed.status === 'stale'
+  const isRateLimited = feed.status === 'rate_limited'
+  const isOutdated = isStale || isRateLimited
   const isTerminal = feed.token
     ? isTerminalTokenStatus(feed.token.status)
     : false
+  const allowActiveInstructions = canShowActiveInstructions(feed.token, {
+    viewStatus: feed.status,
+    isPreviousDay,
+  })
   const formattedLastChecked = formatTokenTimestamp(feed.lastCheckedAt)
   const statusMeta = feed.token ? getTokenStatusMeta(feed.token.status) : null
   const priorityMeta = feed.token
@@ -203,22 +215,29 @@ function OpdTokenTracker() {
     : null
   const showClear = Boolean(inputCode || feed.activeCode)
 
-  const liveBadgeLabel = isStale
-    ? 'Stale Data'
-    : feed.status === 'rate_limited'
-      ? 'Rate Limited'
-      : isTerminal
-        ? 'Live • Visit Closed'
-        : canPoll
-          ? 'Live • Auto-refreshing every 15s'
-          : 'Live'
+  const liveBadgeLabel = isPreviousDay
+    ? 'Previous-Day Token'
+    : isRateLimited
+      ? 'Rate Limited — Auto-refresh paused'
+      : isStale
+        ? 'Outdated / Stale Data'
+        : isTerminal
+          ? 'Live • Visit Closed'
+          : canPoll
+            ? 'Live • Auto-refreshing every 15s'
+            : 'Live'
 
   const liveBadgeClass =
-    isStale || feed.status === 'rate_limited'
+    isPreviousDay || isOutdated
       ? 'bg-warning-subtle text-warning-emphasis border border-warning-subtle'
       : isTerminal
         ? 'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle'
         : 'bg-success-subtle text-success-emphasis border border-success-subtle'
+
+  const positionMessage = getTokenPositionMessage(feed.token, {
+    isStale: isOutdated || (!allowActiveInstructions && !isTerminal),
+    isPreviousDay,
+  })
 
   return (
     <section className="mb-4" aria-labelledby="opd-tracker-heading">
@@ -340,31 +359,55 @@ function OpdTokenTracker() {
           </div>
         )}
 
-        {feed.status === 'rate_limited' && !feed.token && (
+        {isRateLimited && !feed.token && (
           <div className="alert alert-warning mt-3 mb-0 small" role="alert">
-            <strong className="d-block">Too many lookup requests</strong>
-            <span>{feed.errorMessage}</span>
+            <strong className="d-block">
+              Rate Limited — Auto-refresh paused
+            </strong>
+            <span className="d-block mb-2">{feed.errorMessage}</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-warning fw-semibold"
+              onClick={() => runLookup(feed.activeCode)}
+              disabled={feed.isRefreshing}
+            >
+              {feed.isRefreshing ? 'Retrying...' : 'Refresh'}
+            </button>
           </div>
         )}
 
         {feed.token && (
           <div className="mt-3" aria-live="polite">
-            {(isStale || feed.status === 'rate_limited') && (
+            {isPreviousDay && (
+              <div className="alert alert-warning mb-3 small" role="status">
+                <strong className="d-block">Previous-Day Token</strong>
+                <span>
+                  This token is from <strong>{feed.token.serviceDate}</strong>{' '}
+                  (an earlier UTC service day). Current queue position and live
+                  auto-refresh are disabled — check with the hospital OPD desk
+                  for today&rsquo;s visit.
+                </span>
+              </div>
+            )}
+
+            {isOutdated && (
               <div
                 className="alert alert-warning d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-3 small"
                 role="alert"
               >
                 <div>
                   <strong className="d-block">
-                    {feed.status === 'rate_limited'
-                      ? 'Rate limited — showing last known status'
-                      : 'Stale Data — Unable to reach server'}
+                    {isRateLimited
+                      ? 'Rate Limited — Auto-refresh paused (outdated snapshot)'
+                      : 'Outdated / Stale — Unable to reach server'}
                   </strong>
                   <span>
                     {feed.errorMessage}
                     {formattedLastChecked
                       ? ` (Last checked: ${formattedLastChecked})`
-                      : ''}
+                      : ''}{' '}
+                    Active consultation instructions are hidden until a live
+                    refresh succeeds.
                   </span>
                 </div>
                 <button
@@ -375,14 +418,14 @@ function OpdTokenTracker() {
                   }
                   disabled={feed.isRefreshing}
                 >
-                  {feed.isRefreshing ? 'Retrying...' : 'Retry Now'}
+                  {feed.isRefreshing ? 'Retrying...' : 'Refresh'}
                 </button>
               </div>
             )}
 
             <article
               className={`card bg-light border ${
-                isStale || feed.status === 'rate_limited'
+                isPreviousDay || isOutdated
                   ? 'border-warning-subtle'
                   : 'border-primary-subtle'
               }`}
@@ -452,11 +495,11 @@ function OpdTokenTracker() {
                 <div className="bg-white border rounded-2 p-3">
                   <p className="text-secondary small mb-1">Queue Status</p>
                   <p className="fs-6 fw-bold text-dark mb-0">
-                    {getTokenPositionMessage(feed.token)}
+                    {positionMessage}
                   </p>
                 </div>
 
-                {feed.token.notice && (
+                {allowActiveInstructions && feed.token.notice && (
                   <p className="text-secondary small mb-0">
                     {feed.token.notice}
                   </p>
