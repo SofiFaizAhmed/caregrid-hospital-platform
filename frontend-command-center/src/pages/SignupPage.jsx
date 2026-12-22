@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useDispatch, useSelector } from 'react-redux'
+import { useEffect, useRef, useState } from 'react'
+import { useDispatch, useSelector, useStore } from 'react-redux'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import CareGridHeader from '../components/CareGridHeader.jsx'
 import { ApiError, signupPublicUser } from '../services/api.js'
@@ -8,7 +8,17 @@ import { getDefaultRouteForRole } from '../utils/roleRouting.js'
 
 function SignupPage() {
   const dispatch = useDispatch()
+  const store = useStore()
   const navigate = useNavigate()
+  const attemptRef = useRef(0)
+  const isMountedRef = useRef(true)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
   const { accessToken, user } = useSelector((state) => state.auth)
 
   const [username, setUsername] = useState('')
@@ -50,6 +60,7 @@ function SignupPage() {
       return
     }
 
+    const attemptId = ++attemptRef.current
     setIsSubmitting(true)
     setErrorMessage(null)
 
@@ -61,15 +72,32 @@ function SignupPage() {
         city: trimmedCity,
       })
 
+      if (!isMountedRef.current || attemptId !== attemptRef.current) {
+        return
+      }
+
       const loginResult = await dispatch(
         loginAndLoadProfile({ username: trimmedUsername, password })
       )
 
-      if (loginAndLoadProfile.fulfilled.match(loginResult)) {
-        const targetRoute = getDefaultRouteForRole(
-          loginResult.payload?.user?.role
-        )
+      if (!isMountedRef.current || attemptId !== attemptRef.current) {
+        return
+      }
+
+      if (
+        loginAndLoadProfile.fulfilled.match(loginResult) &&
+        !loginResult.payload?.staleLogin
+      ) {
+        const currentAuth = store.getState().auth
+        if (!currentAuth.accessToken || !currentAuth.user) {
+          return
+        }
+        const targetRoute = getDefaultRouteForRole(currentAuth.user.role)
         navigate(targetRoute, { replace: true })
+        return
+      }
+
+      if (loginResult.payload?.staleLogin) {
         return
       }
 
@@ -79,6 +107,9 @@ function SignupPage() {
       )
       navigate('/login', { replace: true })
     } catch (error) {
+      if (!isMountedRef.current || attemptId !== attemptRef.current) {
+        return
+      }
       if (error instanceof ApiError) {
         setErrorKind(error.type === 'rate_limit' ? 'warning' : 'error')
         setErrorMessage(error.message)
@@ -87,7 +118,9 @@ function SignupPage() {
         setErrorMessage('Unable to create your account right now.')
       }
     } finally {
-      setIsSubmitting(false)
+      if (isMountedRef.current && attemptId === attemptRef.current) {
+        setIsSubmitting(false)
+      }
     }
   }
 

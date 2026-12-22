@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useDispatch, useSelector } from 'react-redux'
+import { useEffect, useRef, useState } from 'react'
+import { useDispatch, useSelector, useStore } from 'react-redux'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import CareGridHeader from '../components/CareGridHeader.jsx'
 import { clearAuthError, loginAndLoadProfile } from '../store/authSlice.js'
@@ -15,7 +15,17 @@ const LOCAL_DEV_DEFAULT_PASSWORD = 'CareGrid-Local-Dev-2026!'
 
 function LoginPage() {
   const dispatch = useDispatch()
+  const store = useStore()
   const navigate = useNavigate()
+  const attemptRef = useRef(0)
+  const isMountedRef = useRef(true)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
   const { accessToken, user, status, error, errorType } = useSelector(
     (state) => state.auth
   )
@@ -75,14 +85,24 @@ function LoginPage() {
       return
     }
 
+    const attemptId = ++attemptRef.current
     const resultAction = await dispatch(
       loginAndLoadProfile({ username, password })
     )
 
-    if (loginAndLoadProfile.fulfilled.match(resultAction)) {
-      const targetRoute = getDefaultRouteForRole(
-        resultAction.payload?.user?.role
-      )
+    if (!isMountedRef.current || attemptId !== attemptRef.current) {
+      return
+    }
+
+    if (
+      loginAndLoadProfile.fulfilled.match(resultAction) &&
+      !resultAction.payload?.staleLogin
+    ) {
+      const currentAuth = store.getState().auth
+      if (!currentAuth.accessToken || !currentAuth.user) {
+        return
+      }
+      const targetRoute = getDefaultRouteForRole(currentAuth.user.role)
       navigate(targetRoute, { replace: true })
     }
   }

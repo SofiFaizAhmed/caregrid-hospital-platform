@@ -11,14 +11,25 @@ const initialState = {
   errorType: null,
   // Monotonic epoch incremented on every auth boundary so stale async work is ignored.
   sessionId: 0,
+  // Tracks the sole active loginAndLoadProfile requestId; stale logins are discarded.
+  activeLoginRequestId: null,
 }
 
 export const loginAndLoadProfile = createAsyncThunk(
   'auth/loginAndLoadProfile',
-  async ({ username, password }, { rejectWithValue }) => {
+  async ({ username, password }, { getState, requestId, rejectWithValue }) => {
     try {
       const tokens = await loginStaff(username.trim(), password)
+      if (getState().auth.activeLoginRequestId !== requestId) {
+        return rejectWithValue({ staleLogin: true })
+      }
+
       const profile = await fetchCurrentStaff(tokens.access)
+      // Re-check before returning so a stale fulfilled action is never dispatched
+      // (preventing bedsSlice/opdSlice from wiping a newer authenticated session).
+      if (getState().auth.activeLoginRequestId !== requestId) {
+        return rejectWithValue({ staleLogin: true })
+      }
 
       return {
         accessToken: tokens.access,
@@ -26,6 +37,10 @@ export const loginAndLoadProfile = createAsyncThunk(
         user: profile,
       }
     } catch (error) {
+      if (getState().auth.activeLoginRequestId !== requestId) {
+        return rejectWithValue({ staleLogin: true })
+      }
+
       if (error instanceof ApiError) {
         return rejectWithValue({
           message: error.message,
@@ -50,6 +65,7 @@ const authSlice = createSlice({
       return {
         ...initialState,
         sessionId: nextSessionId,
+        activeLoginRequestId: null,
       }
     },
     setTokens(state, action) {
@@ -85,6 +101,7 @@ const authSlice = createSlice({
         payload.message || 'Your session expired. Please sign in again.'
       state.errorType = 'expired'
       state.sessionId += 1
+      state.activeLoginRequestId = null
     },
     lockSession(state, action) {
       state.accessToken = null
@@ -96,6 +113,7 @@ const authSlice = createSlice({
         'Workstation locked due to inactivity. Please sign in to continue.'
       state.errorType = 'locked'
       state.sessionId += 1
+      state.activeLoginRequestId = null
     },
     clearAuthError(state) {
       state.error = null
@@ -107,12 +125,19 @@ const authSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
-      .addCase(loginAndLoadProfile.pending, (state) => {
+      .addCase(loginAndLoadProfile.pending, (state, action) => {
         state.status = 'loading'
         state.error = null
         state.errorType = null
+        state.activeLoginRequestId = action.meta.requestId
       })
       .addCase(loginAndLoadProfile.fulfilled, (state, action) => {
+        if (
+          !action.meta?.requestId ||
+          state.activeLoginRequestId !== action.meta.requestId
+        ) {
+          return
+        }
         state.status = 'authenticated'
         state.accessToken = action.payload.accessToken
         state.refreshToken = action.payload.refreshToken
@@ -120,8 +145,16 @@ const authSlice = createSlice({
         state.error = null
         state.errorType = null
         state.sessionId += 1
+        state.activeLoginRequestId = null
       })
       .addCase(loginAndLoadProfile.rejected, (state, action) => {
+        if (
+          action.payload?.staleLogin ||
+          !action.meta?.requestId ||
+          state.activeLoginRequestId !== action.meta.requestId
+        ) {
+          return
+        }
         state.status = 'error'
         state.accessToken = null
         state.refreshToken = null
@@ -129,6 +162,7 @@ const authSlice = createSlice({
         state.error =
           action.payload?.message || 'Unable to sign in. Please try again.'
         state.errorType = action.payload?.type || 'server'
+        state.activeLoginRequestId = null
       })
   },
 })

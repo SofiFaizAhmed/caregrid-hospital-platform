@@ -40,12 +40,20 @@ function createTestStore() {
   })
 }
 
+let signInSeq = 0
+
 function signIn(
   store,
   { accessToken, refreshToken, username, role, hospitalCode, savedCity = null }
 ) {
+  const requestId = `test-signin-${++signInSeq}`
+  store.dispatch({
+    type: loginAndLoadProfile.pending.type,
+    meta: { requestId, arg: { username, password: 'pw' } },
+  })
   store.dispatch({
     type: loginAndLoadProfile.fulfilled.type,
+    meta: { requestId, arg: { username, password: 'pw' } },
     payload: {
       accessToken,
       refreshToken,

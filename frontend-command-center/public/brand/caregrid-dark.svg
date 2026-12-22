@@ -1,6 +1,19 @@
-<svg width="160" height="36" viewBox="0 0 160 36" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="CareGrid">
-  <rect x="2" y="2" width="32" height="32" rx="8" fill="#16243D"/>
-  <path d="M15.5 9.5H20.5V15.5H26.5V20.5H20.5V26.5H15.5V20.5H9.5V15.5H15.5V9.5Z" fill="#90BDFF"/>
-  <circle cx="25.5" cy="10.5" r="3" fill="#61D9C9"/>
-  <text x="44" y="24" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="700" letter-spacing="-0.3" fill="#90BDFF">Care<tspan fill="#61D9C9">Grid</tspan></text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 222 48" width="222" height="48" role="img" aria-labelledby="brandTitle">
+  <title id="brandTitle">CareGrid</title>
+  <g transform="translate(4 4) scale(1.111111)">
+    <path fill="#90BDFF" d="M1 9Q1 1 9 1h7v15H9Q1 16 1 9Zm19 11h7q8 0 8 7t-8 8h-7Z"/>
+    <path fill="#61D9C9" d="M20 9q0-8 8-8h7v7q0 8-8 8h-7ZM1 28q0-8 8-8h7v7q0 8-8 8H1Z"/>
+  </g>
+  <g fill="none" stroke="#E9F2FF" stroke-width="4.1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M74 15.5C70 11.3 62.1 10.7 57.4 15.5C52.7 20.3 52.7 28.1 57.4 32.9C62.1 37.5 69.7 37.1 74 32.5"/>
+    <circle cx="88.6" cy="27.4" r="8.5"/>
+    <path d="M97.1 19v16.5M105 19v16.5M105 27.8Q105.8 18.7 114.3 18.9"/>
+    <path d="M120 26.9h16.8C136.6 21.9 133.5 18.7 128.6 18.7C123.4 18.7 119.7 22.6 119.7 27.4C119.7 33 123.8 36.1 128.9 36.1Q133.2 36.1 135.5 33.6"/>
+    <g stroke="#90BDFF">
+      <path d="M164.8 15.5C160.3 11 152.5 10.7 147.8 15.6C143.2 20.4 143.2 28.5 148 33.1C152.1 37.3 160.1 37.3 165.6 33.1V24.7H157.1"/>
+      <path d="M174 19v16.5M174 27.8Q174.8 18.7 183.3 18.9M190.2 19v16.5M215.8 11.5v24"/>
+      <circle cx="207.3" cy="27.4" r="8.5"/>
+      <circle cx="190.2" cy="12.2" r="2.5" fill="#90BDFF" stroke="none"/>
+    </g>
+  </g>
 </svg>

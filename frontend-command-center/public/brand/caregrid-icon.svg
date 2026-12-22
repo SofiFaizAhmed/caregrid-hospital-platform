@@ -1,5 +1,7 @@
-<svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="CareGrid">
-  <rect width="32" height="32" rx="8" fill="#1757BC"/>
-  <path d="M13.5 7.5H18.5V13.5H24.5V18.5H18.5V24.5H13.5V18.5H7.5V13.5H13.5V7.5Z" fill="#FFFFFF"/>
-  <circle cx="23.5" cy="8.5" r="3" fill="#07857A"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36" role="img" aria-labelledby="brandTitle">
+  <title id="brandTitle">CareGrid</title>
+  <g>
+    <path fill="#1757BC" d="M1 9Q1 1 9 1h7v15H9Q1 16 1 9Zm19 11h7q8 0 8 7t-8 8h-7Z"/>
+    <path fill="#07857A" d="M20 9q0-8 8-8h7v7q0 8-8 8h-7ZM1 28q0-8 8-8h7v7q0 8-8 8H1Z"/>
+  </g>
 </svg>
