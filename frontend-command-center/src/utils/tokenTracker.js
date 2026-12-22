@@ -1,0 +1,301 @@
+export const TOKEN_POLL_INTERVAL_MS = 15_000
+
+// Exact OpdToken.Status values from hospital-core-service/core/models.py.
+const ACTIVE_POLL_STATUSES = new Set([
+  'WAITING',
+  'CALLED',
+  'TEMPORARILY_UNAVAILABLE',
+  'IN_CONSULTATION',
+])
+
+const TERMINAL_TOKEN_STATUSES = new Set(['COMPLETED', 'CANCELLED'])
+
+const TOKEN_STATUS_META = {
+  WAITING: {
+    key: 'WAITING',
+    label: 'Waiting',
+    badgeClass:
+      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+  },
+  CALLED: {
+    key: 'CALLED',
+    label: 'Called',
+    badgeClass:
+      'bg-primary-subtle text-primary-emphasis border border-primary-subtle',
+  },
+  TEMPORARILY_UNAVAILABLE: {
+    key: 'TEMPORARILY_UNAVAILABLE',
+    label: 'Temporarily Unavailable',
+    badgeClass:
+      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+  },
+  IN_CONSULTATION: {
+    key: 'IN_CONSULTATION',
+    label: 'In Consultation',
+    badgeClass:
+      'bg-success-subtle text-success-emphasis border border-success-subtle',
+  },
+  COMPLETED: {
+    key: 'COMPLETED',
+    label: 'Completed',
+    badgeClass:
+      'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
+  },
+  CANCELLED: {
+    key: 'CANCELLED',
+    label: 'Cancelled',
+    badgeClass:
+      'bg-danger-subtle text-danger-emphasis border border-danger-subtle',
+  },
+}
+
+const UNKNOWN_TOKEN_STATUS_META = {
+  key: 'UNKNOWN',
+  label: 'Status Unknown',
+  badgeClass:
+    'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
+}
+
+const TOKEN_PRIORITY_META = {
+  NORMAL: {
+    label: 'Normal',
+    badgeClass:
+      'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
+  },
+  URGENT: {
+    label: 'Urgent',
+    badgeClass:
+      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+  },
+  EMERGENCY: {
+    label: 'Emergency',
+    badgeClass:
+      'bg-danger-subtle text-danger-emphasis border border-danger-subtle',
+  },
+}
+
+export function normalizeTrackingCode(raw) {
+  if (typeof raw !== 'string') {
+    return ''
+  }
+  return raw.trim().toUpperCase()
+}
+
+export function isTerminalTokenStatus(status) {
+  const normalized = String(status ?? '').trim().toUpperCase()
+  return TERMINAL_TOKEN_STATUSES.has(normalized)
+}
+
+export function shouldPollTokenStatus(status) {
+  const normalized = String(status ?? '').trim().toUpperCase()
+  return ACTIVE_POLL_STATUSES.has(normalized)
+}
+
+export function getTokenStatusMeta(status) {
+  const normalized = String(status ?? '').trim().toUpperCase()
+  return TOKEN_STATUS_META[normalized] || UNKNOWN_TOKEN_STATUS_META
+}
+
+export function getTokenPriorityMeta(priority) {
+  const normalized = String(priority ?? '').trim().toUpperCase()
+  return (
+    TOKEN_PRIORITY_META[normalized] || {
+      label: normalized || 'Unknown',
+      badgeClass:
+        'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
+    }
+  )
+}
+
+export function getTokenPositionMessage(token) {
+  if (!token) {
+    return 'Status unavailable — please check with the reception desk.'
+  }
+  if (token.status === 'WAITING') {
+    const count = Number(token.patientsAhead ?? 0)
+    if (count === 0) {
+      return '0 patients ahead — you are next in line'
+    }
+    return `${count} ${count === 1 ? 'patient' : 'patients'} ahead`
+  }
+  if (token.status === 'CALLED' || token.status === 'IN_CONSULTATION') {
+    return "It's your turn — please proceed to the consultation desk"
+  }
+  if (token.status === 'TEMPORARILY_UNAVAILABLE') {
+    return 'Temporarily unavailable — please check with the reception desk'
+  }
+  if (token.status === 'COMPLETED') {
+    return 'Visit completed'
+  }
+  if (token.status === 'CANCELLED') {
+    return 'Visit cancelled'
+  }
+  return 'Status unavailable — please check with the reception desk'
+}
+
+export const INITIAL_TOKEN_FEED_STATE = Object.freeze({
+  activeCode: '',
+  // 'idle' | 'loading' | 'live' | 'stale' | 'not_found' | 'rate_limited' | 'unavailable'
+  status: 'idle',
+  token: null,
+  lastCheckedAt: null,
+  errorMessage: null,
+  isRefreshing: false,
+  hasLiveToken: false,
+  requestSeq: 0,
+})
+
+export function beginTokenLookup(
+  state,
+  { requestId, trackingCode, isBackground = false }
+) {
+  const normalized = normalizeTrackingCode(trackingCode)
+  if (!normalized) {
+    return {
+      ...INITIAL_TOKEN_FEED_STATE,
+      requestSeq: requestId,
+    }
+  }
+
+  const isSameCode = normalized === state.activeCode
+  if (!isSameCode) {
+    // Switching token clears old details immediately so stale data never bleeds across codes.
+    return {
+      activeCode: normalized,
+      status: 'loading',
+      token: null,
+      lastCheckedAt: null,
+      errorMessage: null,
+      isRefreshing: false,
+      hasLiveToken: false,
+      requestSeq: requestId,
+    }
+  }
+
+  if (isBackground && state.hasLiveToken) {
+    return {
+      ...state,
+      requestSeq: requestId,
+      isRefreshing: true,
+    }
+  }
+
+  return {
+    ...state,
+    requestSeq: requestId,
+    status: state.hasLiveToken ? state.status : 'loading',
+    errorMessage: null,
+    isRefreshing: state.hasLiveToken,
+  }
+}
+
+export function applyTokenSuccess(
+  state,
+  { requestId, trackingCode, payload, checkedAt }
+) {
+  const normalized = normalizeTrackingCode(trackingCode)
+  if (requestId !== state.requestSeq || normalized !== state.activeCode) {
+    return state
+  }
+
+  return {
+    ...state,
+    status: 'live',
+    token: payload,
+    lastCheckedAt: checkedAt,
+    errorMessage: null,
+    isRefreshing: false,
+    hasLiveToken: true,
+  }
+}
+
+export function applyTokenFailure(
+  state,
+  { requestId, trackingCode, errorType, errorMessage }
+) {
+  const normalized = normalizeTrackingCode(trackingCode)
+  if (requestId !== state.requestSeq || normalized !== state.activeCode) {
+    return state
+  }
+
+  const message =
+    errorMessage ||
+    'Live token lookup is currently unavailable. Please check with the hospital reception desk.'
+
+  if (errorType === 'not_found') {
+    return {
+      ...state,
+      status: 'not_found',
+      token: null,
+      lastCheckedAt: null,
+      errorMessage: message,
+      isRefreshing: false,
+      hasLiveToken: false,
+    }
+  }
+
+  if (errorType === 'rate_limit') {
+    return {
+      ...state,
+      status: 'rate_limited',
+      errorMessage: message,
+      isRefreshing: false,
+      // Preserve last known token on transient 429 during polling, but mark honestly.
+      token: state.hasLiveToken ? state.token : null,
+    }
+  }
+
+  if (state.hasLiveToken) {
+    return {
+      ...state,
+      status: 'stale',
+      errorMessage: message,
+      isRefreshing: false,
+    }
+  }
+
+  return {
+    ...state,
+    status: 'unavailable',
+    token: null,
+    errorMessage: message,
+    isRefreshing: false,
+  }
+}
+
+export function clearTokenLookup(state) {
+  return {
+    ...INITIAL_TOKEN_FEED_STATE,
+    requestSeq: state.requestSeq + 1,
+  }
+}
+
+export function tokenFeedReducer(state, action) {
+  switch (action.type) {
+    case 'LOOKUP_START':
+      return beginTokenLookup(state, action)
+    case 'LOOKUP_SUCCESS':
+      return applyTokenSuccess(state, action)
+    case 'LOOKUP_FAILURE':
+      return applyTokenFailure(state, action)
+    case 'CLEAR':
+      return clearTokenLookup(state)
+    default:
+      return state
+  }
+}
+
+export function formatTokenTimestamp(isoString) {
+  if (!isoString) {
+    return null
+  }
+  const parsed = new Date(isoString)
+  if (Number.isNaN(parsed.getTime())) {
+    return null
+  }
+  return parsed.toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
+}

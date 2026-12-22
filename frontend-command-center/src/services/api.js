@@ -2,6 +2,7 @@ import {
   canFetchCityAvailability,
   normalizeCityName,
 } from '../utils/cityHospitalFeed.js'
+import { normalizeTrackingCode } from '../utils/tokenTracker.js'
 
 const RAW_API_BASE_URL =
   import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8000'
@@ -58,6 +59,13 @@ async function requestJsonWithMeta(path, options = {}) {
       throw new ApiError(
         detail || 'Invalid username or password. Please verify your credentials.',
         { status: 401, type: 'credentials' }
+      )
+    }
+
+    if (response.status === 404) {
+      throw new ApiError(
+        detail || 'Requested resource was not found.',
+        { status: 404, type: 'not_found' }
       )
     }
 
@@ -260,6 +268,43 @@ export async function fetchPublicCityAvailability(city, { signal } = {}) {
   ) {
     throw new ApiError(
       'City availability endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Fetch zero-PII live OPD token status by tracking code.
+ * Throws locally before making any HTTP request if trackingCode is blank.
+ */
+export async function fetchPublicTokenStatus(trackingCode, { signal } = {}) {
+  const normalized = normalizeTrackingCode(trackingCode)
+  if (!normalized) {
+    throw new ApiError('Enter a tracking code before checking token status.', {
+      status: 0,
+      type: 'validation',
+    })
+  }
+
+  const encoded = encodeURIComponent(normalized)
+  const data = await requestJson(`/api/core/public/tokens/${encoded}`, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+    },
+    signal,
+  })
+
+  if (
+    !data ||
+    typeof data.trackingCode !== 'string' ||
+    typeof data.displayNumber !== 'string' ||
+    typeof data.status !== 'string'
+  ) {
+    throw new ApiError(
+      'Token lookup endpoint returned an unexpected response.',
       { status: 500, type: 'server' }
     )
   }

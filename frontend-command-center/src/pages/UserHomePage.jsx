@@ -1,6 +1,7 @@
 import { useSelector } from 'react-redux'
 import CareGridHeader from '../components/CareGridHeader.jsx'
 import CityHospitalBrowser from '../components/CityHospitalBrowser.jsx'
+import OpdTokenTracker from '../components/OpdTokenTracker.jsx'
 
 function UserHomePage() {
   const user = useSelector((state) => state.auth.user)
@@ -30,11 +31,12 @@ function UserHomePage() {
               Saved city:{' '}
               <strong className="text-dark">
                 {savedCity || 'Not set'}
-              </strong>{' '}
-              · OPD token tracking migrates here in Step 2C.
+              </strong>
             </p>
           </div>
         </section>
+
+        <OpdTokenTracker />
 
         <CityHospitalBrowser initialCity={savedCity} />
       </main>

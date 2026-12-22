@@ -1,5 +1,6 @@
 import CareGridHeader from '../components/CareGridHeader.jsx'
 import CityHospitalBrowser from '../components/CityHospitalBrowser.jsx'
+import OpdTokenTracker from '../components/OpdTokenTracker.jsx'
 
 function GuestHospitalsPage() {
   return (
@@ -9,14 +10,15 @@ function GuestHospitalsPage() {
       <main className="container py-4 py-md-5 flex-grow-1">
         <div className="mb-4">
           <h1 className="h3 fw-bold text-dark mb-1">
-            Browse Hospitals by City
+            Browse Hospitals &amp; Track OPD Tokens
           </h1>
           <p className="text-secondary small mb-0">
             Guest view — no account required. Sign in or create a public account
-            to save your preferred city. OPD token tracking migrates here in
-            Step 2C.
+            to save your preferred city.
           </p>
         </div>
+
+        <OpdTokenTracker />
 
         <CityHospitalBrowser />
       </main>
