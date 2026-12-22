@@ -268,10 +268,15 @@ function SignupPage() {
             </form>
 
             <div className="mt-3 text-center">
-              <p className="text-secondary small mb-0">
+              <p className="text-secondary small mb-1">
                 Already have an account?{' '}
                 <Link to="/login" className="fw-semibold text-decoration-none">
                   Sign in
+                </Link>
+              </p>
+              <p className="text-secondary small mb-0">
+                <Link to="/hospitals" className="text-decoration-none">
+                  Browse hospitals as guest
                 </Link>
               </p>
             </div>

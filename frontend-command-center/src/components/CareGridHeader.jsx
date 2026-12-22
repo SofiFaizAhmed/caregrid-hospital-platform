@@ -15,7 +15,7 @@ function formatRoleLabel(role) {
   return role.replaceAll('_', ' ')
 }
 
-function CareGridHeader() {
+function CareGridHeader({ showGuestAuthLinks = false }) {
   const dispatch = useDispatch()
   const navigate = useNavigate()
   const { accessToken, user } = useSelector((state) => state.auth)
@@ -78,6 +78,23 @@ function CareGridHeader() {
               >
                 Call ambulance · Demo
               </button>
+
+              {!isAuthenticated && showGuestAuthLinks && (
+                <>
+                  <Link
+                    to="/login"
+                    className="btn btn-sm btn-outline-primary fw-semibold"
+                  >
+                    Sign in
+                  </Link>
+                  <Link
+                    to="/signup"
+                    className="btn btn-sm btn-primary fw-semibold"
+                  >
+                    Create account
+                  </Link>
+                </>
+              )}
 
               {isAuthenticated && (
                 <>

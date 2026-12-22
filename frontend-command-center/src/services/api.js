@@ -1,3 +1,8 @@
+import {
+  canFetchCityAvailability,
+  normalizeCityName,
+} from '../utils/cityHospitalFeed.js'
+
 const RAW_API_BASE_URL =
   import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8000'
 
@@ -193,6 +198,68 @@ export async function fetchHospitalBeds(hospitalCode, accessToken, signal) {
   if (!data || !Array.isArray(data.beds)) {
     throw new ApiError(
       'Hospital beds endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Fetch sorted, distinct cities that currently have active hospitals.
+ * Returns { cities: string[] }.
+ */
+export async function fetchPublicCities({ signal } = {}) {
+  const data = await requestJson('/api/core/public/cities', {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+    },
+    signal,
+  })
+
+  if (!data || !Array.isArray(data.cities)) {
+    throw new ApiError(
+      'Public cities endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Fetch live city-filtered hospital bed availability.
+ * Throws before making any HTTP request if city is blank/whitespace-only.
+ */
+export async function fetchPublicCityAvailability(city, { signal } = {}) {
+  if (!canFetchCityAvailability(city)) {
+    throw new ApiError('Select a city before loading hospital availability.', {
+      status: 0,
+      type: 'validation',
+    })
+  }
+
+  const normalized = normalizeCityName(city)
+  const query = encodeURIComponent(normalized)
+  const data = await requestJson(
+    `/api/core/public/city-availability?city=${query}`,
+    {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+      },
+      signal,
+    }
+  )
+
+  if (
+    !data ||
+    typeof data.updatedAt !== 'string' ||
+    !Array.isArray(data.hospitals)
+  ) {
+    throw new ApiError(
+      'City availability endpoint returned an unexpected response.',
       { status: 500, type: 'server' }
     )
   }

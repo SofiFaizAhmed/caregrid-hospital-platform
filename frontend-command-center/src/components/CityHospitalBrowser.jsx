@@ -1,0 +1,593 @@
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import {
+  fetchPublicCities,
+  fetchPublicCityAvailability,
+} from '../services/api.js'
+import {
+  CITY_POLL_INTERVAL_MS,
+  canFetchCityAvailability,
+  cityFeedReducer,
+  computeCityBedTotals,
+  createInitialCityFeedState,
+  filterHospitalsByQuery,
+  formatFeedTimestamp,
+  isHospitalPaused,
+  normalizeCityName,
+} from '../utils/cityHospitalFeed.js'
+
+const STATUS_BADGE_META = {
+  NORMAL: {
+    label: 'Normal',
+    className:
+      'bg-success-subtle text-success-emphasis border border-success-subtle',
+  },
+  HIGH_LOAD: {
+    label: 'High Load',
+    className:
+      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+  },
+  DIVERSION: {
+    label: 'Diversion',
+    className:
+      'bg-danger-subtle text-danger-emphasis border border-danger-subtle',
+  },
+  PAUSED: {
+    label: 'Availability Paused',
+    className:
+      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+  },
+}
+
+const FEED_STATUS_BADGES = {
+  idle: {
+    label: 'Select a city',
+    className:
+      'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
+  },
+  loading: {
+    label: 'Loading...',
+    className:
+      'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
+  },
+  live: {
+    label: 'Live • Auto-refreshing every 15s',
+    className:
+      'bg-success-subtle text-success-emphasis border border-success-subtle',
+  },
+  stale: {
+    label: 'Stale Data — Retrying',
+    className:
+      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+  },
+  offline: {
+    label: 'Offline — API Unavailable',
+    className:
+      'bg-danger-subtle text-danger-emphasis border border-danger-subtle',
+  },
+}
+
+function CityHospitalBrowser({ initialCity = '' }) {
+  const normalizedInitial = normalizeCityName(initialCity)
+  const [cities, setCities] = useState([])
+  const [citiesLoading, setCitiesLoading] = useState(true)
+  const [citiesError, setCitiesError] = useState(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [feed, dispatch] = useReducer(
+    cityFeedReducer,
+    normalizedInitial,
+    createInitialCityFeedState
+  )
+
+  const requestSeqRef = useRef(0)
+  const activeControllerRef = useRef(null)
+  const selectedCityRef = useRef(feed.selectedCity)
+
+  useEffect(() => {
+    selectedCityRef.current = feed.selectedCity
+  }, [feed.selectedCity])
+
+  const abortActiveRequest = useCallback(() => {
+    if (activeControllerRef.current) {
+      activeControllerRef.current.abort()
+      activeControllerRef.current = null
+    }
+  }, [])
+
+  // Load distinct active cities from Django once on mount.
+  useEffect(() => {
+    const controller = new AbortController()
+    async function loadCities() {
+      setCitiesLoading(true)
+      setCitiesError(null)
+      try {
+        const data = await fetchPublicCities({ signal: controller.signal })
+        if (!controller.signal.aborted) {
+          setCities(data.cities)
+        }
+      } catch (error) {
+        if (error?.name === 'AbortError' || controller.signal.aborted) {
+          return
+        }
+        setCitiesError(
+          error instanceof Error
+            ? error.message
+            : 'Unable to load available cities.'
+        )
+      } finally {
+        if (!controller.signal.aborted) {
+          setCitiesLoading(false)
+        }
+      }
+    }
+    loadCities()
+    return () => controller.abort()
+  }, [])
+
+  const fetchSelectedCity = useCallback(
+    async (cityToLoad) => {
+      const normalized = normalizeCityName(cityToLoad)
+      if (!canFetchCityAvailability(normalized)) {
+        abortActiveRequest()
+        return
+      }
+
+      abortActiveRequest()
+      const controller = new AbortController()
+      activeControllerRef.current = controller
+      const requestId = ++requestSeqRef.current
+
+      dispatch({ type: 'REQUEST_START', requestId, city: normalized })
+
+      try {
+        const payload = await fetchPublicCityAvailability(normalized, {
+          signal: controller.signal,
+        })
+        if (controller.signal.aborted) {
+          return
+        }
+        dispatch({
+          type: 'REQUEST_SUCCESS',
+          requestId,
+          city: normalized,
+          payload,
+          fetchedAt: new Date().toISOString(),
+        })
+      } catch (error) {
+        if (error?.name === 'AbortError' || controller.signal.aborted) {
+          return
+        }
+        dispatch({
+          type: 'REQUEST_FAILURE',
+          requestId,
+          city: normalized,
+          errorMessage:
+            error instanceof Error
+              ? error.message
+              : 'Unable to reach the CareGrid Core API.',
+        })
+      } finally {
+        if (activeControllerRef.current === controller) {
+          activeControllerRef.current = null
+        }
+      }
+    },
+    [abortActiveRequest]
+  )
+
+  useEffect(() => {
+    const currentCity = feed.selectedCity
+    if (!canFetchCityAvailability(currentCity)) {
+      abortActiveRequest()
+      return undefined
+    }
+
+    let intervalId = null
+
+    function startPolling() {
+      if (intervalId !== null) {
+        return
+      }
+      intervalId = window.setInterval(() => {
+        if (
+          document.visibilityState === 'visible' &&
+          canFetchCityAvailability(selectedCityRef.current)
+        ) {
+          fetchSelectedCity(selectedCityRef.current)
+        }
+      }, CITY_POLL_INTERVAL_MS)
+    }
+
+    function stopPolling() {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId)
+        intervalId = null
+      }
+    }
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === 'hidden') {
+        stopPolling()
+      } else if (
+        document.visibilityState === 'visible' &&
+        canFetchCityAvailability(selectedCityRef.current)
+      ) {
+        fetchSelectedCity(selectedCityRef.current)
+        startPolling()
+      }
+    }
+
+    fetchSelectedCity(currentCity)
+    if (document.visibilityState !== 'hidden') {
+      startPolling()
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    return () => {
+      stopPolling()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      abortActiveRequest()
+    }
+  }, [feed.selectedCity, fetchSelectedCity, abortActiveRequest])
+
+  function handleCityChange(event) {
+    abortActiveRequest()
+    requestSeqRef.current += 1
+    setSearchQuery('')
+    const nextCity = normalizeCityName(event.target.value)
+    selectedCityRef.current = nextCity
+    dispatch({ type: 'SELECT_CITY', city: nextCity })
+  }
+
+  const selectedCity = feed.selectedCity
+  const selectedInList =
+    selectedCity &&
+    cities.some((c) => c.toLowerCase() === selectedCity.toLowerCase())
+  const feedBadge = FEED_STATUS_BADGES[feed.status] || FEED_STATUS_BADGES.idle
+  const totals = computeCityBedTotals(feed.hospitals)
+  const visibleHospitals = filterHospitalsByQuery(feed.hospitals, searchQuery)
+  const formattedLastChecked = formatFeedTimestamp(feed.lastFetchedAt)
+  const formattedServerUpdated = formatFeedTimestamp(feed.serverUpdatedAt)
+  const isStale = feed.status === 'stale'
+
+  return (
+    <section aria-labelledby="city-browser-heading">
+      {/* Controls & freshness strip */}
+      <div className="card border-0 shadow-sm p-3 p-md-4 mb-4">
+        <div className="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3 mb-3">
+          <div>
+            <h2 id="city-browser-heading" className="h5 fw-bold text-dark mb-1">
+              Hospital Availability by City
+            </h2>
+            <p className="text-secondary small mb-0">
+              Select a city to view live fictional bed availability. Paused
+              hospitals hide counts until resumed.
+            </p>
+          </div>
+
+          <div className="d-flex flex-wrap align-items-center gap-2">
+            <span
+              className={`badge rounded-pill px-3 py-2 small fw-semibold ${feedBadge.className}`}
+              role="status"
+            >
+              {feedBadge.label}
+            </span>
+            {canFetchCityAvailability(selectedCity) && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-primary fw-semibold"
+                onClick={() => fetchSelectedCity(selectedCity)}
+                disabled={feed.isRefreshing || feed.status === 'loading'}
+              >
+                {feed.isRefreshing ? 'Refreshing...' : 'Refresh'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="row g-3 align-items-end">
+          <div className="col-12 col-md-5">
+            <label
+              htmlFor="city-selector"
+              className="form-label small fw-semibold text-dark mb-1"
+            >
+              City
+            </label>
+            <select
+              id="city-selector"
+              className="form-select"
+              value={selectedCity}
+              onChange={handleCityChange}
+              disabled={citiesLoading}
+            >
+              <option value="">
+                {citiesLoading ? 'Loading cities...' : 'Select a city'}
+              </option>
+              {selectedCity && !citiesLoading && !selectedInList && (
+                <option value={selectedCity}>
+                  {selectedCity} (no active hospitals)
+                </option>
+              )}
+              {cities.map((cityName) => (
+                <option key={cityName} value={cityName}>
+                  {cityName}
+                </option>
+              ))}
+            </select>
+            {citiesError && (
+              <div className="form-text text-danger">{citiesError}</div>
+            )}
+          </div>
+
+          <div className="col-12 col-md-7">
+            <label
+              htmlFor="city-hospital-search"
+              className="form-label small fw-semibold text-dark mb-1"
+            >
+              Filter hospitals by name or area
+            </label>
+            <input
+              id="city-hospital-search"
+              type="search"
+              className="form-control"
+              placeholder="e.g., City General or Central District"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              disabled={!canFetchCityAvailability(selectedCity)}
+            />
+          </div>
+        </div>
+
+        {(formattedLastChecked || formattedServerUpdated) && (
+          <div
+            className="d-flex flex-wrap gap-3 mt-3 pt-2 border-top small text-secondary"
+            aria-live="polite"
+          >
+            {formattedLastChecked && (
+              <span>
+                Last checked (API):{' '}
+                <strong className="text-dark">{formattedLastChecked}</strong>
+              </span>
+            )}
+            {formattedServerUpdated && (
+              <span>
+                Hospital data updated:{' '}
+                <strong className="text-dark">{formattedServerUpdated}</strong>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Honest status alerts */}
+      {isStale && (
+        <div className="alert alert-warning mb-4 small" role="alert">
+          <strong className="d-block">
+            Stale Data — Unable to reach server
+          </strong>
+          <span>
+            Showing the last known snapshot for{' '}
+            <strong>{selectedCity}</strong> while auto-retry continues.
+            {feed.errorMessage ? ` (${feed.errorMessage})` : ''}
+          </span>
+        </div>
+      )}
+
+      {feed.status === 'offline' && (
+        <div className="alert alert-danger mb-4 small" role="alert">
+          <strong className="d-block">
+            Live bed availability is currently unavailable
+          </strong>
+          <span>
+            Could not load hospitals for <strong>{selectedCity}</strong>. No
+            sample counts are substituted automatically.
+            {feed.errorMessage ? ` (${feed.errorMessage})` : ''}
+          </span>
+        </div>
+      )}
+
+      {/* Main body states */}
+      {feed.status === 'idle' ? (
+        <div className="card border-0 shadow-sm p-4 text-center">
+          <h3 className="h6 fw-semibold text-dark mb-1">
+            Choose a city to get started
+          </h3>
+          <p className="text-secondary small mb-0">
+            Select a city from the dropdown above to browse active hospitals and
+            live bed counts.
+          </p>
+        </div>
+      ) : feed.status === 'loading' ? (
+        <div
+          className="card border-0 shadow-sm p-5 text-center"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="spinner-border text-primary mb-2" aria-hidden="true" />
+          <p className="text-secondary small mb-0">
+            Loading live hospitals for {selectedCity}…
+          </p>
+        </div>
+      ) : feed.status === 'offline' ? null : feed.hospitals.length === 0 ? (
+        <div className="card border-0 shadow-sm p-4 text-center" role="status">
+          <h3 className="h6 fw-semibold text-dark mb-1">
+            No active hospitals registered in {selectedCity}
+          </h3>
+          <p className="text-secondary small mb-0">
+            CareGrid never substitutes another city automatically. Choose a
+            different city from the dropdown to browse available hospitals.
+          </p>
+        </div>
+      ) : (
+        <>
+          {/* Pause-safe city summary bar */}
+          <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
+            <h3 className="h6 fw-bold text-dark mb-0">
+              {selectedCity} Bed Summary
+            </h3>
+            <span className="small text-secondary">
+              {totals.pausedCount > 0
+                ? `${totals.liveCount} reporting live · ${totals.pausedCount} paused (excluded from totals)`
+                : `${totals.liveCount} ${
+                    totals.liveCount === 1 ? 'hospital' : 'hospitals'
+                  } reporting live`}
+            </span>
+          </div>
+
+          <div className="row g-3 mb-4">
+            {[
+              { key: 'icu', label: 'ICU Beds' },
+              { key: 'hdu', label: 'HDU Beds' },
+              { key: 'general', label: 'General Beds' },
+            ].map(({ key, label }) => (
+              <div key={key} className="col-12 col-sm-4">
+                <div
+                  className={`card shadow-sm h-100 ${
+                    isStale ? 'border border-warning-subtle' : 'border-0'
+                  }`}
+                >
+                  <div className="card-body py-3">
+                    <div className="text-secondary small fw-medium">
+                      {label}
+                    </div>
+                    <div className="h4 fw-bold text-dark mb-0">
+                      {totals[key].available}{' '}
+                      <span className="fs-6 fw-normal text-secondary">
+                        / {totals[key].total} available
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {visibleHospitals.length === 0 ? (
+            <div
+              className="card border-0 shadow-sm p-4 text-center"
+              role="status"
+            >
+              <p className="fw-semibold text-dark mb-1">
+                No hospitals match &ldquo;{searchQuery}&rdquo;
+              </p>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary mt-2"
+                onClick={() => setSearchQuery('')}
+              >
+                Clear search
+              </button>
+            </div>
+          ) : (
+            <div className="row g-3">
+              {visibleHospitals.map((hospital) => {
+                const paused = isHospitalPaused(hospital)
+                const badge = paused
+                  ? STATUS_BADGE_META.PAUSED
+                  : STATUS_BADGE_META[hospital.status] ||
+                    STATUS_BADGE_META.NORMAL
+
+                return (
+                  <div key={hospital.id} className="col-12 col-md-6 col-xl-4">
+                    <article
+                      className={`card shadow-sm h-100 ${
+                        paused || isStale
+                          ? 'border border-warning-subtle'
+                          : 'border-0'
+                      }`}
+                    >
+                      <div className="card-body d-flex flex-column gap-3">
+                        <div className="d-flex align-items-start justify-content-between gap-2">
+                          <div>
+                            <h4 className="h6 fw-bold text-dark mb-1">
+                              {hospital.name}
+                            </h4>
+                            <p className="text-secondary small mb-0">
+                              {hospital.area}
+                            </p>
+                          </div>
+                          <div className="d-flex flex-column align-items-end gap-1 flex-shrink-0">
+                            <span
+                              className={`badge rounded-pill ${badge.className}`}
+                            >
+                              {badge.label}
+                            </span>
+                            {isStale && (
+                              <span className="badge rounded-pill bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">
+                                Stale
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {paused ? (
+                          <div
+                            className="alert alert-warning mb-0 py-2 px-3 small"
+                            role="status"
+                          >
+                            <p className="mb-1 fw-semibold">
+                              Bed counts hidden while paused
+                            </p>
+                            <p className="mb-0">
+                              {hospital.publicNotice ||
+                                'Availability temporarily paused — please contact the hospital directly.'}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="row g-2 text-center mt-auto">
+                            {['icu', 'hdu', 'general'].map((bedKey) => (
+                              <div key={bedKey} className="col-4">
+                                <div className="p-2 rounded bg-light border">
+                                  <div className="small text-secondary text-uppercase">
+                                    {bedKey}
+                                  </div>
+                                  <div className="fw-bold text-dark">
+                                    {hospital.beds?.[bedKey]?.available ?? '—'}{' '}
+                                    /{' '}
+                                    {hospital.beds?.[bedKey]?.total ?? '—'}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {paused && (
+                          <div className="row g-2 text-center mt-auto">
+                            {['ICU', 'HDU', 'General'].map((label) => (
+                              <div key={label} className="col-4">
+                                <div className="p-2 rounded bg-light border">
+                                  <div className="small text-secondary">
+                                    {label}
+                                  </div>
+                                  <div className="fw-bold text-secondary">
+                                    —
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="d-flex justify-content-between small text-secondary pt-2 border-top">
+                          <span>
+                            {paused
+                              ? 'Paused feed'
+                              : `Avg OPD wait: ${hospital.avgOpdWaitMins} mins`}
+                          </span>
+                          <span>{hospital.emergencyPhone}</span>
+                        </div>
+                      </div>
+                    </article>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+export default CityHospitalBrowser
