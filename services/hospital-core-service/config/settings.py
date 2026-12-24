@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 import os
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured
@@ -26,11 +27,123 @@ REPO_ROOT = BASE_DIR.parent.parent
 load_dotenv(REPO_ROOT / '.env')
 
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
+def parse_bool_env(env, name, *, default=False):
+    raw = env.get(name)
+    if raw is None or str(raw).strip() == '':
+        return default
+    return str(raw).strip().lower() in ('true', '1', 'yes')
+
+
+def parse_int_env(env, name, *, default=0):
+    raw = env.get(name)
+    if raw is None or str(raw).strip() == '':
+        return default
+    try:
+        value = int(str(raw).strip())
+    except ValueError as exc:
+        raise ImproperlyConfigured(f'{name} must be an integer.') from exc
+    if value < 0:
+        raise ImproperlyConfigured(f'{name} must be a non-negative integer.')
+    return value
+
+
+def build_database_config(env):
+    """Build Django PostgreSQL config from DATABASE_URL (with TLS) or POSTGRES_* vars."""
+    conn_max_age = parse_int_env(env, 'POSTGRES_CONN_MAX_AGE', default=0)
+    connect_timeout = parse_int_env(env, 'POSTGRES_CONNECT_TIMEOUT', default=5) or 5
+    database_url = (env.get('DATABASE_URL') or '').strip()
+
+    if database_url:
+        parsed = urlsplit(database_url)
+        if parsed.scheme not in ('postgres', 'postgresql'):
+            raise ImproperlyConfigured(
+                'DATABASE_URL must start with postgres:// or postgresql://.'
+            )
+        db_name = unquote((parsed.path or '').lstrip('/'))
+        if not db_name or not parsed.hostname:
+            raise ImproperlyConfigured(
+                'DATABASE_URL must include both hostname and database name.'
+            )
+        query = parse_qs(parsed.query)
+        explicit_sslmode = (
+            (query.get('sslmode') or [''])[0].strip()
+            or (env.get('POSTGRES_SSLMODE') or '').strip()
+        )
+        # Neon requires TLS; default to strict certificate verification when unspecified.
+        options = {
+            'connect_timeout': connect_timeout,
+            'sslmode': explicit_sslmode or 'verify-full',
+        }
+        channel_binding = (query.get('channel_binding') or [''])[0].strip()
+        if channel_binding:
+            options['channel_binding'] = channel_binding
+
+        return {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': db_name,
+            'USER': unquote(parsed.username or ''),
+            'PASSWORD': unquote(parsed.password or ''),
+            'HOST': parsed.hostname,
+            'PORT': str(parsed.port or 5432),
+            'CONN_MAX_AGE': conn_max_age,
+            'OPTIONS': options,
+        }
+
+    options = {'connect_timeout': connect_timeout}
+    local_sslmode = (env.get('POSTGRES_SSLMODE') or '').strip()
+    if local_sslmode:
+        options['sslmode'] = local_sslmode
+
+    return {
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': env.get('POSTGRES_DB', 'caregrid_core'),
+        'USER': env.get('POSTGRES_USER', 'caregrid_app'),
+        'PASSWORD': env.get('POSTGRES_PASSWORD', ''),
+        'HOST': env.get('POSTGRES_HOST', '127.0.0.1'),
+        'PORT': env.get('POSTGRES_PORT', '5432'),
+        'CONN_MAX_AGE': conn_max_age,
+        'OPTIONS': options,
+    }
+
+
+def build_security_settings(debug, env):
+    """Return hosted HTTPS, cookie, and HSTS settings when DEBUG is False."""
+    if debug:
+        return {
+            'SECURE_PROXY_SSL_HEADER': None,
+            'SECURE_SSL_REDIRECT': False,
+            'SESSION_COOKIE_SECURE': False,
+            'CSRF_COOKIE_SECURE': False,
+            'SECURE_CONTENT_TYPE_NOSNIFF': True,
+            'SECURE_HSTS_SECONDS': 0,
+            'SECURE_HSTS_INCLUDE_SUBDOMAINS': False,
+            'SECURE_HSTS_PRELOAD': False,
+        }
+
+    return {
+        'SECURE_PROXY_SSL_HEADER': ('HTTP_X_FORWARDED_PROTO', 'https'),
+        'SECURE_SSL_REDIRECT': parse_bool_env(
+            env, 'DJANGO_SECURE_SSL_REDIRECT', default=True
+        ),
+        'SESSION_COOKIE_SECURE': True,
+        'CSRF_COOKIE_SECURE': True,
+        'SECURE_CONTENT_TYPE_NOSNIFF': True,
+        'SECURE_HSTS_SECONDS': parse_int_env(
+            env, 'DJANGO_SECURE_HSTS_SECONDS', default=3600
+        ),
+        # Keep subdomains/preload off until custom domain architecture is finalized.
+        'SECURE_HSTS_INCLUDE_SUBDOMAINS': False,
+        'SECURE_HSTS_PRELOAD': False,
+    }
+
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get('DJANGO_DEBUG', 'False').lower() in ('true', '1', 'yes')
+DEBUG = parse_bool_env(os.environ, 'DJANGO_DEBUG', default=False)
+
+# Disable Django /admin/ by default in hosted mode (DEBUG=False).
+DJANGO_ENABLE_ADMIN = parse_bool_env(
+    os.environ, 'DJANGO_ENABLE_ADMIN', default=DEBUG
+)
 
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', '')
@@ -44,6 +157,11 @@ ALLOWED_HOSTS = [
     for host in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
     if host.strip()
 ]
+_render_hostname = (os.environ.get('RENDER_EXTERNAL_HOSTNAME') or '').strip()
+if _render_hostname and _render_hostname not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(_render_hostname)
+
+globals().update(build_security_settings(DEBUG, os.environ))
 
 
 # Application definition
@@ -77,7 +195,13 @@ CORS_ALLOWED_ORIGINS = [
         'CORS_ALLOWED_ORIGINS',
         'http://localhost:5173,http://localhost:5174',
     ).split(',')
-    if origin.strip()
+    if origin.strip() and origin.strip() != '*'
+]
+
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get('CSRF_TRUSTED_ORIGINS', '').split(',')
+    if origin.strip() and origin.strip() != '*'
 ]
 
 CORS_ALLOW_HEADERS = [
@@ -92,9 +216,13 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
     ),
+    # Verify exact Render reverse-proxy hop count on live deploy before raising above 0.
+    'NUM_PROXIES': parse_int_env(os.environ, 'DJANGO_NUM_PROXIES', default=0),
     'DEFAULT_THROTTLE_RATES': {
-        'public_token_lookup': '60/min',
-        'public_signup': '10/hour',
+        'public_token_lookup': os.environ.get('THROTTLE_RATE_PUBLIC_TOKEN', '60/min'),
+        'public_signup': os.environ.get('THROTTLE_RATE_PUBLIC_SIGNUP', '10/hour'),
+        'auth_login': os.environ.get('THROTTLE_RATE_AUTH_LOGIN', '10/min'),
+        'auth_refresh': os.environ.get('THROTTLE_RATE_AUTH_REFRESH', '30/min'),
     },
 }
 
@@ -128,18 +256,7 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
 DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.environ.get('POSTGRES_DB', 'caregrid_core'),
-        'USER': os.environ.get('POSTGRES_USER', 'caregrid_app'),
-        'PASSWORD': os.environ.get('POSTGRES_PASSWORD', ''),
-        'HOST': os.environ.get('POSTGRES_HOST', '127.0.0.1'),
-        'PORT': os.environ.get('POSTGRES_PORT', '5432'),
-        'CONN_MAX_AGE': 60,
-        'OPTIONS': {
-            'connect_timeout': 5,
-        },
-    }
+    'default': build_database_config(os.environ),
 }
 
 

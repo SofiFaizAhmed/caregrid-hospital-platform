@@ -76,6 +76,14 @@ class SignupRateThrottle(AnonRateThrottle):
     scope = 'public_signup'
 
 
+class AuthLoginRateThrottle(AnonRateThrottle):
+    scope = 'auth_login'
+
+
+class AuthRefreshRateThrottle(AnonRateThrottle):
+    scope = 'auth_refresh'
+
+
 def _request_meta(request):
     return {
         'request_path': request.path,
@@ -103,6 +111,7 @@ class CareGridTokenObtainPairView(TokenObtainPairView):
 
     permission_classes = [AllowAny]
     serializer_class = CareGridTokenObtainPairSerializer
+    throttle_classes = [AuthLoginRateThrottle]
 
     def post(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -159,6 +168,7 @@ class CareGridTokenRefreshView(TokenRefreshView):
 
     permission_classes = [AllowAny]
     serializer_class = CareGridTokenRefreshSerializer
+    throttle_classes = [AuthRefreshRateThrottle]
 
     def post(self, request, *args, **kwargs):
         try:

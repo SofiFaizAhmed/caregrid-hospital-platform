@@ -1,5 +1,7 @@
 import re
+import sys
 import threading
+import types
 from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
@@ -7,14 +9,16 @@ from unittest.mock import patch
 from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.management import call_command
 from django.db import DatabaseError, IntegrityError, connections, transaction
-from django.test import RequestFactory, TestCase, TransactionTestCase
-from django.urls import reverse
+from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
+from django.urls import clear_url_caches, reverse
 from django.utils import timezone
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
+from config.settings import build_database_config, build_security_settings
+from config.urls import build_urlpatterns
 from core.management.commands.seed_caregrid import LOCAL_FALLBACK_DEMO_PASSWORD
 from core.models import (
     TRACKING_CODE_ALPHABET,
@@ -47,7 +51,12 @@ from core.services import (
     update_opd_queue,
     update_opd_token,
 )
-from core.views import PublicTokenLookupThrottle, SignupRateThrottle
+from core.views import (
+    AuthLoginRateThrottle,
+    AuthRefreshRateThrottle,
+    PublicTokenLookupThrottle,
+    SignupRateThrottle,
+)
 
 
 class HospitalWardBedModelTests(TestCase):
@@ -523,6 +532,7 @@ class StaffProfileModelTests(TestCase):
 
 class JWTAuthAndMultiTenantRBACTests(TestCase):
     def setUp(self):
+        cache.clear()
         call_command('seed_caregrid')
         self.login_url = reverse('auth-login')
         self.refresh_url = reverse('auth-refresh')
@@ -749,6 +759,7 @@ class BedHoldConcurrencyTests(TransactionTestCase):
 
 class BedHoldAndAdmissionAPITests(TestCase):
     def setUp(self):
+        cache.clear()
         call_command('seed_caregrid')
         self.login_url = reverse('auth-login')
         self.public_url = reverse('city-availability')
@@ -2072,6 +2083,7 @@ class OpdQueueConcurrencyTests(TransactionTestCase):
 
 class BedLifecycleAPITests(TestCase):
     def setUp(self):
+        cache.clear()
         call_command('seed_caregrid')
         self.login_url = reverse('auth-login')
         self.public_url = reverse('city-availability')
@@ -3398,6 +3410,24 @@ class PublicVisibilityPauseTests(TestCase):
 
 
 class DjangoAdminAuditTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._admin_urlconf_name = '_caregrid_test_admin_enabled_urls'
+        mod = types.ModuleType(cls._admin_urlconf_name)
+        mod.urlpatterns = build_urlpatterns(True)
+        sys.modules[cls._admin_urlconf_name] = mod
+        cls._urlconf_override = override_settings(ROOT_URLCONF=cls._admin_urlconf_name)
+        cls._urlconf_override.enable()
+        clear_url_caches()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._urlconf_override.disable()
+        sys.modules.pop(cls._admin_urlconf_name, None)
+        clear_url_caches()
+        super().tearDownClass()
+
     def setUp(self):
         user_model = get_user_model()
         self.superuser = user_model.objects.create_superuser(
@@ -4971,3 +5001,153 @@ class HospitalProfileAndDepartmentManagementTests(TestCase):
         self.assertEqual(clear_res.status_code, 200)
         self.assertIsNone(clear_res.json()['latitude'])
         self.assertIsNone(clear_res.json()['longitude'])
+
+
+class HostedReadinessHardeningTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.password = 'CareGrid-Test-Pass-2026!'
+        self.hospital = Hospital.objects.create(
+            code='sec-hosp',
+            name='Security Test Hospital',
+            area='Central',
+            city='New Delhi',
+            distance_km=Decimal('2.00'),
+            emergency_phone='+91-11-2300-4444',
+            avg_opd_wait_mins=10,
+        )
+        self.user = get_user_model().objects.create_user(
+            username='throttle_user_5a2',
+            password=self.password,
+        )
+        StaffProfile.objects.create(
+            user=self.user,
+            role=StaffProfile.Role.TRIAGE_NURSE,
+            hospital=self.hospital,
+        )
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_database_url_parsing_with_verified_tls_and_local_fallback(self):
+        # DATABASE_URL without explicit sslmode defaults to verify-full + percent-decoding.
+        neon_cfg = build_database_config({
+            'DATABASE_URL': 'postgresql://app%5Fuser:p%40ss%21word@db.example.neon.tech:5432/caregrid_db?channel_binding=require',
+        })
+        self.assertEqual(neon_cfg['HOST'], 'db.example.neon.tech')
+        self.assertEqual(neon_cfg['PORT'], '5432')
+        self.assertEqual(neon_cfg['NAME'], 'caregrid_db')
+        self.assertEqual(neon_cfg['USER'], 'app_user')
+        self.assertEqual(neon_cfg['PASSWORD'], 'p@ss!word')
+        self.assertEqual(neon_cfg['CONN_MAX_AGE'], 0)
+        self.assertEqual(neon_cfg['OPTIONS']['sslmode'], 'verify-full')
+        self.assertEqual(neon_cfg['OPTIONS']['channel_binding'], 'require')
+
+        # Explicit sslmode in DATABASE_URL is honored.
+        explicit_cfg = build_database_config({
+            'DATABASE_URL': 'postgres://u:p@db.example.neon.tech/mydb?sslmode=require',
+            'POSTGRES_CONN_MAX_AGE': '60',
+        })
+        self.assertEqual(explicit_cfg['OPTIONS']['sslmode'], 'require')
+        self.assertEqual(explicit_cfg['CONN_MAX_AGE'], 60)
+
+        # Invalid scheme fails closed.
+        with self.assertRaises(ImproperlyConfigured):
+            build_database_config({'DATABASE_URL': 'mysql://u:p@localhost/mydb'})
+
+        # Fallback to individual POSTGRES_* vars leaves sslmode unset for local Docker.
+        local_cfg = build_database_config({
+            'POSTGRES_DB': 'local_db',
+            'POSTGRES_USER': 'local_user',
+            'POSTGRES_PASSWORD': 'local_password',
+            'POSTGRES_HOST': 'db',
+            'POSTGRES_PORT': '5432',
+        })
+        self.assertEqual(local_cfg['NAME'], 'local_db')
+        self.assertEqual(local_cfg['USER'], 'local_user')
+        self.assertEqual(local_cfg['HOST'], 'db')
+        self.assertNotIn('sslmode', local_cfg['OPTIONS'])
+        self.assertEqual(local_cfg['CONN_MAX_AGE'], 0)
+
+    def test_admin_disabled_returns_404_while_api_remains_live(self):
+        urlconf_name = '_caregrid_test_admin_disabled_urls'
+        mod = types.ModuleType(urlconf_name)
+        mod.urlpatterns = build_urlpatterns(False)
+        sys.modules[urlconf_name] = mod
+        try:
+            with override_settings(ROOT_URLCONF=urlconf_name):
+                clear_url_caches()
+                self.assertEqual(self.client.get('/admin/').status_code, 404)
+                self.assertEqual(self.client.get('/admin/login/').status_code, 404)
+                self.assertEqual(self.client.get('/api/core/healthz').status_code, 200)
+                self.assertEqual(self.client.get('/api/core/public/cities').status_code, 200)
+        finally:
+            sys.modules.pop(urlconf_name, None)
+            clear_url_caches()
+
+    def test_hosted_security_settings_when_debug_is_false(self):
+        hosted = build_security_settings(False, {})
+        self.assertEqual(hosted['SECURE_PROXY_SSL_HEADER'], ('HTTP_X_FORWARDED_PROTO', 'https'))
+        self.assertIs(hosted['SECURE_SSL_REDIRECT'], True)
+        self.assertIs(hosted['SESSION_COOKIE_SECURE'], True)
+        self.assertIs(hosted['CSRF_COOKIE_SECURE'], True)
+        self.assertIs(hosted['SECURE_CONTENT_TYPE_NOSNIFF'], True)
+        self.assertEqual(hosted['SECURE_HSTS_SECONDS'], 3600)
+        self.assertIs(hosted['SECURE_HSTS_INCLUDE_SUBDOMAINS'], False)
+        self.assertIs(hosted['SECURE_HSTS_PRELOAD'], False)
+
+        override_redirect = build_security_settings(False, {'DJANGO_SECURE_SSL_REDIRECT': 'False'})
+        self.assertIs(override_redirect['SECURE_SSL_REDIRECT'], False)
+
+        dev = build_security_settings(True, {})
+        self.assertIsNone(dev['SECURE_PROXY_SSL_HEADER'])
+        self.assertIs(dev['SECURE_SSL_REDIRECT'], False)
+        self.assertIs(dev['SESSION_COOKIE_SECURE'], False)
+        self.assertIs(dev['CSRF_COOKIE_SECURE'], False)
+        self.assertEqual(dev['SECURE_HSTS_SECONDS'], 0)
+
+    def test_login_and_refresh_throttles_return_429_when_exceeded(self):
+        login_url = reverse('auth-login')
+        refresh_url = reverse('auth-refresh')
+        refresh_token = str(RefreshToken.for_user(self.user))
+
+        with patch.object(AuthLoginRateThrottle, 'get_rate', return_value='2/min'):
+            r1 = self.client.post(
+                login_url,
+                {'username': self.user.username, 'password': 'wrong-password'},
+                content_type='application/json',
+            )
+            r2 = self.client.post(
+                login_url,
+                {'username': self.user.username, 'password': 'wrong-password'},
+                content_type='application/json',
+            )
+            r3 = self.client.post(
+                login_url,
+                {'username': self.user.username, 'password': 'wrong-password'},
+                content_type='application/json',
+            )
+            self.assertEqual(r1.status_code, 401)
+            self.assertEqual(r2.status_code, 401)
+            self.assertEqual(r3.status_code, 429)
+
+        cache.clear()
+        with patch.object(AuthRefreshRateThrottle, 'get_rate', return_value='2/min'):
+            f1 = self.client.post(
+                refresh_url,
+                {'refresh': refresh_token},
+                content_type='application/json',
+            )
+            f2 = self.client.post(
+                refresh_url,
+                {'refresh': refresh_token},
+                content_type='application/json',
+            )
+            f3 = self.client.post(
+                refresh_url,
+                {'refresh': refresh_token},
+                content_type='application/json',
+            )
+            self.assertEqual(f1.status_code, 200)
+            self.assertEqual(f2.status_code, 200)
+            self.assertEqual(f3.status_code, 429)

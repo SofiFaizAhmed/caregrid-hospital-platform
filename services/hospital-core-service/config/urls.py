@@ -14,10 +14,18 @@ Including another URLconf
     1. Import the include() function: from django.urls import include, path
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
+from django.conf import settings
 from django.contrib import admin
 from django.urls import include, path
 
-urlpatterns = [
-    path('admin/', admin.site.urls),
-    path('api/core/', include('core.urls')),
-]
+
+def build_urlpatterns(enable_admin: bool):
+    patterns = [
+        path('api/core/', include('core.urls')),
+    ]
+    if enable_admin:
+        patterns.insert(0, path('admin/', admin.site.urls))
+    return patterns
+
+
+urlpatterns = build_urlpatterns(settings.DJANGO_ENABLE_ADMIN)
