@@ -15,6 +15,13 @@ import {
   isHospitalPaused,
   normalizeCityName,
 } from '../utils/cityHospitalFeed.js'
+import {
+  SAMPLE_DEMO_LOCATION,
+  annotateAndSortHospitalsByDistance,
+  formatStraightLineDistance,
+  isLowAccuracyLocation,
+  mapGeolocationError,
+} from '../utils/nearbyDistance.js'
 
 const FEED_STATUS_BADGES = {
   idle: {
@@ -50,6 +57,9 @@ function CityHospitalBrowser({ initialCity = '' }) {
   const [citiesLoading, setCitiesLoading] = useState(true)
   const [citiesError, setCitiesError] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
+  const [userLocation, setUserLocation] = useState(null)
+  const [isLocating, setIsLocating] = useState(false)
+  const [locationError, setLocationError] = useState(null)
   const [feed, dispatch] = useReducer(
     cityFeedReducer,
     normalizedInitial,
@@ -59,6 +69,14 @@ function CityHospitalBrowser({ initialCity = '' }) {
   const requestSeqRef = useRef(0)
   const activeControllerRef = useRef(null)
   const selectedCityRef = useRef(feed.selectedCity)
+  const isMountedRef = useRef(true)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     selectedCityRef.current = feed.selectedCity
@@ -217,13 +235,78 @@ function CityHospitalBrowser({ initialCity = '' }) {
     dispatch({ type: 'SELECT_CITY', city: nextCity })
   }
 
+  function handleUseMyLocation() {
+    setLocationError(null)
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.geolocation ||
+      typeof navigator.geolocation.getCurrentPosition !== 'function'
+    ) {
+      setLocationError(mapGeolocationError(null))
+      return
+    }
+
+    setIsLocating(true)
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        if (!isMountedRef.current) {
+          return
+        }
+        setUserLocation({
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+          accuracyMeters:
+            typeof position.coords.accuracy === 'number'
+              ? position.coords.accuracy
+              : null,
+          label: 'Your current location (in-memory only)',
+          source: 'device',
+        })
+        setLocationError(null)
+        setIsLocating(false)
+      },
+      (geoError) => {
+        if (!isMountedRef.current) {
+          return
+        }
+        setLocationError(mapGeolocationError(geoError))
+        setIsLocating(false)
+      },
+      {
+        enableHighAccuracy: false,
+        timeout: 10000,
+        maximumAge: 60000,
+      }
+    )
+  }
+
+  function handleUseSampleLocation() {
+    setLocationError(null)
+    setIsLocating(false)
+    setUserLocation(SAMPLE_DEMO_LOCATION)
+  }
+
+  function handleClearLocation() {
+    setLocationError(null)
+    setIsLocating(false)
+    setUserLocation(null)
+  }
+
   const selectedCity = feed.selectedCity
   const selectedInList =
     selectedCity &&
     cities.some((c) => c.toLowerCase() === selectedCity.toLowerCase())
   const feedBadge = FEED_STATUS_BADGES[feed.status] || FEED_STATUS_BADGES.idle
   const totals = computeCityBedTotals(feed.hospitals)
-  const visibleHospitals = filterHospitalsByQuery(feed.hospitals, searchQuery)
+  const filteredHospitals = filterHospitalsByQuery(feed.hospitals, searchQuery)
+  const visibleHospitals = annotateAndSortHospitalsByDistance(
+    filteredHospitals,
+    userLocation
+  )
+  const isLocationActive = Boolean(userLocation)
+  const isLowAccuracy = isLocationActive
+    ? isLowAccuracyLocation(userLocation.accuracyMeters)
+    : false
   const formattedLastChecked = formatFeedTimestamp(feed.lastFetchedAt)
   const formattedServerUpdated = formatFeedTimestamp(feed.serverUpdatedAt)
   const isStale = feed.status === 'stale'
@@ -314,6 +397,78 @@ function CityHospitalBrowser({ initialCity = '' }) {
               disabled={!canFetchCityAvailability(selectedCity)}
             />
           </div>
+        </div>
+
+        {/* Opt-in nearby sorting bar (strictly client-side memory) */}
+        <div className="mt-3 pt-3 border-top">
+          <div className="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2">
+            <div className="d-flex flex-wrap align-items-center gap-2">
+              <span className="small fw-semibold text-dark">
+                Nearby Sorting:
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-primary fw-semibold"
+                onClick={handleUseMyLocation}
+                disabled={isLocating}
+              >
+                {isLocating ? 'Requesting location...' : 'Use My Location'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary fw-semibold"
+                onClick={handleUseSampleLocation}
+                disabled={isLocating}
+              >
+                Try Sample Location
+              </button>
+              {isLocationActive && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-danger fw-semibold"
+                  onClick={handleClearLocation}
+                >
+                  Clear Location
+                </button>
+              )}
+            </div>
+
+            {isLocationActive && (
+              <span
+                className={`badge rounded-pill px-3 py-2 small fw-semibold border ${
+                  userLocation.source === 'sample'
+                    ? 'bg-info-subtle text-info-emphasis border-info-subtle'
+                    : 'bg-primary-subtle text-primary-emphasis border-primary-subtle'
+                }`}
+              >
+                {userLocation.source === 'sample'
+                  ? 'Sample Demo Location'
+                  : 'Sorted by your device location'}
+              </span>
+            )}
+          </div>
+
+          {locationError && (
+            <div className="alert alert-warning small mt-2 mb-0 py-2 px-3" role="status">
+              {locationError}
+            </div>
+          )}
+
+          {isLocationActive && (
+            <div className="small text-secondary mt-2" role="status" aria-live="polite">
+              <span>
+                Approximate straight-line distance only — not driving time,
+                clinical suitability, or guaranteed admission. Location stays in
+                your browser memory only.
+              </span>
+              {isLowAccuracy && (
+                <span className="d-block text-warning-emphasis fw-medium mt-1">
+                  Low-accuracy location detected (&gt; 5 km radius). Distances
+                  are rough approximations.
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {(formattedLastChecked || formattedServerUpdated) && (
@@ -562,13 +717,30 @@ function CityHospitalBrowser({ initialCity = '' }) {
                           </div>
                         )}
 
-                        <div className="d-flex justify-content-between small text-secondary pt-2 border-top">
-                          <span>
-                            {paused
-                              ? 'Paused feed'
-                              : `Avg OPD wait: ${hospital.avgOpdWaitMins} mins`}
-                          </span>
-                          <span>{hospital.emergencyPhone}</span>
+                        <div className="d-flex flex-column gap-1 small text-secondary pt-2 border-top">
+                          {isLocationActive && (
+                            <div
+                              className={`fw-semibold ${
+                                hospital.computedDistanceKm !== null
+                                  ? 'text-primary'
+                                  : 'text-secondary'
+                              }`}
+                            >
+                              {hospital.computedDistanceKm !== null
+                                ? formatStraightLineDistance(
+                                    hospital.computedDistanceKm
+                                  )
+                                : 'Distance unavailable (no coordinates)'}
+                            </div>
+                          )}
+                          <div className="d-flex justify-content-between gap-2">
+                            <span>
+                              {paused
+                                ? 'Paused feed'
+                                : `Avg OPD wait: ${hospital.avgOpdWaitMins} mins`}
+                            </span>
+                            <span>{hospital.emergencyPhone}</span>
+                          </div>
                         </div>
                       </div>
                     </article>
