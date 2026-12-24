@@ -11,6 +11,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import DatabaseError, IntegrityError, connections, transaction
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.urls import clear_url_caches, reverse
@@ -163,6 +164,79 @@ class SeedCareGridCommandTests(TestCase):
                 missed_call_count=1,
             ).exists()
         )
+
+        # Verify admin_hosp001 is seeded safely as HOSPITAL_ADMIN for hosp-001.
+        admin_user = get_user_model().objects.get(username='admin_hosp001')
+        self.assertFalse(admin_user.is_staff)
+        self.assertFalse(admin_user.is_superuser)
+        admin_profile = StaffProfile.objects.get(user=admin_user)
+        self.assertEqual(admin_profile.role, StaffProfile.Role.HOSPITAL_ADMIN)
+        self.assertEqual(admin_profile.hospital.code, 'hosp-001')
+
+    def test_seed_uses_separate_role_passwords_and_preserves_existing_mismatch(self):
+        user_model = get_user_model()
+        # Existing admin_hosp001 with mismatched role (DOCTOR) must NOT be overwritten.
+        hosp1 = Hospital.objects.create(
+            code='hosp-001',
+            name='City General Hospital',
+            area='Central District',
+            city='New Delhi',
+            distance_km=Decimal('2.40'),
+            emergency_phone='+91-11-2300-1001',
+            avg_opd_wait_mins=22,
+        )
+        existing_admin = user_model.objects.create_user(
+            username='admin_hosp001',
+            password='ExistingDoctorPass!1',
+        )
+        StaffProfile.objects.create(
+            user=existing_admin,
+            role=StaffProfile.Role.DOCTOR,
+            hospital=hosp1,
+        )
+
+        env = {
+            'CAREGRID_DEMO_NURSE_PASSWORD': 'Nurse-Unique-Password-2026!',
+            'CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD': 'HospAdmin-Unique-Password-2026!',
+            'CAREGRID_DEMO_CITY_ADMIN_PASSWORD': 'CityAdmin-Unique-Password-2026!',
+        }
+        with patch.dict('os.environ', env, clear=False):
+            call_command('seed_caregrid', '--require-env-passwords')
+
+        # Existing mismatched StaffProfile preserved.
+        existing_admin.refresh_from_db()
+        self.assertEqual(existing_admin.staff_profile.role, StaffProfile.Role.DOCTOR)
+        self.assertTrue(existing_admin.check_password('ExistingDoctorPass!1'))
+
+        # Newly created accounts each received their distinct role password.
+        nurse1 = user_model.objects.get(username='nurse_hosp001')
+        nurse2 = user_model.objects.get(username='nurse_hosp002')
+        city = user_model.objects.get(username='city_admin')
+        self.assertTrue(nurse1.check_password(env['CAREGRID_DEMO_NURSE_PASSWORD']))
+        self.assertTrue(nurse2.check_password(env['CAREGRID_DEMO_NURSE_PASSWORD']))
+        self.assertTrue(city.check_password(env['CAREGRID_DEMO_CITY_ADMIN_PASSWORD']))
+        self.assertFalse(city.check_password(env['CAREGRID_DEMO_NURSE_PASSWORD']))
+
+    def test_seed_require_env_passwords_fails_closed_before_db_writes(self):
+        base_env = {
+            'CAREGRID_DEMO_NURSE_PASSWORD': 'Nurse-Unique-Password-2026!',
+            'CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD': 'HospAdmin-Unique-Password-2026!',
+            'CAREGRID_DEMO_CITY_ADMIN_PASSWORD': 'CityAdmin-Unique-Password-2026!',
+        }
+        bad_cases = [
+            {**base_env, 'CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD': ''},
+            {**base_env, 'CAREGRID_DEMO_CITY_ADMIN_PASSWORD': 'short-pw'},
+            {**base_env, 'CAREGRID_DEMO_NURSE_PASSWORD': LOCAL_FALLBACK_DEMO_PASSWORD},
+            {**base_env, 'CAREGRID_DEMO_CITY_ADMIN_PASSWORD': base_env['CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD']},
+            {**base_env, 'CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD': base_env['CAREGRID_DEMO_NURSE_PASSWORD']},
+        ]
+        for bad_env in bad_cases:
+            with patch.dict('os.environ', bad_env, clear=False):
+                with self.assertRaises(CommandError):
+                    call_command('seed_caregrid', '--require-env-passwords')
+            # Zero DB records created when validation fails.
+            self.assertEqual(Hospital.objects.count(), 0)
+            self.assertEqual(StaffProfile.objects.count(), 0)
 
 
 class ComputeHospitalStatusTests(TestCase):
@@ -1399,15 +1473,7 @@ class OpdQueueAPITests(TestCase):
         self.queue = OpdQueue.objects.get(hospital=self.hosp1, code='GEN-OPD')
 
         user_model = get_user_model()
-        self.admin_hosp1 = user_model.objects.create_user(
-            username='admin_hosp001',
-            password=self.demo_password,
-        )
-        StaffProfile.objects.create(
-            user=self.admin_hosp1,
-            role=StaffProfile.Role.HOSPITAL_ADMIN,
-            hospital=self.hosp1,
-        )
+        self.admin_hosp1 = user_model.objects.get(username='admin_hosp001')
         self.doctor_hosp1 = user_model.objects.create_user(
             username='opd_doctor_hosp001',
             password=self.demo_password,

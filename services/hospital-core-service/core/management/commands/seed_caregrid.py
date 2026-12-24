@@ -1,8 +1,10 @@
 import os
+import sys
 from decimal import Decimal
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
@@ -104,20 +106,37 @@ DEMO_STAFF_USERS = [
         'email': 'nurse.hosp001@caregrid.local',
         'role': StaffProfile.Role.TRIAGE_NURSE,
         'hospital_code': 'hosp-001',
+        'password_env': 'CAREGRID_DEMO_NURSE_PASSWORD',
     },
     {
         'username': 'nurse_hosp002',
         'email': 'nurse.hosp002@caregrid.local',
         'role': StaffProfile.Role.TRIAGE_NURSE,
         'hospital_code': 'hosp-002',
+        'password_env': 'CAREGRID_DEMO_NURSE_PASSWORD',
+    },
+    {
+        'username': 'admin_hosp001',
+        'email': 'admin.hosp001@caregrid.local',
+        'role': StaffProfile.Role.HOSPITAL_ADMIN,
+        'hospital_code': 'hosp-001',
+        'password_env': 'CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD',
     },
     {
         'username': 'city_admin',
         'email': 'city.admin@caregrid.local',
         'role': StaffProfile.Role.CITY_AUTHORITY,
         'hospital_code': None,
+        'password_env': 'CAREGRID_DEMO_CITY_ADMIN_PASSWORD',
     },
 ]
+
+MIN_HOSTED_PASSWORD_LENGTH = 12
+PRIVILEGED_PASSWORD_ENV_VARS = (
+    'CAREGRID_DEMO_NURSE_PASSWORD',
+    'CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD',
+    'CAREGRID_DEMO_CITY_ADMIN_PASSWORD',
+)
 
 LOCAL_FALLBACK_DEMO_PASSWORD = 'CareGrid-Local-Dev-2026!'
 
@@ -230,7 +249,74 @@ SEED_OPD_QUEUES = [
 class Command(BaseCommand):
     help = 'Idempotently seed CareGrid hospitals, wards, beds, demo staff users, and OPD queues.'
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            '--require-env-passwords',
+            action='store_true',
+            help=(
+                'Require distinct, strong role-specific password env vars and reject '
+                'local fallback passwords. Automatically enforced when DEBUG=False '
+                'outside automated tests.'
+            ),
+        )
+
+    def _resolve_role_passwords(self, *, strict: bool) -> tuple[dict[str, str], bool]:
+        if strict:
+            values = {}
+            missing = []
+            for env_name in PRIVILEGED_PASSWORD_ENV_VARS:
+                raw = os.environ.get(env_name, '').strip()
+                if not raw:
+                    missing.append(env_name)
+                    continue
+                if raw == LOCAL_FALLBACK_DEMO_PASSWORD:
+                    raise CommandError(
+                        f'{env_name} must not match the local development fallback password.'
+                    )
+                if len(raw) < MIN_HOSTED_PASSWORD_LENGTH:
+                    raise CommandError(
+                        f'{env_name} must be at least {MIN_HOSTED_PASSWORD_LENGTH} characters.'
+                    )
+                values[env_name] = raw
+
+            if missing:
+                raise CommandError(
+                    'Missing required password environment variable(s): '
+                    + ', '.join(missing)
+                    + '.'
+                )
+
+            if len(set(values.values())) != len(PRIVILEGED_PASSWORD_ENV_VARS):
+                raise CommandError(
+                    'CAREGRID_DEMO_NURSE_PASSWORD, CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD, '
+                    'and CAREGRID_DEMO_CITY_ADMIN_PASSWORD must all be distinct.'
+                )
+            return values, False
+
+        shared_env = os.environ.get('CAREGRID_DEMO_PASSWORD', '').strip()
+        used_fallback = False
+        values = {}
+        for env_name in PRIVILEGED_PASSWORD_ENV_VARS:
+            raw = os.environ.get(env_name, '').strip()
+            if raw:
+                values[env_name] = raw
+            elif shared_env:
+                values[env_name] = shared_env
+            else:
+                values[env_name] = LOCAL_FALLBACK_DEMO_PASSWORD
+                used_fallback = True
+        return values, used_fallback
+
     def handle(self, *args, **options):
+        running_tests = any(arg in ('test', 'pytest') for arg in sys.argv)
+        strict_passwords = bool(options.get('require_env_passwords')) or (
+            not settings.DEBUG and not running_tests
+        )
+        # Validate password policy BEFORE opening any DB transaction or mutating records.
+        role_passwords, used_fallback = self._resolve_role_passwords(
+            strict=strict_passwords
+        )
+
         created_hospitals = 0
         created_wards = 0
         created_beds = 0
@@ -242,8 +328,6 @@ class Command(BaseCommand):
         today = timezone.localdate()
         now = timezone.now()
 
-        env_password = os.environ.get('CAREGRID_DEMO_PASSWORD', '').strip()
-        demo_password = env_password or LOCAL_FALLBACK_DEMO_PASSWORD
         user_model = get_user_model()
 
         with transaction.atomic():
@@ -293,6 +377,12 @@ class Command(BaseCommand):
                             created_beds += 1
 
             for staff in DEMO_STAFF_USERS:
+                staff_password = role_passwords[staff['password_env']]
+                assigned_hospital = (
+                    hospitals_by_code[staff['hospital_code']]
+                    if staff['hospital_code']
+                    else None
+                )
                 existing_user = user_model.objects.filter(
                     username=staff['username']
                 ).first()
@@ -308,25 +398,35 @@ class Command(BaseCommand):
                     )
                     continue
 
-                if existing_user is None:
+                if existing_user is not None:
+                    existing_staff = StaffProfile.objects.filter(user=existing_user).first()
+                    if existing_staff is not None and (
+                        existing_staff.role != staff['role']
+                        or existing_staff.hospital_id
+                        != (assigned_hospital.id if assigned_hospital else None)
+                    ):
+                        self.stdout.write(
+                            self.style.WARNING(
+                                f"Skipping demo staff seed for '{staff['username']}': "
+                                'existing StaffProfile has a different role or hospital scope.'
+                            )
+                        )
+                        continue
+                    user = existing_user
+                    if not user.has_usable_password():
+                        user.set_password(staff_password)
+                        user.save(update_fields=['password'])
+                else:
                     user = user_model.objects.create_user(
                         username=staff['username'],
                         email=staff['email'],
-                        password=demo_password,
+                        password=staff_password,
+                        is_staff=False,
+                        is_superuser=False,
                     )
                     created_users += 1
-                else:
-                    user = existing_user
-                    if not user.has_usable_password():
-                        user.set_password(demo_password)
-                        user.save(update_fields=['password'])
                 users_by_username[user.username] = user
 
-                assigned_hospital = (
-                    hospitals_by_code[staff['hospital_code']]
-                    if staff['hospital_code']
-                    else None
-                )
                 StaffProfile.objects.update_or_create(
                     user=user,
                     defaults={
@@ -382,7 +482,7 @@ class Command(BaseCommand):
                     if token_created:
                         created_tokens += 1
 
-        if not env_password:
+        if used_fallback:
             self.stdout.write(
                 self.style.WARNING(
                     'CAREGRID_DEMO_PASSWORD not set; newly created demo staff users '
