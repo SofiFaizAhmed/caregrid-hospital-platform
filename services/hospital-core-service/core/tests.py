@@ -5560,3 +5560,534 @@ class StaffInvitationAPITests(TestCase):
                 '200',
                 stdout=StringIO(),
             )
+
+
+class StaffInvitationRedemptionTests(TestCase):
+    """Verify 2-step email ownership verification, redemption, collisions, and throttles."""
+
+    def setUp(self):
+        cache.clear()
+        call_command('seed_caregrid', stdout=StringIO())
+        user_model = get_user_model()
+        self.hosp1 = Hospital.objects.get(code='hosp-001')
+        self.admin_h1 = user_model.objects.get(username='admin_hosp001')
+        self.admin_h1_headers = {
+            'HTTP_AUTHORIZATION': f'Bearer {RefreshToken.for_user(self.admin_h1).access_token}'
+        }
+        self.verify_url = reverse('auth-invite-verify-email')
+        self.redeem_url = reverse('auth-invite-redeem')
+
+    @staticmethod
+    def _extract_verification_code(email_body):
+        match = re.search(r'\b(\d{6})\b', email_body)
+        if not match:
+            raise AssertionError(f'6-digit verification code not found in email body: {email_body}')
+        return match.group(1)
+
+    def _create_invite_via_api(self, role='TRIAGE_NURSE', email='invitee.nurse@caregrid.demo'):
+        url = reverse('hospital-invitations', kwargs={'hospital_code': 'hosp-001'})
+        resp = self.client.post(
+            url,
+            data=json.dumps({'role': role, 'intendedEmail': email, 'expiresHours': 24}),
+            content_type='application/json',
+            **self.admin_h1_headers,
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return resp.json()
+
+    def test_happy_path_nurse_api_and_hospital_admin_cli_redemption_and_login(self):
+        from django.core import mail
+
+        from .models import StaffInvitation
+        from .services import hash_invitation_code
+
+        # 1) TRIAGE_NURSE created via Hospital Admin API
+        nurse_invite = self._create_invite_via_api(
+            role='TRIAGE_NURSE',
+            email='verified.nurse@caregrid.demo',
+        )
+        nurse_code = nurse_invite['invitationCode']
+
+        mail.outbox.clear()
+        verify_resp = self.client.post(
+            self.verify_url,
+            data=json.dumps({
+                'invitationCode': nurse_code,
+                'email': '  Verified.Nurse@CareGrid.DEMO ',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(verify_resp.status_code, 200, verify_resp.content)
+        verify_body = verify_resp.json()
+        self.assertEqual(verify_body['expiresInMinutes'], 10)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['verified.nurse@caregrid.demo'])
+        vcode = self._extract_verification_code(mail.outbox[0].body)
+        # Never leak the verification code in the API response
+        self.assertNotIn(vcode, json.dumps(verify_body))
+
+        inv_row = StaffInvitation.objects.get(id=nurse_invite['id'])
+        self.assertTrue(inv_row.email_verification_digest)
+        self.assertNotIn(vcode, inv_row.email_verification_digest)
+
+        redeem_resp = self.client.post(
+            self.redeem_url,
+            data=json.dumps({
+                'invitationCode': nurse_code,
+                'email': 'verified.nurse@caregrid.demo',
+                'verificationCode': vcode,
+                'username': 'new_verified_nurse',
+                'password': 'Strong-Nurse-Password-9!',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(redeem_resp.status_code, 201, redeem_resp.content)
+        self.assertEqual(redeem_resp.json(), {
+            'username': 'new_verified_nurse',
+            'role': 'TRIAGE_NURSE',
+            'hospitalCode': 'hosp-001',
+            'hospitalName': self.hosp1.name,
+        })
+
+        user_model = get_user_model()
+        created_nurse = user_model.objects.get(username='new_verified_nurse')
+        self.assertFalse(created_nurse.is_staff)
+        self.assertFalse(created_nurse.is_superuser)
+        self.assertEqual(created_nurse.email, 'verified.nurse@caregrid.demo')
+        self.assertEqual(created_nurse.staff_profile.role, StaffProfile.Role.TRIAGE_NURSE)
+        self.assertEqual(created_nurse.staff_profile.hospital, self.hosp1)
+
+        inv_row.refresh_from_db()
+        self.assertIsNotNone(inv_row.used_at)
+        self.assertEqual(inv_row.used_by, created_nurse)
+        self.assertEqual(inv_row.email_verification_digest, '')
+        self.assertIsNone(inv_row.email_verification_expires_at)
+
+        audit = AuditEvent.objects.filter(
+            action=AuditEvent.Action.STAFF_INVITATION_REDEEMED,
+            target_id=str(inv_row.id),
+        ).first()
+        self.assertIsNotNone(audit)
+        meta_json = json.dumps(audit.metadata)
+        self.assertNotIn(nurse_code, meta_json)
+        self.assertNotIn(vcode, meta_json)
+        self.assertNotIn(inv_row.code_digest, meta_json)
+        self.assertNotIn('verified.nurse@caregrid.demo', meta_json)
+
+        # Immediately able to log in via /api/core/auth/login
+        login_resp = self.client.post(
+            reverse('auth-login'),
+            data=json.dumps({
+                'username': 'new_verified_nurse',
+                'password': 'Strong-Nurse-Password-9!',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(login_resp.status_code, 200, login_resp.content)
+
+        # 2) HOSPITAL_ADMIN created via restricted CLI command
+        out = StringIO()
+        call_command(
+            'create_hospital_admin_invite',
+            '--hospital',
+            'hosp-001',
+            '--email',
+            'verified.admin@caregrid.demo',
+            stdout=out,
+        )
+        admin_code = out.getvalue().split('Invitation Code (ONE-TIME):')[1].splitlines()[0].strip()
+
+        mail.outbox.clear()
+        self.assertEqual(
+            self.client.post(
+                self.verify_url,
+                data=json.dumps({
+                    'invitationCode': admin_code,
+                    'email': 'verified.admin@caregrid.demo',
+                }),
+                content_type='application/json',
+            ).status_code,
+            200,
+        )
+        admin_vcode = self._extract_verification_code(mail.outbox[0].body)
+        admin_redeem = self.client.post(
+            self.redeem_url,
+            data=json.dumps({
+                'invitationCode': admin_code,
+                'email': 'verified.admin@caregrid.demo',
+                'verificationCode': admin_vcode,
+                'username': 'new_verified_admin',
+                'password': 'Strong-Admin-Password-9!',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(admin_redeem.status_code, 201, admin_redeem.content)
+        created_admin = user_model.objects.get(username='new_verified_admin')
+        self.assertFalse(created_admin.is_staff)
+        self.assertFalse(created_admin.is_superuser)
+        self.assertEqual(created_admin.staff_profile.role, StaffProfile.Role.HOSPITAL_ADMIN)
+        self.assertEqual(created_admin.staff_profile.hospital, self.hosp1)
+        self.assertIsNotNone(
+            StaffInvitation.objects.get(code_digest=hash_invitation_code(admin_code)).used_at
+        )
+
+    def test_email_verification_required_lockout_and_expiry_enforced(self):
+        from django.core import mail
+
+        from .models import StaffInvitation
+
+        invite = self._create_invite_via_api(email='lockout.nurse@caregrid.demo')
+        code = invite['invitationCode']
+        user_model = get_user_model()
+
+        # Redeeming before requesting email verification fails closed
+        no_verify = self.client.post(
+            self.redeem_url,
+            data=json.dumps({
+                'invitationCode': code,
+                'email': 'lockout.nurse@caregrid.demo',
+                'verificationCode': '123456',
+                'username': 'should_not_exist_1',
+                'password': 'Strong-Password-9!',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(no_verify.status_code, 400)
+        self.assertFalse(user_model.objects.filter(username='should_not_exist_1').exists())
+
+        # Request verification code
+        mail.outbox.clear()
+        self.assertEqual(
+            self.client.post(
+                self.verify_url,
+                data=json.dumps({'invitationCode': code, 'email': 'lockout.nurse@caregrid.demo'}),
+                content_type='application/json',
+            ).status_code,
+            200,
+        )
+        real_vcode = self._extract_verification_code(mail.outbox[0].body)
+        wrong_vcode = '000000' if real_vcode != '000000' else '999999'
+
+        # 5 wrong attempts commit counter & lock out even if real code is sent on 6th try
+        for attempt in range(1, 6):
+            bad_resp = self.client.post(
+                self.redeem_url,
+                data=json.dumps({
+                    'invitationCode': code,
+                    'email': 'lockout.nurse@caregrid.demo',
+                    'verificationCode': wrong_vcode,
+                    'username': f'should_not_exist_{attempt}',
+                    'password': 'Strong-Password-9!',
+                }),
+                content_type='application/json',
+            )
+            self.assertEqual(bad_resp.status_code, 400)
+            inv_row = StaffInvitation.objects.get(id=invite['id'])
+            self.assertEqual(inv_row.email_verification_attempts, attempt)
+
+        locked_resp = self.client.post(
+            self.redeem_url,
+            data=json.dumps({
+                'invitationCode': code,
+                'email': 'lockout.nurse@caregrid.demo',
+                'verificationCode': real_vcode,
+                'username': 'should_not_exist_locked',
+                'password': 'Strong-Password-9!',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(locked_resp.status_code, 400)
+        self.assertFalse(user_model.objects.filter(username='should_not_exist_locked').exists())
+
+        # Expired verification code fails closed
+        invite2 = self._create_invite_via_api(email='expired.vcode@caregrid.demo')
+        code2 = invite2['invitationCode']
+        mail.outbox.clear()
+        self.assertEqual(
+            self.client.post(
+                self.verify_url,
+                data=json.dumps({'invitationCode': code2, 'email': 'expired.vcode@caregrid.demo'}),
+                content_type='application/json',
+            ).status_code,
+            200,
+        )
+        vcode2 = self._extract_verification_code(mail.outbox[0].body)
+        StaffInvitation.objects.filter(id=invite2['id']).update(
+            email_verification_expires_at=timezone.now() - timedelta(minutes=1)
+        )
+        expired_resp = self.client.post(
+            self.redeem_url,
+            data=json.dumps({
+                'invitationCode': code2,
+                'email': 'expired.vcode@caregrid.demo',
+                'verificationCode': vcode2,
+                'username': 'should_not_exist_exp',
+                'password': 'Strong-Password-9!',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(expired_resp.status_code, 400)
+        self.assertFalse(user_model.objects.filter(username='should_not_exist_exp').exists())
+
+    def test_invalid_expired_revoked_wrong_email_and_extra_fields_fail_closed(self):
+        from .models import StaffInvitation
+
+        user_model = get_user_model()
+        invite = self._create_invite_via_api(email='strict.nurse@caregrid.demo')
+        code = invite['invitationCode']
+
+        # Wrong email / unknown code on verify-email return identical generic 400
+        wrong_email = self.client.post(
+            self.verify_url,
+            data=json.dumps({'invitationCode': code, 'email': 'attacker@caregrid.demo'}),
+            content_type='application/json',
+        )
+        unknown_code = self.client.post(
+            self.verify_url,
+            data=json.dumps({'invitationCode': 'not-a-real-code', 'email': 'strict.nurse@caregrid.demo'}),
+            content_type='application/json',
+        )
+        self.assertEqual(wrong_email.status_code, 400)
+        self.assertEqual(unknown_code.status_code, 400)
+        self.assertEqual(wrong_email.json()['detail'], unknown_code.json()['detail'])
+
+        # Extra role / hospitalCode fields strictly rejected with 400
+        for extra_payload in (
+            {
+                'invitationCode': code,
+                'email': 'strict.nurse@caregrid.demo',
+                'verificationCode': '123456',
+                'username': 'extra_role_user',
+                'password': 'Strong-Password-9!',
+                'role': 'HOSPITAL_ADMIN',
+            },
+            {
+                'invitationCode': code,
+                'email': 'strict.nurse@caregrid.demo',
+                'verificationCode': '123456',
+                'username': 'extra_hosp_user',
+                'password': 'Strong-Password-9!',
+                'hospitalCode': 'hosp-002',
+            },
+        ):
+            self.assertEqual(
+                self.client.post(
+                    self.redeem_url,
+                    data=json.dumps(extra_payload),
+                    content_type='application/json',
+                ).status_code,
+                400,
+            )
+
+        # Revoked and expired invitations fail closed
+        revoke_url = reverse(
+            'hospital-invitation-revoke',
+            kwargs={'hospital_code': 'hosp-001', 'invitation_id': invite['id']},
+        )
+        self.assertEqual(self.client.post(revoke_url, **self.admin_h1_headers).status_code, 200)
+        self.assertEqual(
+            self.client.post(
+                self.verify_url,
+                data=json.dumps({'invitationCode': code, 'email': 'strict.nurse@caregrid.demo'}),
+                content_type='application/json',
+            ).status_code,
+            400,
+        )
+
+        expired_invite = self._create_invite_via_api(email='expired.inv@caregrid.demo')
+        StaffInvitation.objects.filter(id=expired_invite['id']).update(
+            expires_at=timezone.now() - timedelta(minutes=5)
+        )
+        self.assertEqual(
+            self.client.post(
+                self.verify_url,
+                data=json.dumps({
+                    'invitationCode': expired_invite['invitationCode'],
+                    'email': 'expired.inv@caregrid.demo',
+                }),
+                content_type='application/json',
+            ).status_code,
+            400,
+        )
+        self.assertFalse(user_model.objects.filter(email='expired.inv@caregrid.demo').exists())
+
+    def test_existing_public_user_username_or_email_collision_blocked_with_409(self):
+        from django.core import mail
+
+        user_model = get_user_model()
+        existing_public = user_model.objects.create_user(
+            username='existing_public_member',
+            email='taken.public@caregrid.demo',
+            password='Public-Password-9!',
+        )
+        PublicUserProfile.objects.create(user=existing_public, saved_city='New Delhi')
+
+        # 1) Email collision
+        inv_email = self._create_invite_via_api(email='taken.public@caregrid.demo')
+        mail.outbox.clear()
+        self.assertEqual(
+            self.client.post(
+                self.verify_url,
+                data=json.dumps({
+                    'invitationCode': inv_email['invitationCode'],
+                    'email': 'taken.public@caregrid.demo',
+                }),
+                content_type='application/json',
+            ).status_code,
+            200,
+        )
+        vcode_email = self._extract_verification_code(mail.outbox[0].body)
+        resp_email = self.client.post(
+            self.redeem_url,
+            data=json.dumps({
+                'invitationCode': inv_email['invitationCode'],
+                'email': 'taken.public@caregrid.demo',
+                'verificationCode': vcode_email,
+                'username': 'brand_new_staff_name',
+                'password': 'Strong-Password-9!',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(resp_email.status_code, 409)
+        self.assertFalse(StaffProfile.objects.filter(user=existing_public).exists())
+        self.assertTrue(PublicUserProfile.objects.filter(user=existing_public).exists())
+
+        # 2) Username collision (case-insensitive)
+        inv_user = self._create_invite_via_api(email='free.email@caregrid.demo')
+        mail.outbox.clear()
+        self.assertEqual(
+            self.client.post(
+                self.verify_url,
+                data=json.dumps({
+                    'invitationCode': inv_user['invitationCode'],
+                    'email': 'free.email@caregrid.demo',
+                }),
+                content_type='application/json',
+            ).status_code,
+            200,
+        )
+        vcode_user = self._extract_verification_code(mail.outbox[0].body)
+        resp_user = self.client.post(
+            self.redeem_url,
+            data=json.dumps({
+                'invitationCode': inv_user['invitationCode'],
+                'email': 'free.email@caregrid.demo',
+                'verificationCode': vcode_user,
+                'username': 'Existing_Public_Member',
+                'password': 'Strong-Password-9!',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(resp_user.status_code, 409)
+        self.assertFalse(StaffProfile.objects.filter(user=existing_public).exists())
+
+    def test_invite_endpoints_enforce_429_rate_throttles(self):
+        from core.views import InviteRedeemRateThrottle, InviteVerifyEmailRateThrottle
+
+        cache.clear()
+        with patch.object(InviteVerifyEmailRateThrottle, 'get_rate', return_value='2/hour'):
+            codes = [
+                self.client.post(
+                    self.verify_url,
+                    data=json.dumps({'invitationCode': 'invalid', 'email': 'a@caregrid.demo'}),
+                    content_type='application/json',
+                ).status_code
+                for _ in range(3)
+            ]
+            self.assertEqual(codes, [400, 400, 429])
+
+        cache.clear()
+        with patch.object(InviteRedeemRateThrottle, 'get_rate', return_value='2/hour'):
+            codes = [
+                self.client.post(
+                    self.redeem_url,
+                    data=json.dumps({
+                        'invitationCode': 'invalid',
+                        'email': 'a@caregrid.demo',
+                        'verificationCode': '123456',
+                        'username': 'throttle_user',
+                        'password': 'Strong-Password-9!',
+                    }),
+                    content_type='application/json',
+                ).status_code
+                for _ in range(3)
+            ]
+            self.assertEqual(codes, [400, 400, 429])
+
+
+class StaffInvitationConcurrencyTests(TransactionTestCase):
+    """Verify two concurrent redemptions of one verified invitation create strictly 1 user."""
+
+    def test_two_threads_redeeming_same_invitation_allow_exactly_one_success(self):
+        from django.core import mail
+
+        from core.services import (
+            InvitationServiceError,
+            create_staff_invitation,
+            redeem_staff_invitation,
+            request_invitation_email_verification,
+        )
+
+        hosp = Hospital.objects.create(
+            code='hosp-conc-inv',
+            name='Concurrency Demo Hospital',
+            area='Central',
+            city='New Delhi',
+            distance_km=Decimal('1.00'),
+            emergency_phone='+91-11-2300-9999',
+            avg_opd_wait_mins=15,
+            is_active=True,
+        )
+        invitation, raw_code = create_staff_invitation(
+            hospital=hosp,
+            role='TRIAGE_NURSE',
+            intended_email='race.nurse@caregrid.demo',
+            expires_hours=24,
+            actor=None,
+            allow_hospital_admin=True,
+        )
+        mail.outbox.clear()
+        request_invitation_email_verification(raw_code, 'race.nurse@caregrid.demo')
+        match = re.search(r'\b(\d{6})\b', mail.outbox[0].body)
+        self.assertIsNotNone(match)
+        vcode = match.group(1)
+
+        barrier = threading.Barrier(2)
+        outcomes = []
+        lock = threading.Lock()
+
+        def worker(username):
+            try:
+                barrier.wait(timeout=5)
+                result = redeem_staff_invitation(
+                    raw_code,
+                    'race.nurse@caregrid.demo',
+                    vcode,
+                    username,
+                    'Strong-Race-Password-9!',
+                )
+                with lock:
+                    outcomes.append(('ok', result['username']))
+            except InvitationServiceError as exc:
+                with lock:
+                    outcomes.append(('error', str(exc)))
+            finally:
+                connections.close_all()
+
+        t1 = threading.Thread(target=worker, args=('race_user_one',))
+        t2 = threading.Thread(target=worker, args=('race_user_two',))
+        t1.start()
+        t2.start()
+        t1.join(timeout=15)
+        t2.join(timeout=15)
+
+        successes = [item for item in outcomes if item[0] == 'ok']
+        failures = [item for item in outcomes if item[0] == 'error']
+        self.assertEqual(len(successes), 1, outcomes)
+        self.assertEqual(len(failures), 1, outcomes)
+
+        user_model = get_user_model()
+        self.assertEqual(user_model.objects.filter(email='race.nurse@caregrid.demo').count(), 1)
+        self.assertEqual(StaffProfile.objects.filter(hospital=hosp).count(), 1)
+        invitation.refresh_from_db()
+        self.assertIsNotNone(invitation.used_at)

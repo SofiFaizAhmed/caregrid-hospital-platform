@@ -25,6 +25,8 @@ from .serializers import (
 )
 from .services import (
     ALLOWED_INVITATION_CREATE_FIELDS,
+    ALLOWED_INVITE_REDEEM_FIELDS,
+    ALLOWED_INVITE_VERIFY_FIELDS,
     AccessProfileError,
     AuditValidationError,
     BadRequestError,
@@ -64,7 +66,9 @@ from .services import (
     list_queue_tokens,
     mark_bed_ready,
     record_security_audit_event,
+    redeem_staff_invitation,
     release_bed_hold,
+    request_invitation_email_verification,
     resolve_user_access_profile,
     revoke_staff_invitation,
     set_hospital_public_visibility,
@@ -91,6 +95,14 @@ class AuthLoginRateThrottle(AnonRateThrottle):
 
 class AuthRefreshRateThrottle(AnonRateThrottle):
     scope = 'auth_refresh'
+
+
+class InviteVerifyEmailRateThrottle(AnonRateThrottle):
+    scope = 'invite_verify_email'
+
+
+class InviteRedeemRateThrottle(AnonRateThrottle):
+    scope = 'invite_redeem'
 
 
 def _request_meta(request):
@@ -955,3 +967,67 @@ def revoke_staff_invitation_view(request, hospital_code, invitation_id):
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
 
     return Response(payload, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([InviteVerifyEmailRateThrottle])
+def invite_verify_email_view(request):
+    """Send a 6-digit email ownership verification code for a valid invitation."""
+    if not isinstance(request.data, dict):
+        return Response(
+            {'detail': 'Request body must be a JSON object.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    unknown_fields = sorted(set(request.data.keys()) - ALLOWED_INVITE_VERIFY_FIELDS)
+    if unknown_fields:
+        return Response(
+            {'detail': f"Unexpected field(s): {', '.join(unknown_fields)}."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        payload = request_invitation_email_verification(
+            request.data.get('invitationCode'),
+            request.data.get('email'),
+        )
+    except InvitationValidationError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    return Response(payload, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([InviteRedeemRateThrottle])
+def invite_redeem_view(request):
+    """Redeem a verified staff invitation with strict payload allowlisting."""
+    if not isinstance(request.data, dict):
+        return Response(
+            {'detail': 'Request body must be a JSON object.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    unknown_fields = sorted(set(request.data.keys()) - ALLOWED_INVITE_REDEEM_FIELDS)
+    if unknown_fields:
+        return Response(
+            {'detail': f"Unexpected field(s): {', '.join(unknown_fields)}."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        payload = redeem_staff_invitation(
+            request.data.get('invitationCode'),
+            request.data.get('email'),
+            request.data.get('verificationCode'),
+            request.data.get('username'),
+            request.data.get('password'),
+            request_meta=_request_meta(request),
+        )
+    except InvitationValidationError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except InvitationConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+    return Response(payload, status=status.HTTP_201_CREATED)

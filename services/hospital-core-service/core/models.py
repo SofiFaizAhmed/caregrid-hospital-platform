@@ -559,6 +559,10 @@ class StaffInvitation(models.Model):
         on_delete=models.SET_NULL,
         related_name='revoked_staff_invitations',
     )
+    # Only the SHA-256 hex digest of the 6-digit email verification code is stored.
+    email_verification_digest = models.CharField(max_length=64, blank=True, default='')
+    email_verification_expires_at = models.DateTimeField(null=True, blank=True)
+    email_verification_attempts = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
         ordering = ['-created_at', '-id']

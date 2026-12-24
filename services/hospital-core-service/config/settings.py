@@ -223,6 +223,8 @@ REST_FRAMEWORK = {
         'public_signup': os.environ.get('THROTTLE_RATE_PUBLIC_SIGNUP', '10/hour'),
         'auth_login': os.environ.get('THROTTLE_RATE_AUTH_LOGIN', '10/min'),
         'auth_refresh': os.environ.get('THROTTLE_RATE_AUTH_REFRESH', '30/min'),
+        'invite_verify_email': os.environ.get('THROTTLE_RATE_INVITE_VERIFY', '10/hour'),
+        'invite_redeem': os.environ.get('THROTTLE_RATE_INVITE_REDEEM', '10/hour'),
     },
 }
 
@@ -297,11 +299,16 @@ USE_TZ = True
 STATIC_URL = 'static/'
 
 
-# Email
+# Email (local in-memory backend by default; no external SMTP delivery)
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
+
+DEFAULT_FROM_EMAIL = 'no-reply@caregrid.demo'
 
 MAILERS = {
     'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
+        'BACKEND': os.environ.get(
+            'DJANGO_EMAIL_BACKEND',
+            'django.core.mail.backends.locmem.EmailBackend',
+        ),
     },
 }

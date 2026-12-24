@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import ipaddress
 import logging
 import math
@@ -9,9 +10,11 @@ from dataclasses import dataclass
 from datetime import date, timedelta, timezone as dt_timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.mail import send_mail
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Func, Max, OuterRef, Q, Subquery, Value
@@ -262,9 +265,28 @@ ALLOWED_INVITATION_CREATE_FIELDS = frozenset({
     'expiresHours',
 })
 
+ALLOWED_INVITE_VERIFY_FIELDS = frozenset({
+    'invitationCode',
+    'email',
+})
+
+ALLOWED_INVITE_REDEEM_FIELDS = frozenset({
+    'invitationCode',
+    'email',
+    'verificationCode',
+    'username',
+    'password',
+})
+
 INVITATION_PREFIX_LENGTH = 8
 MIN_INVITATION_EXPIRES_HOURS = 1
 MAX_INVITATION_EXPIRES_HOURS = 168
+EMAIL_VERIFICATION_TTL_MINUTES = 10
+MAX_EMAIL_VERIFICATION_ATTEMPTS = 5
+GENERIC_INVITATION_ERROR = (
+    'Invalid or expired invitation details. Please check your code, email address, '
+    'and verification code.'
+)
 
 
 @dataclass(frozen=True)
@@ -3024,3 +3046,229 @@ def revoke_staff_invitation(
             },
         )
         return _serialize_staff_invitation(invitation, now=current_time)
+
+
+def _hash_email_verification_code(invitation_id, verification_code: str) -> str:
+    """Compute a domain-separated SHA-256 digest bound to one StaffInvitation."""
+    cleaned = str(verification_code or '').strip()
+    return hash_invitation_code(f'verify:{invitation_id}:{cleaned}')
+
+
+def _is_invitation_redeemable(invitation, normalized_email: str, current_time) -> bool:
+    if invitation is None:
+        return False
+    if not invitation.hospital.is_active:
+        return False
+    if invitation.used_at is not None or invitation.revoked_at is not None:
+        return False
+    if invitation.expires_at <= current_time:
+        return False
+    return hmac.compare_digest(normalized_email, invitation.intended_email.lower())
+
+
+def request_invitation_email_verification(
+    raw_code,
+    email,
+    *,
+    now=None,
+) -> dict:
+    """Issue a 6-digit email ownership code and send it via Django's configured mailer."""
+    cleaned_code = str(raw_code or '').strip()
+    normalized_email = str(email or '').strip().lower()
+    if not cleaned_code or not normalized_email:
+        raise InvitationValidationError(GENERIC_INVITATION_ERROR)
+
+    current_time = now or timezone.now()
+    code_digest = hash_invitation_code(cleaned_code)
+    recipient = None
+    verification_code = None
+
+    with transaction.atomic():
+        invitation = (
+            StaffInvitation.objects.select_for_update(of=('self',))
+            .select_related('hospital')
+            .filter(code_digest=code_digest)
+            .first()
+        )
+        if not _is_invitation_redeemable(invitation, normalized_email, current_time):
+            raise InvitationValidationError(GENERIC_INVITATION_ERROR)
+
+        verification_code = f'{secrets.randbelow(1_000_000):06d}'
+        invitation.email_verification_digest = _hash_email_verification_code(
+            invitation.id,
+            verification_code,
+        )
+        invitation.email_verification_expires_at = current_time + timedelta(
+            minutes=EMAIL_VERIFICATION_TTL_MINUTES
+        )
+        invitation.email_verification_attempts = 0
+        invitation.save(
+            update_fields=[
+                'email_verification_digest',
+                'email_verification_expires_at',
+                'email_verification_attempts',
+            ]
+        )
+        recipient = invitation.intended_email
+
+    # Sent after transaction commit so emails are only delivered for persisted challenges.
+    send_mail(
+        subject='CareGrid Staff Invitation Verification Code (Demo)',
+        message=(
+            'Your fictional CareGrid demonstration verification code is: '
+            f'{verification_code}\n\n'
+            f'This code expires in {EMAIL_VERIFICATION_TTL_MINUTES} minutes. '
+            'If you did not request this code, you can ignore this message.'
+        ),
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[recipient],
+        fail_silently=False,
+    )
+
+    return {
+        'message': (
+            'A 6-digit verification code has been sent to the invited email address.'
+        ),
+        'expiresInMinutes': EMAIL_VERIFICATION_TTL_MINUTES,
+    }
+
+
+def redeem_staff_invitation(
+    raw_code,
+    email,
+    verification_code,
+    username,
+    password,
+    *,
+    request_meta=None,
+    now=None,
+) -> dict:
+    """Atomically verify email ownership and redeem a single-use StaffInvitation."""
+    cleaned_code = str(raw_code or '').strip()
+    normalized_email = str(email or '').strip().lower()
+    cleaned_vcode = str(verification_code or '').strip()
+    if not cleaned_code or not normalized_email or not cleaned_vcode:
+        raise InvitationValidationError(GENERIC_INVITATION_ERROR)
+
+    if not isinstance(username, str) or not username.strip():
+        raise InvitationValidationError('username is required.')
+    cleaned_username = username.strip()
+    if len(cleaned_username) > 150:
+        raise InvitationValidationError('username must be 150 characters or fewer.')
+
+    if not isinstance(password, str) or not password:
+        raise InvitationValidationError('password is required.')
+
+    current_time = now or timezone.now()
+    code_digest = hash_invitation_code(cleaned_code)
+    meta = request_meta or {}
+    user_model = get_user_model()
+    deferred_error = None
+    result_payload = None
+
+    with transaction.atomic():
+        invitation = (
+            StaffInvitation.objects.select_for_update(of=('self',))
+            .select_related('hospital')
+            .filter(code_digest=code_digest)
+            .first()
+        )
+        if not _is_invitation_redeemable(invitation, normalized_email, current_time):
+            raise InvitationValidationError(GENERIC_INVITATION_ERROR)
+
+        if (
+            not invitation.email_verification_digest
+            or invitation.email_verification_expires_at is None
+            or invitation.email_verification_expires_at <= current_time
+            or invitation.email_verification_attempts >= MAX_EMAIL_VERIFICATION_ATTEMPTS
+        ):
+            raise InvitationValidationError(GENERIC_INVITATION_ERROR)
+
+        expected_digest = _hash_email_verification_code(invitation.id, cleaned_vcode)
+        if not hmac.compare_digest(expected_digest, invitation.email_verification_digest):
+            invitation.email_verification_attempts += 1
+            invitation.save(update_fields=['email_verification_attempts'])
+            # Exit atomic() cleanly so the incremented attempt count commits.
+            deferred_error = InvitationValidationError(GENERIC_INVITATION_ERROR)
+        else:
+            candidate = user_model(
+                username=cleaned_username,
+                email=invitation.intended_email,
+            )
+            try:
+                validate_password(password, user=candidate)
+            except DjangoValidationError as exc:
+                raise InvitationValidationError(' '.join(exc.messages)) from exc
+
+            # Anti-promotion & collision check across ALL users (including inactive & PUBLIC_USER).
+            if user_model.objects.filter(username__iexact=cleaned_username).exists():
+                raise InvitationConflictError(
+                    'An account with this username already exists.'
+                )
+            if user_model.objects.filter(email__iexact=invitation.intended_email).exists():
+                raise InvitationConflictError(
+                    'An account with this email address already exists.'
+                )
+
+            try:
+                user = user_model.objects.create_user(
+                    username=cleaned_username,
+                    email=invitation.intended_email,
+                    password=password,
+                    is_staff=False,
+                    is_superuser=False,
+                )
+            except IntegrityError as exc:
+                raise InvitationConflictError(
+                    'An account with this username or email already exists.'
+                ) from exc
+
+            StaffProfile.objects.create(
+                user=user,
+                hospital=invitation.hospital,
+                role=invitation.role,
+            )
+
+            invitation.used_at = current_time
+            invitation.used_by = user
+            invitation.email_verification_digest = ''
+            invitation.email_verification_expires_at = None
+            invitation.save(
+                update_fields=[
+                    'used_at',
+                    'used_by',
+                    'email_verification_digest',
+                    'email_verification_expires_at',
+                ]
+            )
+
+            # Never log raw invitation code, verification code, full digests, or raw email.
+            record_audit_event(
+                action=AuditEvent.Action.STAFF_INVITATION_REDEEMED,
+                outcome=AuditEvent.Outcome.SUCCESS,
+                hospital=invitation.hospital,
+                actor=user,
+                actor_username=user.username,
+                actor_role=invitation.role,
+                target_type='STAFF_INVITATION',
+                target_id=str(invitation.id),
+                request_path=meta.get('request_path', ''),
+                source_ip=meta.get('source_ip'),
+                metadata={
+                    'invitationId': str(invitation.id),
+                    'codePrefix': invitation.code_prefix,
+                    'role': invitation.role,
+                    'hospitalCode': invitation.hospital.code,
+                    'expiresAt': invitation.expires_at.isoformat(),
+                },
+            )
+            result_payload = {
+                'username': user.username,
+                'role': invitation.role,
+                'hospitalCode': invitation.hospital.code,
+                'hospitalName': invitation.hospital.name,
+            }
+
+    if deferred_error is not None:
+        raise deferred_error
+    return result_payload
