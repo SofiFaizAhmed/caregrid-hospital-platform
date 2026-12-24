@@ -1,6 +1,14 @@
 /* Minimal base styles complementing Bootstrap 5.3.9 (loaded via CDN). */
+:root {
+  --cg-blue: #1757bc;
+  --cg-blue-dark: #0f3d8a;
+  --cg-teal: #07857a;
+  --cg-teal-soft: #e6f6f4;
+  --cg-surface: #f4f7fb;
+}
+
 body {
-  background-color: #f4f7fb;
+  background-color: var(--cg-surface);
   color: #1f2937;
   min-height: 100vh;
 }
@@ -8,6 +16,42 @@ body {
 .login-card {
   max-width: 28rem;
   width: 100%;
+}
+
+.caregrid-auth-shell {
+  max-width: 68rem;
+  width: 100%;
+}
+
+.caregrid-hero-panel {
+  background: linear-gradient(155deg, #0f3d8a 0%, #1757bc 56%, #07857a 100%);
+  color: #ffffff;
+}
+
+.caregrid-portal-tab {
+  border: 1px solid #d5e1f0;
+  background-color: #f8fafd;
+  color: #1f2937;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.caregrid-portal-tab:hover {
+  border-color: var(--cg-blue);
+  background-color: #eef4ff;
+}
+
+.caregrid-portal-tab.active {
+  background-color: var(--cg-blue);
+  border-color: var(--cg-blue);
+  color: #ffffff;
+}
+
+.caregrid-portal-tab:focus-visible,
+.btn:focus-visible,
+.form-control:focus-visible,
+.form-select:focus-visible {
+  outline: 3px solid rgba(23, 87, 188, 0.35);
+  outline-offset: 2px;
 }
 
 .status-dot {
