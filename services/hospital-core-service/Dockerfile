@@ -19,5 +19,6 @@ USER appuser
 
 EXPOSE 8000
 
-# Local development container command only — NOT a production WSGI server.
-CMD ["python", "manage.py", "runserver", "0.0.0.0:8000", "--noreload"]
+# Run Django via Gunicorn WSGI (memory-safe defaults for 512 MB containers).
+# exec replaces the shell so SIGTERM stops Gunicorn cleanly.
+CMD ["sh", "-c", "exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers ${WEB_CONCURRENCY:-1} --threads ${GUNICORN_THREADS:-4} --timeout ${GUNICORN_TIMEOUT:-60}"]

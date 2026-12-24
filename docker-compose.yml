@@ -40,7 +40,7 @@ services:
     ports:
       - "8000:8000"
     # Keep seed_caregrid explicit/manual instead of auto-seeding on every boot.
-    command: sh -c "python manage.py migrate --noinput && python manage.py runserver 0.0.0.0:8000 --noreload"
+    command: sh -c "python manage.py migrate --noinput && exec gunicorn config.wsgi:application --bind 0.0.0.0:$${PORT:-8000} --workers $${WEB_CONCURRENCY:-1} --threads $${GUNICORN_THREADS:-4} --timeout $${GUNICORN_TIMEOUT:-60}"
 
   public-portal:
     build:
