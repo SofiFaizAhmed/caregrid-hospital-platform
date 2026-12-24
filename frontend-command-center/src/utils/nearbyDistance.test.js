@@ -3,11 +3,19 @@ import { describe, it } from 'node:test'
 import {
   SAMPLE_DEMO_LOCATION,
   annotateAndSortHospitalsByDistance,
+  applyDeviceLocationError,
+  applyDeviceLocationSuccess,
+  beginDeviceLocationRequest,
   calculateHaversineKm,
+  cancelPendingLocationRequest,
+  clearUserLocation,
+  createInitialLocationState,
   formatStraightLineDistance,
   hasValidCoordinates,
   isLowAccuracyLocation,
+  locationReducer,
   mapGeolocationError,
+  selectSampleDemoLocation,
 } from './nearbyDistance.js'
 
 describe('nearbyDistance pure helpers', () => {
@@ -118,5 +126,148 @@ describe('nearbyDistance pure helpers', () => {
     assert.equal(isLowAccuracyLocation(12000), true)
     assert.equal(isLowAccuracyLocation(null), false)
     assert.equal(isLowAccuracyLocation(NaN), false)
+  })
+
+  it('ignores delayed device location success after Clear Location', () => {
+    const s0 = createInitialLocationState()
+    const s1 = beginDeviceLocationRequest(s0)
+    const req1Id = s1.requestSeq
+    const afterClear = clearUserLocation(s1)
+    assert.equal(afterClear.userLocation, null)
+    assert.equal(afterClear.isLocating, false)
+    assert.equal(afterClear.locationError, '')
+
+    const afterLateSuccess = applyDeviceLocationSuccess(afterClear, {
+      requestId: req1Id,
+      location: { latitude: 28.61, longitude: 77.21, source: 'device' },
+    })
+    assert.equal(afterLateSuccess.userLocation, null)
+    assert.equal(afterLateSuccess.isLocating, false)
+    assert.equal(afterLateSuccess.requestSeq, afterClear.requestSeq)
+  })
+
+  it('ignores delayed device location error after Clear Location', () => {
+    const s1 = beginDeviceLocationRequest(createInitialLocationState())
+    const req1Id = s1.requestSeq
+    const afterClear = clearUserLocation(s1)
+
+    const afterLateError = applyDeviceLocationError(afterClear, {
+      requestId: req1Id,
+      errorMessage: 'Location permission was denied.',
+    })
+    assert.equal(afterLateError.locationError, '')
+    assert.equal(afterLateError.isLocating, false)
+  })
+
+  it('ignores delayed device location success after Try Sample Location', () => {
+    const s1 = beginDeviceLocationRequest(createInitialLocationState())
+    const req1Id = s1.requestSeq
+    const afterSample = selectSampleDemoLocation(s1)
+    assert.equal(afterSample.userLocation, SAMPLE_DEMO_LOCATION)
+
+    const afterLateSuccess = applyDeviceLocationSuccess(afterSample, {
+      requestId: req1Id,
+      location: { latitude: 19.076, longitude: 72.8777, source: 'device' },
+    })
+    assert.equal(afterLateSuccess.userLocation, SAMPLE_DEMO_LOCATION)
+    assert.equal(afterLateSuccess.isLocating, false)
+  })
+
+  it('ignores Request 1 when overlapping Request 2 supersedes it', () => {
+    const s1 = beginDeviceLocationRequest(createInitialLocationState())
+    const req1Id = s1.requestSeq
+    const s2 = beginDeviceLocationRequest(s1)
+    const req2Id = s2.requestSeq
+    assert.notEqual(req1Id, req2Id)
+
+    const loc2 = { latitude: 18.5204, longitude: 73.8567, source: 'device' }
+    const loc1 = { latitude: 28.7041, longitude: 77.1025, source: 'device' }
+
+    const afterReq2 = applyDeviceLocationSuccess(s2, {
+      requestId: req2Id,
+      location: loc2,
+    })
+    assert.deepEqual(afterReq2.userLocation, loc2)
+
+    const afterLateReq1 = applyDeviceLocationSuccess(afterReq2, {
+      requestId: req1Id,
+      location: loc1,
+    })
+    assert.deepEqual(afterLateReq1.userLocation, loc2)
+    assert.equal(afterLateReq1.isLocating, false)
+  })
+
+  it('cancels a first pending geolocation request while userLocation is still null', () => {
+    const s0 = createInitialLocationState()
+    const pending = beginDeviceLocationRequest(s0)
+    assert.equal(pending.userLocation, null)
+    assert.equal(pending.isLocating, true)
+
+    const cancelled = clearUserLocation(pending)
+    assert.equal(cancelled.userLocation, null)
+    assert.equal(cancelled.isLocating, false)
+    assert.equal(cancelled.locationError, '')
+    assert.ok(cancelled.requestSeq > pending.requestSeq)
+
+    const lateSuccess = applyDeviceLocationSuccess(cancelled, {
+      requestId: pending.requestSeq,
+      location: { latitude: 28.61, longitude: 77.21, source: 'device' },
+    })
+    assert.equal(lateSuccess.userLocation, null)
+    assert.equal(lateSuccess.isLocating, false)
+
+    const lateError = applyDeviceLocationError(cancelled, {
+      requestId: pending.requestSeq,
+      errorMessage: 'Location request timed out.',
+    })
+    assert.equal(lateError.locationError, '')
+    assert.equal(lateError.isLocating, false)
+  })
+
+  it('invalidates a pending geolocation request when selectedCity changes', () => {
+    const pending = beginDeviceLocationRequest(createInitialLocationState())
+    const afterCitySwitch = locationReducer(pending, { type: 'CANCEL_PENDING' })
+    assert.equal(afterCitySwitch.isLocating, false)
+    assert.equal(afterCitySwitch.locationError, '')
+    assert.equal(afterCitySwitch.userLocation, null)
+    assert.ok(afterCitySwitch.requestSeq > pending.requestSeq)
+
+    const lateSuccess = applyDeviceLocationSuccess(afterCitySwitch, {
+      requestId: pending.requestSeq,
+      location: { latitude: 28.61, longitude: 77.21, source: 'device' },
+    })
+    assert.equal(lateSuccess.userLocation, null)
+
+    const lateError = applyDeviceLocationError(afterCitySwitch, {
+      requestId: pending.requestSeq,
+      errorMessage: 'Permission denied',
+    })
+    assert.equal(lateError.locationError, '')
+
+    // Direct helper preserves an already-confirmed location while cancelling pending request
+    const withExisting = { ...pending, userLocation: SAMPLE_DEMO_LOCATION }
+    const switchedWithExisting = cancelPendingLocationRequest(withExisting)
+    assert.equal(switchedWithExisting.isLocating, false)
+    assert.equal(switchedWithExisting.userLocation, SAMPLE_DEMO_LOCATION)
+  })
+
+  it('keeps sample location active when selected during a pending GPS request', () => {
+    const pending = beginDeviceLocationRequest(createInitialLocationState())
+    const afterSample = selectSampleDemoLocation(pending)
+    assert.equal(afterSample.userLocation, SAMPLE_DEMO_LOCATION)
+    assert.equal(afterSample.isLocating, false)
+    assert.equal(afterSample.locationError, '')
+
+    const lateSuccess = applyDeviceLocationSuccess(afterSample, {
+      requestId: pending.requestSeq,
+      location: { latitude: 19.076, longitude: 72.8777, source: 'device' },
+    })
+    assert.equal(lateSuccess.userLocation, SAMPLE_DEMO_LOCATION)
+
+    const lateError = applyDeviceLocationError(afterSample, {
+      requestId: pending.requestSeq,
+      errorMessage: 'Timeout',
+    })
+    assert.equal(lateError.locationError, '')
   })
 })

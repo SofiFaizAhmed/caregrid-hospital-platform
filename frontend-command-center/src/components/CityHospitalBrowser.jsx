@@ -16,10 +16,11 @@ import {
   normalizeCityName,
 } from '../utils/cityHospitalFeed.js'
 import {
-  SAMPLE_DEMO_LOCATION,
   annotateAndSortHospitalsByDistance,
+  createInitialLocationState,
   formatStraightLineDistance,
   isLowAccuracyLocation,
+  locationReducer,
   mapGeolocationError,
 } from '../utils/nearbyDistance.js'
 
@@ -57,9 +58,12 @@ function CityHospitalBrowser({ initialCity = '' }) {
   const [citiesLoading, setCitiesLoading] = useState(true)
   const [citiesError, setCitiesError] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
-  const [userLocation, setUserLocation] = useState(null)
-  const [isLocating, setIsLocating] = useState(false)
-  const [locationError, setLocationError] = useState(null)
+  const [locationState, dispatchLocation] = useReducer(
+    locationReducer,
+    undefined,
+    createInitialLocationState
+  )
+  const { userLocation, isLocating, locationError } = locationState
   const [feed, dispatch] = useReducer(
     cityFeedReducer,
     normalizedInitial,
@@ -67,6 +71,7 @@ function CityHospitalBrowser({ initialCity = '' }) {
   )
 
   const requestSeqRef = useRef(0)
+  const locationRequestSeqRef = useRef(0)
   const activeControllerRef = useRef(null)
   const selectedCityRef = useRef(feed.selectedCity)
   const isMountedRef = useRef(true)
@@ -229,6 +234,9 @@ function CityHospitalBrowser({ initialCity = '' }) {
   function handleCityChange(event) {
     abortActiveRequest()
     requestSeqRef.current += 1
+    // Invalidate any pending device geolocation request from before the city switch.
+    locationRequestSeqRef.current += 1
+    dispatchLocation({ type: 'CANCEL_PENDING' })
     setSearchQuery('')
     const nextCity = normalizeCityName(event.target.value)
     selectedCityRef.current = nextCity
@@ -236,41 +244,51 @@ function CityHospitalBrowser({ initialCity = '' }) {
   }
 
   function handleUseMyLocation() {
-    setLocationError(null)
+    const requestId = ++locationRequestSeqRef.current
+    dispatchLocation({ type: 'BEGIN_DEVICE' })
+
     if (
       typeof navigator === 'undefined' ||
       !navigator.geolocation ||
       typeof navigator.geolocation.getCurrentPosition !== 'function'
     ) {
-      setLocationError(mapGeolocationError(null))
+      dispatchLocation({
+        type: 'DEVICE_ERROR',
+        requestId,
+        errorMessage: mapGeolocationError(null),
+      })
       return
     }
 
-    setIsLocating(true)
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        if (!isMountedRef.current) {
+        if (!isMountedRef.current || requestId !== locationRequestSeqRef.current) {
           return
         }
-        setUserLocation({
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-          accuracyMeters:
-            typeof position.coords.accuracy === 'number'
-              ? position.coords.accuracy
-              : null,
-          label: 'Your current location (in-memory only)',
-          source: 'device',
+        dispatchLocation({
+          type: 'DEVICE_SUCCESS',
+          requestId,
+          location: {
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+            accuracyMeters:
+              typeof position.coords.accuracy === 'number'
+                ? position.coords.accuracy
+                : null,
+            label: 'Your current location (in-memory only)',
+            source: 'device',
+          },
         })
-        setLocationError(null)
-        setIsLocating(false)
       },
       (geoError) => {
-        if (!isMountedRef.current) {
+        if (!isMountedRef.current || requestId !== locationRequestSeqRef.current) {
           return
         }
-        setLocationError(mapGeolocationError(geoError))
-        setIsLocating(false)
+        dispatchLocation({
+          type: 'DEVICE_ERROR',
+          requestId,
+          errorMessage: mapGeolocationError(geoError),
+        })
       },
       {
         enableHighAccuracy: false,
@@ -281,15 +299,13 @@ function CityHospitalBrowser({ initialCity = '' }) {
   }
 
   function handleUseSampleLocation() {
-    setLocationError(null)
-    setIsLocating(false)
-    setUserLocation(SAMPLE_DEMO_LOCATION)
+    locationRequestSeqRef.current += 1
+    dispatchLocation({ type: 'SELECT_SAMPLE' })
   }
 
   function handleClearLocation() {
-    setLocationError(null)
-    setIsLocating(false)
-    setUserLocation(null)
+    locationRequestSeqRef.current += 1
+    dispatchLocation({ type: 'CLEAR' })
   }
 
   const selectedCity = feed.selectedCity
@@ -418,17 +434,16 @@ function CityHospitalBrowser({ initialCity = '' }) {
                 type="button"
                 className="btn btn-sm btn-outline-secondary fw-semibold"
                 onClick={handleUseSampleLocation}
-                disabled={isLocating}
               >
                 Try Sample Location
               </button>
-              {isLocationActive && (
+              {(isLocationActive || isLocating) && (
                 <button
                   type="button"
                   className="btn btn-sm btn-outline-danger fw-semibold"
                   onClick={handleClearLocation}
                 >
-                  Clear Location
+                  {isLocating ? 'Cancel Location' : 'Clear Location'}
                 </button>
               )}
             </div>

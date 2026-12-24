@@ -153,3 +153,92 @@ export function isLowAccuracyLocation(accuracyMeters) {
     accuracyMeters > 5000
   )
 }
+
+export function createInitialLocationState() {
+  return {
+    userLocation: null,
+    isLocating: false,
+    locationError: '',
+    requestSeq: 0,
+  }
+}
+
+export function beginDeviceLocationRequest(state) {
+  return {
+    ...state,
+    isLocating: true,
+    locationError: '',
+    requestSeq: state.requestSeq + 1,
+  }
+}
+
+export function applyDeviceLocationSuccess(state, { requestId, location }) {
+  if (requestId !== state.requestSeq) {
+    return state
+  }
+  return {
+    ...state,
+    userLocation: location,
+    isLocating: false,
+    locationError: '',
+  }
+}
+
+export function applyDeviceLocationError(state, { requestId, errorMessage }) {
+  if (requestId !== state.requestSeq) {
+    return state
+  }
+  return {
+    ...state,
+    isLocating: false,
+    locationError: errorMessage,
+  }
+}
+
+export function selectSampleDemoLocation(state) {
+  return {
+    ...state,
+    userLocation: SAMPLE_DEMO_LOCATION,
+    isLocating: false,
+    locationError: '',
+    requestSeq: state.requestSeq + 1,
+  }
+}
+
+export function clearUserLocation(state) {
+  return {
+    ...state,
+    userLocation: null,
+    isLocating: false,
+    locationError: '',
+    requestSeq: state.requestSeq + 1,
+  }
+}
+
+export function cancelPendingLocationRequest(state) {
+  return {
+    ...state,
+    isLocating: false,
+    locationError: '',
+    requestSeq: state.requestSeq + 1,
+  }
+}
+
+export function locationReducer(state, action) {
+  switch (action.type) {
+    case 'BEGIN_DEVICE':
+      return beginDeviceLocationRequest(state)
+    case 'DEVICE_SUCCESS':
+      return applyDeviceLocationSuccess(state, action)
+    case 'DEVICE_ERROR':
+      return applyDeviceLocationError(state, action)
+    case 'SELECT_SAMPLE':
+      return selectSampleDemoLocation(state)
+    case 'CANCEL_PENDING':
+      return cancelPendingLocationRequest(state)
+    case 'CLEAR':
+      return clearUserLocation(state)
+    default:
+      return state
+  }
+}
