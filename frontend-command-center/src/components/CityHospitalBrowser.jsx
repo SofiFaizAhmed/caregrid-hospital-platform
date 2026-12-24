@@ -180,7 +180,7 @@ function CityHospitalBrowser({
           errorMessage:
             error instanceof Error
               ? error.message
-              : 'Unable to reach the CareGrid Core API.',
+              : 'Unable to reach live hospital availability right now.',
         })
       } finally {
         if (activeControllerRef.current === controller) {
@@ -510,7 +510,7 @@ function CityHospitalBrowser({
           >
             {formattedLastChecked && (
               <span>
-                Last checked (API):{' '}
+                Last checked:{' '}
                 <strong className="text-dark">{formattedLastChecked}</strong>
               </span>
             )}

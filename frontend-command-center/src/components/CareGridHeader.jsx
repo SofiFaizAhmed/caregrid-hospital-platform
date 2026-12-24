@@ -2,18 +2,9 @@ import { useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { Link, useNavigate } from 'react-router-dom'
 import { logout } from '../store/authSlice.js'
+import { formatRoleLabel } from '../utils/healthcareLabels.js'
 import { getDefaultRouteForRole, PUBLIC_ROLE } from '../utils/roleRouting.js'
 import AmbulanceDemoModal from './AmbulanceDemoModal.jsx'
-
-function formatRoleLabel(role) {
-  if (!role) {
-    return 'UNASSIGNED'
-  }
-  if (role === PUBLIC_ROLE) {
-    return 'Public Account'
-  }
-  return role.replaceAll('_', ' ')
-}
 
 function CareGridHeader({ showGuestAuthLinks = false }) {
   const dispatch = useDispatch()
@@ -35,7 +26,7 @@ function CareGridHeader({ showGuestAuthLinks = false }) {
     : user?.hospitalCode
       ? user.hospitalCode
       : isCityAuthority
-        ? 'Citywide Authority'
+        ? 'Citywide'
         : 'Unassigned'
 
   function handleSignOut() {

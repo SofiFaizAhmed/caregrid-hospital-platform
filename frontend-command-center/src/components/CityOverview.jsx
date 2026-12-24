@@ -83,11 +83,10 @@ function CityOverview({
       )}
 
       <div className="alert alert-info border-0 shadow-sm mb-4" role="status">
-        <strong className="d-block">Read-Only City Authority Scope</strong>
+        <strong className="d-block">Read-Only City Health Authority Scope</strong>
         <span className="small">
-          Your <code>CITY_AUTHORITY</code> role provides city-scoped oversight
-          across participating hospitals without permission to hold or admit
-          individual hospital beds.
+          Your City Health Authority account provides read-only oversight across
+          participating hospitals without permission to reserve or admit beds.
           {hasSelectedCity && status === 'loaded' && (
             <span className="ms-1">
               Showing results requested for{' '}
@@ -104,7 +103,7 @@ function CityOverview({
         >
           {formattedLastChecked && (
             <span>
-              Last checked (API):{' '}
+              Last checked:{' '}
               <strong className="text-dark">{formattedLastChecked}</strong>
             </span>
           )}
@@ -163,7 +162,7 @@ function CityOverview({
             Loading hospitals for {selectedCity}…
           </h2>
           <p className="text-secondary small mb-0">
-            Fetching anonymous capacity records from the CareGrid Core API.
+            Fetching anonymous bed availability for {selectedCity}.
           </p>
         </section>
       ) : status === 'error' && hospitals.length === 0 ? null : totals.isEmpty ? (
@@ -210,19 +209,19 @@ function CityOverview({
                 </span>
               </div>
 
-              <div className="row g-3">
+              <div className="row g-2 g-md-3">
                 {[
                   { key: 'icu', label: 'ICU Beds' },
                   { key: 'hdu', label: 'HDU Beds' },
                   { key: 'general', label: 'General Beds' },
                 ].map(({ key, label }) => (
-                  <div key={key} className="col-12 col-sm-4">
+                  <div key={key} className="col-6 col-sm-4">
                     <div className="card border-0 shadow-sm h-100">
-                      <div className="card-body py-3">
+                      <div className="card-body py-2 px-3 py-md-3">
                         <div className="text-secondary small fw-medium">
                           {label}
                         </div>
-                        <div className="h3 fw-bold text-dark mb-0">
+                        <div className="h4 fw-bold text-dark mb-0">
                           {totals[key].available}{' '}
                           <span className="fs-6 fw-normal text-secondary">
                             / {totals[key].total} available

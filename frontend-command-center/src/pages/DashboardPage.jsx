@@ -251,30 +251,34 @@ function DashboardPage() {
             )}
 
             {!isCityAuthority && (
-              <ul className="nav nav-tabs mb-4" role="tablist">
-                <li className="nav-item" role="presentation">
+              <ul
+                className="nav nav-pills flex-nowrap overflow-auto gap-1 pb-2 mb-4 border-bottom"
+                role="tablist"
+                aria-label="Workspace sections"
+              >
+                <li className="nav-item flex-shrink-0" role="presentation">
                   <button
                     type="button"
                     role="tab"
                     id="tab-beds"
                     aria-selected={resolvedTab === 'beds'}
                     aria-controls="panel-beds"
-                    className={`nav-link fw-semibold ${
+                    className={`nav-link btn-sm fw-semibold text-nowrap ${
                       resolvedTab === 'beds' ? 'active' : ''
                     }`}
                     onClick={() => setActiveTab('beds')}
                   >
-                    Bed Grid
+                    Beds
                   </button>
                 </li>
-                <li className="nav-item" role="presentation">
+                <li className="nav-item flex-shrink-0" role="presentation">
                   <button
                     type="button"
                     role="tab"
                     id="tab-opd"
                     aria-selected={resolvedTab === 'opd'}
                     aria-controls="panel-opd"
-                    className={`nav-link fw-semibold ${
+                    className={`nav-link btn-sm fw-semibold text-nowrap ${
                       resolvedTab === 'opd' ? 'active' : ''
                     }`}
                     onClick={() => setActiveTab('opd')}
@@ -284,14 +288,14 @@ function DashboardPage() {
                 </li>
                 {isHospitalAdmin && (
                   <>
-                    <li className="nav-item" role="presentation">
+                    <li className="nav-item flex-shrink-0" role="presentation">
                       <button
                         type="button"
                         role="tab"
                         id="tab-add-beds"
                         aria-selected={resolvedTab === 'add-beds'}
                         aria-controls="panel-add-beds"
-                        className={`nav-link fw-semibold ${
+                        className={`nav-link btn-sm fw-semibold text-nowrap ${
                           resolvedTab === 'add-beds' ? 'active' : ''
                         }`}
                         onClick={() => setActiveTab('add-beds')}
@@ -299,34 +303,34 @@ function DashboardPage() {
                         Add Beds
                       </button>
                     </li>
-                    <li className="nav-item" role="presentation">
+                    <li className="nav-item flex-shrink-0" role="presentation">
                       <button
                         type="button"
                         role="tab"
                         id="tab-audit"
                         aria-selected={resolvedTab === 'audit'}
                         aria-controls="panel-audit"
-                        className={`nav-link fw-semibold ${
+                        className={`nav-link btn-sm fw-semibold text-nowrap ${
                           resolvedTab === 'audit' ? 'active' : ''
                         }`}
                         onClick={() => setActiveTab('audit')}
                       >
-                        Audit History
+                        Audit Log
                       </button>
                     </li>
-                    <li className="nav-item" role="presentation">
+                    <li className="nav-item flex-shrink-0" role="presentation">
                       <button
                         type="button"
                         role="tab"
                         id="tab-settings"
                         aria-selected={resolvedTab === 'settings'}
                         aria-controls="panel-settings"
-                        className={`nav-link fw-semibold ${
+                        className={`nav-link btn-sm fw-semibold text-nowrap ${
                           resolvedTab === 'settings' ? 'active' : ''
                         }`}
                         onClick={() => setActiveTab('settings')}
                       >
-                        Hospital &amp; Departments
+                        Settings
                       </button>
                     </li>
                   </>
@@ -409,8 +413,7 @@ function DashboardPage() {
                           Loading beds for {hospitalCode}…
                         </h1>
                         <p className="text-secondary small mb-0">
-                          Fetching live capacity records from the CareGrid Core
-                          API.
+                          Fetching live bed availability for this hospital.
                         </p>
                       </div>
                     </div>
@@ -456,8 +459,8 @@ function DashboardPage() {
 
       <footer className="bg-white border-top py-3 mt-auto">
         <div className="container d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
-          <span>CareGrid Staff Command Center</span>
-          <span>Live Core API · Beds &amp; OPD Queue Operations</span>
+          <span>CareGrid Hospital Workspace</span>
+          <span>Fictional demonstration data · Live beds &amp; OPD queues</span>
         </div>
       </footer>
 
@@ -587,7 +590,7 @@ function PublicVisibilityModal({
                   </>
                 ) : (
                   <p className="small text-dark mb-0">
-                    Resuming restores live PostgreSQL bed counts for{' '}
+                    Resuming restores live bed counts for{' '}
                     <strong>{hospitalCode}</strong> on the Public Status Portal
                     and re-includes this hospital in citywide totals.
                   </p>

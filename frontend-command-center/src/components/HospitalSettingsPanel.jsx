@@ -45,6 +45,7 @@ function HospitalSettingsPanel({ hospitalCode }) {
   const [newDeptName, setNewDeptName] = useState('')
   const [newDeptErrors, setNewDeptErrors] = useState({})
   const [isAddingDept, setIsAddingDept] = useState(false)
+  const [showAddDeptForm, setShowAddDeptForm] = useState(false)
 
   const [editingQueueId, setEditingQueueId] = useState(null)
   const [editingName, setEditingName] = useState('')
@@ -713,14 +714,24 @@ function HospitalSettingsPanel({ hospitalCode }) {
 
       {/* Departments / OPD Queues Card */}
       <div className="card border-0 shadow-sm">
-        <div className="card-header bg-white border-bottom py-3">
-          <h2 className="h5 fw-bold text-dark mb-0">
-            Departments / OPD Queues
-          </h2>
-          <p className="text-secondary small mb-0">
-            Add, rename, activate, or safely deactivate OPD departments.
-            Deactivation is blocked while unresolved tokens remain for today.
-          </p>
+        <div className="card-header bg-white border-bottom py-3 d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2">
+          <div>
+            <h2 className="h5 fw-bold text-dark mb-0">
+              Departments / OPD Queues
+            </h2>
+            <p className="text-secondary small mb-0">
+              Add, rename, activate, or pause OPD departments. A department
+              cannot be paused while patients remain in today&rsquo;s queue.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary fw-semibold flex-shrink-0 align-self-start align-self-sm-auto"
+            aria-expanded={showAddDeptForm}
+            onClick={() => setShowAddDeptForm((prev) => !prev)}
+          >
+            {showAddDeptForm ? 'Hide Form' : '+ Add Department'}
+          </button>
         </div>
 
         <div className="card-body p-3 p-md-4">
@@ -752,69 +763,71 @@ function HospitalSettingsPanel({ hospitalCode }) {
             </div>
           )}
 
-          {/* Add Department Form */}
-          <form onSubmit={handleAddDepartment} className="bg-light border rounded-2 p-3 mb-4" noValidate>
-            <h3 className="h6 fw-bold text-dark mb-3">Add Department</h3>
-            <div className="row g-3 align-items-start">
-              <div className="col-12 col-md-4">
-                <label htmlFor="new-dept-code" className="form-label small fw-semibold text-dark">
-                  Queue Code
-                </label>
-                <input
-                  id="new-dept-code"
-                  type="text"
-                  className={`form-control form-control-sm ${newDeptErrors.code ? 'is-invalid' : ''}`}
-                  placeholder="e.g. PED-OPD"
-                  maxLength={32}
-                  value={newDeptCode}
-                  onChange={(e) => {
-                    setNewDeptCode(e.target.value)
-                    if (newDeptErrors.code) {
-                      setNewDeptErrors((prev) => ({ ...prev, code: undefined }))
-                    }
-                  }}
-                  disabled={isAddingDept}
-                />
-                {newDeptErrors.code && (
-                  <div className="invalid-feedback">{newDeptErrors.code}</div>
-                )}
-              </div>
+          {/* Collapsible Add Department Form */}
+          {showAddDeptForm && (
+            <form onSubmit={handleAddDepartment} className="bg-light border rounded-2 p-3 mb-4" noValidate>
+              <h3 className="h6 fw-bold text-dark mb-3">Add Department</h3>
+              <div className="row g-3 align-items-start">
+                <div className="col-12 col-md-4">
+                  <label htmlFor="new-dept-code" className="form-label small fw-semibold text-dark">
+                    Queue Code
+                  </label>
+                  <input
+                    id="new-dept-code"
+                    type="text"
+                    className={`form-control form-control-sm ${newDeptErrors.code ? 'is-invalid' : ''}`}
+                    placeholder="e.g. PED-OPD"
+                    maxLength={32}
+                    value={newDeptCode}
+                    onChange={(e) => {
+                      setNewDeptCode(e.target.value)
+                      if (newDeptErrors.code) {
+                        setNewDeptErrors((prev) => ({ ...prev, code: undefined }))
+                      }
+                    }}
+                    disabled={isAddingDept}
+                  />
+                  {newDeptErrors.code && (
+                    <div className="invalid-feedback">{newDeptErrors.code}</div>
+                  )}
+                </div>
 
-              <div className="col-12 col-md-5">
-                <label htmlFor="new-dept-name" className="form-label small fw-semibold text-dark">
-                  Department Name
-                </label>
-                <input
-                  id="new-dept-name"
-                  type="text"
-                  className={`form-control form-control-sm ${newDeptErrors.name ? 'is-invalid' : ''}`}
-                  placeholder="e.g. Pediatrics OPD"
-                  maxLength={120}
-                  value={newDeptName}
-                  onChange={(e) => {
-                    setNewDeptName(e.target.value)
-                    if (newDeptErrors.name) {
-                      setNewDeptErrors((prev) => ({ ...prev, name: undefined }))
-                    }
-                  }}
-                  disabled={isAddingDept}
-                />
-                {newDeptErrors.name && (
-                  <div className="invalid-feedback">{newDeptErrors.name}</div>
-                )}
-              </div>
+                <div className="col-12 col-md-5">
+                  <label htmlFor="new-dept-name" className="form-label small fw-semibold text-dark">
+                    Department Name
+                  </label>
+                  <input
+                    id="new-dept-name"
+                    type="text"
+                    className={`form-control form-control-sm ${newDeptErrors.name ? 'is-invalid' : ''}`}
+                    placeholder="e.g. Pediatrics OPD"
+                    maxLength={120}
+                    value={newDeptName}
+                    onChange={(e) => {
+                      setNewDeptName(e.target.value)
+                      if (newDeptErrors.name) {
+                        setNewDeptErrors((prev) => ({ ...prev, name: undefined }))
+                      }
+                    }}
+                    disabled={isAddingDept}
+                  />
+                  {newDeptErrors.name && (
+                    <div className="invalid-feedback">{newDeptErrors.name}</div>
+                  )}
+                </div>
 
-              <div className="col-12 col-md-3 d-grid align-self-md-end pt-md-4">
-                <button
-                  type="submit"
-                  className="btn btn-sm btn-primary fw-semibold"
-                  disabled={isAddingDept}
-                >
-                  {isAddingDept ? 'Adding...' : 'Add Department'}
-                </button>
+                <div className="col-12 col-md-3 d-grid align-self-md-end pt-md-4">
+                  <button
+                    type="submit"
+                    className="btn btn-sm btn-primary fw-semibold"
+                    disabled={isAddingDept}
+                  >
+                    {isAddingDept ? 'Adding...' : 'Add Department'}
+                  </button>
+                </div>
               </div>
-            </div>
-          </form>
+            </form>
+          )}
 
           {isLoadingDepts && departments.length === 0 ? (
             <div className="d-flex align-items-center gap-2 text-secondary small">
@@ -826,130 +839,246 @@ function HospitalSettingsPanel({ hospitalCode }) {
               No OPD departments configured for {hospitalCode} yet.
             </p>
           ) : (
-            <div className="table-responsive">
-              <table className="table table-hover align-middle mb-0 small">
-                <thead className="table-light">
-                  <tr>
-                    <th scope="col">Code</th>
-                    <th scope="col">Department Name</th>
-                    <th scope="col">Status</th>
-                    <th scope="col">Unresolved Today</th>
-                    <th scope="col" className="text-end">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {departments.map((queue) => {
-                    const isEditing = editingQueueId === queue.id
-                    const isBusy = busyQueueId === queue.id
-                    const unresolvedToday = getQueueUnresolvedCount(queue)
+            <>
+              {/* Mobile stacked cards (no horizontal table scrolling) */}
+              <div className="d-md-none d-flex flex-column gap-2">
+                {departments.map((queue) => {
+                  const isEditing = editingQueueId === queue.id
+                  const isBusy = busyQueueId === queue.id
+                  const unresolvedToday = getQueueUnresolvedCount(queue)
 
-                    return (
-                      <tr key={queue.id}>
-                        <td className="text-nowrap">
-                          <code className="fw-semibold text-dark">{queue.code}</code>
-                        </td>
-                        <td style={{ minWidth: '14rem' }}>
-                          {isEditing ? (
-                            <div>
-                              <div className="d-flex flex-wrap gap-2">
-                                <input
-                                  type="text"
-                                  aria-label={`Rename ${queue.code}`}
-                                  className={`form-control form-control-sm ${editingError ? 'is-invalid' : ''}`}
-                                  style={{ maxWidth: '16rem' }}
-                                  maxLength={120}
-                                  value={editingName}
-                                  onChange={(e) => {
-                                    setEditingName(e.target.value)
-                                    if (editingError) {
+                  return (
+                    <article key={queue.id} className="border rounded-3 p-3 bg-white">
+                      <div className="d-flex align-items-start justify-content-between gap-2 mb-2">
+                        <div>
+                          <div className="fw-bold text-dark">{queue.name}</div>
+                          <span className="small text-secondary font-monospace">
+                            {queue.code}
+                          </span>
+                        </div>
+                        <span
+                          className={`badge rounded-pill border flex-shrink-0 ${
+                            queue.isActive
+                              ? 'bg-success-subtle text-success-emphasis border-success-subtle'
+                              : 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle'
+                          }`}
+                        >
+                          {queue.isActive ? 'Active' : 'Paused'}
+                        </span>
+                      </div>
+
+                      <p className="small text-secondary mb-2">
+                        Active patients today:{' '}
+                        <strong className="text-dark">{unresolvedToday}</strong>
+                      </p>
+
+                      {isEditing ? (
+                        <div>
+                          <input
+                            type="text"
+                            aria-label={`Rename ${queue.code}`}
+                            className={`form-control form-control-sm mb-2 ${editingError ? 'is-invalid' : ''}`}
+                            maxLength={120}
+                            value={editingName}
+                            onChange={(e) => {
+                              setEditingName(e.target.value)
+                              if (editingError) {
+                                setEditingError(null)
+                              }
+                            }}
+                            disabled={isBusy}
+                          />
+                          {editingError && (
+                            <div className="text-danger small mb-2">
+                              {editingError}
+                            </div>
+                          )}
+                          <div className="d-flex gap-2">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary fw-semibold flex-grow-1"
+                              onClick={() => handleSaveRename(queue)}
+                              disabled={isBusy}
+                            >
+                              {isBusy ? 'Saving...' : 'Save'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-secondary flex-grow-1"
+                              onClick={() => {
+                                setEditingQueueId(null)
+                                setEditingError(null)
+                              }}
+                              disabled={isBusy}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="d-flex gap-2">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-primary flex-grow-1"
+                            onClick={() => {
+                              setEditingQueueId(queue.id)
+                              setEditingName(queue.name)
+                              setEditingError(null)
+                              setDeptBanner(null)
+                            }}
+                            disabled={isBusy}
+                          >
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn btn-sm flex-grow-1 ${
+                              queue.isActive
+                                ? 'btn-outline-warning'
+                                : 'btn-outline-success'
+                            }`}
+                            onClick={() => handleToggleQueueActive(queue)}
+                            disabled={isBusy}
+                          >
+                            {isBusy
+                              ? 'Updating...'
+                              : queue.isActive
+                                ? 'Pause'
+                                : 'Activate'}
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  )
+                })}
+              </div>
+
+              {/* Desktop table view */}
+              <div className="table-responsive d-none d-md-block">
+                <table className="table table-hover align-middle mb-0 small">
+                  <thead className="table-light">
+                    <tr>
+                      <th scope="col">Code</th>
+                      <th scope="col">Department Name</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Active Today</th>
+                      <th scope="col" className="text-end">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {departments.map((queue) => {
+                      const isEditing = editingQueueId === queue.id
+                      const isBusy = busyQueueId === queue.id
+                      const unresolvedToday = getQueueUnresolvedCount(queue)
+
+                      return (
+                        <tr key={queue.id}>
+                          <td className="text-nowrap">
+                            <code className="fw-semibold text-dark">{queue.code}</code>
+                          </td>
+                          <td style={{ minWidth: '14rem' }}>
+                            {isEditing ? (
+                              <div>
+                                <div className="d-flex flex-wrap gap-2">
+                                  <input
+                                    type="text"
+                                    aria-label={`Rename ${queue.code}`}
+                                    className={`form-control form-control-sm ${editingError ? 'is-invalid' : ''}`}
+                                    style={{ maxWidth: '16rem' }}
+                                    maxLength={120}
+                                    value={editingName}
+                                    onChange={(e) => {
+                                      setEditingName(e.target.value)
+                                      if (editingError) {
+                                        setEditingError(null)
+                                      }
+                                    }}
+                                    disabled={isBusy}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-primary fw-semibold"
+                                    onClick={() => handleSaveRename(queue)}
+                                    disabled={isBusy}
+                                  >
+                                    {isBusy ? 'Saving...' : 'Save'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-outline-secondary"
+                                    onClick={() => {
+                                      setEditingQueueId(null)
                                       setEditingError(null)
-                                    }
-                                  }}
-                                  disabled={isBusy}
-                                />
+                                    }}
+                                    disabled={isBusy}
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                                {editingError && (
+                                  <div className="text-danger small mt-1">
+                                    {editingError}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="fw-semibold text-dark">{queue.name}</span>
+                            )}
+                          </td>
+                          <td>
+                            <span
+                              className={`badge rounded-pill border ${
+                                queue.isActive
+                                  ? 'bg-success-subtle text-success-emphasis border-success-subtle'
+                                  : 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle'
+                              }`}
+                            >
+                              {queue.isActive ? 'Active' : 'Paused'}
+                            </span>
+                          </td>
+                          <td className="text-dark fw-semibold">{unresolvedToday}</td>
+                          <td className="text-end text-nowrap">
+                            {!isEditing && (
+                              <div className="d-inline-flex gap-2">
                                 <button
                                   type="button"
-                                  className="btn btn-sm btn-primary fw-semibold"
-                                  onClick={() => handleSaveRename(queue)}
+                                  className="btn btn-sm btn-outline-primary"
+                                  onClick={() => {
+                                    setEditingQueueId(queue.id)
+                                    setEditingName(queue.name)
+                                    setEditingError(null)
+                                    setDeptBanner(null)
+                                  }}
                                   disabled={isBusy}
                                 >
-                                  {isBusy ? 'Saving...' : 'Save'}
+                                  Rename
                                 </button>
                                 <button
                                   type="button"
-                                  className="btn btn-sm btn-outline-secondary"
-                                  onClick={() => {
-                                    setEditingQueueId(null)
-                                    setEditingError(null)
-                                  }}
+                                  className={`btn btn-sm ${
+                                    queue.isActive
+                                      ? 'btn-outline-warning'
+                                      : 'btn-outline-success'
+                                  }`}
+                                  onClick={() => handleToggleQueueActive(queue)}
                                   disabled={isBusy}
                                 >
-                                  Cancel
+                                  {isBusy
+                                    ? 'Updating...'
+                                    : queue.isActive
+                                      ? 'Pause'
+                                      : 'Activate'}
                                 </button>
                               </div>
-                              {editingError && (
-                                <div className="text-danger small mt-1">
-                                  {editingError}
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="fw-semibold text-dark">{queue.name}</span>
-                          )}
-                        </td>
-                        <td>
-                          <span
-                            className={`badge rounded-pill border ${
-                              queue.isActive
-                                ? 'bg-success-subtle text-success-emphasis border-success-subtle'
-                                : 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle'
-                            }`}
-                          >
-                            {queue.isActive ? 'Active' : 'Inactive'}
-                          </span>
-                        </td>
-                        <td className="text-dark fw-semibold">{unresolvedToday}</td>
-                        <td className="text-end text-nowrap">
-                          {!isEditing && (
-                            <div className="d-inline-flex gap-2">
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-outline-primary"
-                                onClick={() => {
-                                  setEditingQueueId(queue.id)
-                                  setEditingName(queue.name)
-                                  setEditingError(null)
-                                  setDeptBanner(null)
-                                }}
-                                disabled={isBusy}
-                              >
-                                Rename
-                              </button>
-                              <button
-                                type="button"
-                                className={`btn btn-sm ${
-                                  queue.isActive
-                                    ? 'btn-outline-warning'
-                                    : 'btn-outline-success'
-                                }`}
-                                onClick={() => handleToggleQueueActive(queue)}
-                                disabled={isBusy}
-                              >
-                                {isBusy
-                                  ? 'Updating...'
-                                  : queue.isActive
-                                    ? 'Deactivate'
-                                    : 'Activate'}
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       </div>

@@ -139,7 +139,7 @@ describe('getBedActionPermissions', () => {
   it('blocks Hold and Admit on PENDING_CHECK beds and allows Verify Ready for admin/nurse only', () => {
     const pendingBed = { status: 'PENDING_CHECK', heldBy: null, holdExpiresAt: null }
     const statusMeta = getBedStatusMeta(pendingBed.status)
-    assert.equal(statusMeta.label, 'Pending Check')
+    assert.equal(statusMeta.label, 'Awaiting Readiness Check')
     assert.notEqual(statusMeta.badgeClass, getBedStatusMeta('AVAILABLE').badgeClass)
     assert.notEqual(statusMeta.badgeClass, getBedStatusMeta('CLEANING').badgeClass)
 

@@ -3,6 +3,12 @@ import { useSelector, useStore } from 'react-redux'
 import { ApiError, fetchHospitalAuditEvents } from '../services/api.js'
 import { executeWithAuthRefresh } from '../store/authRefresh.js'
 import { formatAuditMetadata } from '../utils/adminBedCapacity.js'
+import {
+  formatAuditActionLabel,
+  formatAuditOutcomeLabel,
+  formatRoleLabel,
+  formatTargetTypeLabel,
+} from '../utils/healthcareLabels.js'
 
 function formatEventTime(isoString) {
   if (!isoString) {
@@ -147,13 +153,12 @@ function AuditHistoryPanel({ hospitalCode }) {
     <section aria-labelledby="audit-history-heading">
       <div className="d-flex flex-column flex-md-row align-items-md-end justify-content-between gap-2 mb-4">
         <div>
-          <h1 id="audit-history-heading" className="h3 fw-bold text-dark mb-1">
-            Audit History — {hospitalCode}
+          <h1 id="audit-history-heading" className="h4 fw-bold text-dark mb-1">
+            Audit Log — {hospitalCode}
           </h1>
           <p className="text-secondary small mb-0">
-            Read-only operational and security events recorded for this
-            hospital. Entries contain allowlisted metadata only (no personal
-            data).
+            Read-only history of operational and security events for this
+            hospital (no personal patient details).
           </p>
         </div>
 
@@ -214,7 +219,7 @@ function AuditHistoryPanel({ hospitalCode }) {
                   <th scope="col">Actor</th>
                   <th scope="col">Role</th>
                   <th scope="col">Target</th>
-                  <th scope="col">Metadata</th>
+                  <th scope="col">Details</th>
                 </tr>
               </thead>
               <tbody>
@@ -224,7 +229,7 @@ function AuditHistoryPanel({ hospitalCode }) {
                       {formatEventTime(event.createdAt)}
                     </td>
                     <td className="fw-semibold text-dark text-nowrap">
-                      {event.action}
+                      {formatAuditActionLabel(event.action)}
                     </td>
                     <td>
                       <span
@@ -232,17 +237,17 @@ function AuditHistoryPanel({ hospitalCode }) {
                           event.outcome
                         )}`}
                       >
-                        {event.outcome}
+                        {formatAuditOutcomeLabel(event.outcome)}
                       </span>
                     </td>
                     <td className="text-dark">
-                      {event.actorUsername || 'anonymous'}
+                      {event.actorUsername || 'System'}
                     </td>
                     <td className="text-secondary text-nowrap">
-                      {event.actorRole || 'UNKNOWN'}
+                      {formatRoleLabel(event.actorRole)}
                     </td>
                     <td className="text-secondary text-nowrap">
-                      {event.targetType || '—'}
+                      {formatTargetTypeLabel(event.targetType)}
                       {event.targetId ? ` · ${String(event.targetId).slice(0, 8)}` : ''}
                     </td>
                     <td className="text-secondary" style={{ minWidth: '14rem' }}>

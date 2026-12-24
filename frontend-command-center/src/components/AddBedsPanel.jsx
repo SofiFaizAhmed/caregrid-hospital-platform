@@ -242,15 +242,14 @@ function AddBedsPanel({ hospitalCode, wards = [], isLoadingWards = false, onBeds
 
   return (
     <section aria-labelledby="add-beds-heading">
-      <div className="d-flex flex-column flex-md-row align-items-md-end justify-content-between gap-2 mb-4">
+      <div className="d-flex flex-column flex-md-row align-items-md-end justify-content-between gap-2 mb-3">
         <div>
-          <h1 id="add-beds-heading" className="h3 fw-bold text-dark mb-1">
+          <h1 id="add-beds-heading" className="h4 fw-bold text-dark mb-1">
             Add Beds — {hospitalCode}
           </h1>
           <p className="text-secondary small mb-0">
-            New beds are created strictly in <strong>PENDING_CHECK</strong>{' '}
-            status and remain excluded from public operational capacity until
-            readiness is verified.
+            New beds start as <strong>Awaiting Readiness Check</strong> and stay
+            hidden from public capacity until verified ready.
           </p>
         </div>
       </div>
@@ -259,8 +258,8 @@ function AddBedsPanel({ hospitalCode, wards = [], isLoadingWards = false, onBeds
         <div className="alert alert-success border-0 shadow-sm mb-4" role="status" aria-live="polite">
           <div className="fw-bold mb-1">
             {createdBanner.replayed
-              ? 'Idempotent replay — existing batch returned (no duplicates created)'
-              : `Added ${createdBanner.bedNumbers.length} bed(s) in PENDING_CHECK status`}
+              ? 'Request already processed — no duplicate beds were added'
+              : `Added ${createdBanner.bedNumbers.length} bed(s) awaiting readiness check`}
           </div>
           <p className="small mb-1">
             Ward: <strong>{createdBanner.wardType} · {createdBanner.wardName}</strong>
@@ -378,16 +377,15 @@ function AddBedsPanel({ hospitalCode, wards = [], isLoadingWards = false, onBeds
 
               {keyRotatedNotice && (
                 <p className="small text-primary mb-0 mt-3" role="status" aria-live="polite">
-                  Changed ward or quantity after an error — generated a new
-                  retry key so this is treated as a fresh batch request.
+                  Ward or quantity changed — started a fresh request.
                 </p>
               )}
 
               <div className="d-flex flex-wrap align-items-center justify-content-between gap-3 mt-4 pt-3 border-top">
                 <div className="small text-secondary">
-                  Safe retry key:{' '}
+                  Request reference:{' '}
                   <code className="badge bg-light text-secondary border fw-normal font-monospace text-wrap text-break">
-                    {idempotencyKey}
+                    {idempotencyKey.slice(0, 8)}
                   </code>
                 </div>
 
@@ -405,7 +403,7 @@ function AddBedsPanel({ hospitalCode, wards = [], isLoadingWards = false, onBeds
                     className="btn btn-primary fw-semibold"
                     disabled={busy}
                   >
-                    {isSubmitting ? 'Creating...' : 'Create Pending Beds'}
+                    {isSubmitting ? 'Adding...' : 'Add Beds for Readiness Check'}
                   </button>
                 </div>
               </div>
@@ -418,7 +416,7 @@ function AddBedsPanel({ hospitalCode, wards = [], isLoadingWards = false, onBeds
         <div className="card border-info-subtle bg-info-subtle shadow-sm" role="status" aria-live="polite">
           <div className="card-body p-3 p-md-4">
             <h2 className="h6 fw-bold text-info-emphasis mb-2">
-              Dry-Run Preview — No beds created yet
+              Preview — No beds added yet
             </h2>
             <p className="small text-dark mb-2">
               Proposed sequential bed numbers for{' '}

@@ -10,6 +10,7 @@ import {
   selectQueue,
   updateTokenThunk,
 } from '../store/opdSlice.js'
+import { formatOpdStatusLabel, formatRoleLabel } from '../utils/healthcareLabels.js'
 
 const QUEUE_MANAGE_ROLES = new Set([
   'TRIAGE_NURSE',
@@ -45,11 +46,11 @@ const STATUS_META = {
     badgeClass: 'bg-primary-subtle text-primary-emphasis border-primary-subtle',
   },
   TEMPORARILY_UNAVAILABLE: {
-    label: 'Temporarily Unavailable',
+    label: formatOpdStatusLabel('TEMPORARILY_UNAVAILABLE'),
     badgeClass: 'bg-warning-subtle text-warning-emphasis border-warning-subtle',
   },
   IN_CONSULTATION: {
-    label: 'In Consultation',
+    label: formatOpdStatusLabel('IN_CONSULTATION'),
     badgeClass: 'bg-success-subtle text-success-emphasis border-success-subtle',
   },
   COMPLETED: {
@@ -116,7 +117,7 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
       <section className="card border-0 shadow-sm p-4" role="status">
         <h2 className="h5 fw-bold text-dark mb-1">OPD Queue Access</h2>
         <p className="text-secondary small mb-0">
-          Your role ({userRole || 'Staff'}) does not have permission to view or
+          Your role ({formatRoleLabel(userRole)}) does not have permission to view or
           manage OPD queues. Contact your hospital administrator if you need
           access.
         </p>
@@ -194,11 +195,11 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
       <div className="d-flex flex-column flex-md-row align-items-md-end justify-content-between gap-2 mb-3">
         <div>
           <h1 id="opd-panel-heading" className="h4 fw-bold text-dark mb-1">
-            OPD Queue Management &mdash; {hospitalCode}
+            OPD Queue — {hospitalCode}
           </h1>
           <p className="text-secondary small mb-0">
-            Issue anonymous queue tokens, escalate emergencies, and call next
-            patients with PostgreSQL row-level locking.
+            Issue anonymous queue tokens, prioritize emergencies, and call the
+            next patient.
           </p>
         </div>
 
@@ -358,7 +359,7 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
                     htmlFor="opd-patient-ref"
                     className="form-label small fw-semibold text-dark mb-1"
                   >
-                    Patient Reference (Zero PII)
+                    Patient Reference (anonymous)
                   </label>
                   <input
                     id="opd-patient-ref"

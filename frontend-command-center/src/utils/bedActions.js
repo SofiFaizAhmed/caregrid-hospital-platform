@@ -1,3 +1,5 @@
+import { formatBedStatusLabel } from './healthcareLabels.js'
+
 export const BED_MANAGEMENT_ROLES = new Set([
   'TRIAGE_NURSE',
   'DOCTOR',
@@ -8,31 +10,31 @@ export const BED_READY_ROLES = new Set(['TRIAGE_NURSE', 'HOSPITAL_ADMIN'])
 
 export const BED_STATUS_META = {
   AVAILABLE: {
-    label: 'Available',
+    label: formatBedStatusLabel('AVAILABLE'),
     badgeClass:
       'bg-success-subtle text-success-emphasis border border-success-subtle',
     dotClass: 'bg-success',
   },
   HELD: {
-    label: 'Held',
+    label: formatBedStatusLabel('HELD'),
     badgeClass:
       'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
     dotClass: 'bg-warning',
   },
   OCCUPIED: {
-    label: 'Occupied',
+    label: formatBedStatusLabel('OCCUPIED'),
     badgeClass:
       'bg-danger-subtle text-danger-emphasis border border-danger-subtle',
     dotClass: 'bg-danger',
   },
   CLEANING: {
-    label: 'Cleaning',
+    label: formatBedStatusLabel('CLEANING'),
     badgeClass:
       'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
     dotClass: 'bg-secondary',
   },
   PENDING_CHECK: {
-    label: 'Pending Check',
+    label: formatBedStatusLabel('PENDING_CHECK'),
     badgeClass:
       'bg-info-subtle text-info-emphasis border border-info-subtle',
     dotClass: 'bg-info',

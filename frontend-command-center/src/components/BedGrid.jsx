@@ -9,17 +9,12 @@ import {
   getBedActionPermissions,
   getBedStatusMeta,
 } from '../utils/bedActions.js'
+import {
+  BED_STATUS_FILTER_PILLS,
+  BED_WARD_FILTER_OPTIONS,
+  filterBeds,
+} from '../utils/bedFilters.js'
 import AdmissionModal from './AdmissionModal.jsx'
-
-const WARD_OPTIONS = ['ALL', 'ICU', 'HDU', 'GENERAL']
-const STATUS_OPTIONS = [
-  'ALL',
-  'AVAILABLE',
-  'HELD',
-  'OCCUPIED',
-  'CLEANING',
-  'PENDING_CHECK',
-]
 
 function formatTimestamp(isoString) {
   if (!isoString) {
@@ -130,26 +125,15 @@ function BedGrid({
     [capacitySummary, kpis, pendingCheckCount]
   )
 
-  const filteredBeds = useMemo(() => {
-    const needle = searchQuery.trim().toLowerCase()
-
-    return beds.filter((bed) => {
-      if (wardFilter !== 'ALL' && bed.wardType !== wardFilter) {
-        return false
-      }
-      if (statusFilter !== 'ALL' && bed.status !== statusFilter) {
-        return false
-      }
-      if (needle) {
-        const matchesNumber = bed.bedNumber.toLowerCase().includes(needle)
-        const matchesWard = bed.wardName.toLowerCase().includes(needle)
-        if (!matchesNumber && !matchesWard) {
-          return false
-        }
-      }
-      return true
-    })
-  }, [beds, wardFilter, statusFilter, searchQuery])
+  const filteredBeds = useMemo(
+    () =>
+      filterBeds(beds, {
+        wardFilter,
+        statusFilter,
+        searchQuery,
+      }),
+    [beds, wardFilter, statusFilter, searchQuery]
+  )
 
   const hasActiveFilters =
     wardFilter !== 'ALL' || statusFilter !== 'ALL' || searchQuery.trim() !== ''
@@ -244,14 +228,14 @@ function BedGrid({
 
   return (
     <div aria-busy={isRefreshing}>
-      <div className="d-flex flex-column flex-md-row align-items-md-end justify-content-between gap-3 mb-4">
+      <div className="d-flex flex-column flex-md-row align-items-md-end justify-content-between gap-2 mb-3">
         <div>
-          <h1 className="h3 fw-bold text-dark mb-1">
-            Hospital Bed Grid — {hospitalCode}
+          <h1 className="h4 fw-bold text-dark mb-1">
+            Hospital Beds — {hospitalCode}
           </h1>
           <p className="text-secondary small mb-0">
-            Live bed state from PostgreSQL with atomic 15-minute holds and
-            idempotent patient admissions.
+            Live bed availability, 15-minute reservations, and patient
+            admissions.
           </p>
         </div>
 
@@ -298,15 +282,15 @@ function BedGrid({
         </div>
       )}
 
-      {/* Separated Capacity KPI Cards */}
-      <section aria-label="Capacity breakdown" className="row g-3 mb-3">
+      {/* Separated Capacity KPI Cards (compact 2x2 on mobile) */}
+      <section aria-label="Capacity breakdown" className="row g-2 g-md-3 mb-3">
         <div className="col-6 col-lg-3">
           <div className="card border-0 shadow-sm h-100">
-            <div className="card-body py-3">
+            <div className="card-body py-2 px-3 py-md-3">
               <div className="text-secondary small fw-medium">
                 Physical Capacity
               </div>
-              <div className="h3 fw-bold text-dark mb-0">
+              <div className="h4 h3-md fw-bold text-dark mb-0">
                 {formattedCapacity.physicalCapacity}
               </div>
               <div className="text-secondary small">All registered beds</div>
@@ -315,26 +299,26 @@ function BedGrid({
         </div>
         <div className="col-6 col-lg-3">
           <div className="card border-0 shadow-sm h-100">
-            <div className="card-body py-3">
+            <div className="card-body py-2 px-3 py-md-3">
               <div className="text-primary small fw-medium">
                 Operational Capacity
               </div>
-              <div className="h3 fw-bold text-primary mb-0">
+              <div className="h4 h3-md fw-bold text-primary mb-0">
                 {formattedCapacity.operationalCapacity}
               </div>
               <div className="text-secondary small">
-                Excludes pending checks
+                Excludes awaiting check
               </div>
             </div>
           </div>
         </div>
         <div className="col-6 col-lg-3">
           <div className="card border-0 shadow-sm h-100">
-            <div className="card-body py-3">
+            <div className="card-body py-2 px-3 py-md-3">
               <div className="text-success small fw-medium">
                 Available Ready
               </div>
-              <div className="h3 fw-bold text-success mb-0">
+              <div className="h4 h3-md fw-bold text-success mb-0">
                 {formattedCapacity.availableCount}
               </div>
               <div className="text-secondary small">Verified for patients</div>
@@ -343,65 +327,31 @@ function BedGrid({
         </div>
         <div className="col-6 col-lg-3">
           <div className="card border-0 shadow-sm h-100">
-            <div className="card-body py-3">
+            <div className="card-body py-2 px-3 py-md-3">
               <div className="text-info-emphasis small fw-medium">
-                Pending Checks
+                Awaiting Check
               </div>
-              <div className="h3 fw-bold text-info-emphasis mb-0">
+              <div className="h4 h3-md fw-bold text-info-emphasis mb-0">
                 {formattedCapacity.pendingCount}
               </div>
               <div className="text-secondary small">
-                Hidden from public feed
+                Hidden from public view
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* Live Status Counts */}
-      <section aria-label="Bed status totals" className="row g-2 mb-4">
-        <div className="col-6 col-sm-4 col-lg">
-          <div className="bg-white border rounded-2 px-3 py-2 d-flex justify-content-between align-items-center small">
-            <span className="text-success fw-medium">Available</span>
-            <strong className="text-success">{kpis.available}</strong>
-          </div>
-        </div>
-        <div className="col-6 col-sm-4 col-lg">
-          <div className="bg-white border rounded-2 px-3 py-2 d-flex justify-content-between align-items-center small">
-            <span className="text-warning-emphasis fw-medium">Held</span>
-            <strong className="text-warning-emphasis">{kpis.held}</strong>
-          </div>
-        </div>
-        <div className="col-6 col-sm-4 col-lg">
-          <div className="bg-white border rounded-2 px-3 py-2 d-flex justify-content-between align-items-center small">
-            <span className="text-danger fw-medium">Occupied</span>
-            <strong className="text-danger">{kpis.occupied}</strong>
-          </div>
-        </div>
-        <div className="col-6 col-sm-6 col-lg">
-          <div className="bg-white border rounded-2 px-3 py-2 d-flex justify-content-between align-items-center small">
-            <span className="text-secondary fw-medium">Cleaning</span>
-            <strong className="text-secondary">{kpis.cleaning}</strong>
-          </div>
-        </div>
-        <div className="col-12 col-sm-6 col-lg">
-          <div className="bg-white border rounded-2 px-3 py-2 d-flex justify-content-between align-items-center small">
-            <span className="text-info-emphasis fw-medium">Pending Check</span>
-            <strong className="text-info-emphasis">{kpis.pending}</strong>
-          </div>
-        </div>
-      </section>
-
-      {/* Filter Bar */}
+      {/* Filter Bar with Ward Selector, Bed Search & Status Filter Pills */}
       <section
-        className="card border-0 shadow-sm mb-4"
+        className="card border-0 shadow-sm mb-3"
         aria-label="Filter hospital beds"
       >
-        <div className="card-body">
-          <div className="row g-3 align-items-end">
-            <div className="col-12 col-sm-6 col-lg-3">
-              <label htmlFor="ward-type-filter" className="form-label small fw-medium">
-                Ward Type
+        <div className="card-body p-3">
+          <div className="row g-2 align-items-end mb-3">
+            <div className="col-6 col-md-4 col-lg-3">
+              <label htmlFor="ward-type-filter" className="form-label small fw-medium mb-1">
+                Ward
               </label>
               <select
                 id="ward-type-filter"
@@ -409,35 +359,17 @@ function BedGrid({
                 value={wardFilter}
                 onChange={(event) => setWardFilter(event.target.value)}
               >
-                {WARD_OPTIONS.map((option) => (
-                  <option key={option} value={option}>
-                    {option === 'ALL' ? 'All Wards' : option}
+                {BED_WARD_FILTER_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
                   </option>
                 ))}
               </select>
             </div>
 
-            <div className="col-12 col-sm-6 col-lg-3">
-              <label htmlFor="bed-status-filter" className="form-label small fw-medium">
-                Bed Status
-              </label>
-              <select
-                id="bed-status-filter"
-                className="form-select form-select-sm"
-                value={statusFilter}
-                onChange={(event) => setStatusFilter(event.target.value)}
-              >
-                {STATUS_OPTIONS.map((option) => (
-                  <option key={option} value={option}>
-                    {option === 'ALL' ? 'All Statuses' : option}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="col-12 col-sm-8 col-lg-4">
-              <label htmlFor="bed-search-input" className="form-label small fw-medium">
-                Search Bed Number or Ward
+            <div className="col-6 col-md-5 col-lg-6">
+              <label htmlFor="bed-search-input" className="form-label small fw-medium mb-1">
+                Search bed code
               </label>
               <input
                 id="bed-search-input"
@@ -449,7 +381,7 @@ function BedGrid({
               />
             </div>
 
-            <div className="col-12 col-sm-4 col-lg-2 d-grid">
+            <div className="col-12 col-md-3 d-grid">
               <button
                 type="button"
                 className="btn btn-sm btn-outline-secondary"
@@ -459,6 +391,44 @@ function BedGrid({
                 Reset Filters
               </button>
             </div>
+          </div>
+
+          <div
+            className="d-flex flex-wrap gap-2"
+            role="group"
+            aria-label="Filter beds by status"
+          >
+            {BED_STATUS_FILTER_PILLS.map((pill) => {
+              const count =
+                pill.value === 'ALL'
+                  ? kpis.total
+                  : pill.value === 'AVAILABLE'
+                    ? kpis.available
+                    : pill.value === 'OCCUPIED'
+                      ? kpis.occupied
+                      : pill.value === 'HELD'
+                        ? kpis.held
+                        : pill.value === 'PENDING_CHECK'
+                          ? kpis.pending
+                          : kpis.cleaning
+              const isSelected = statusFilter === pill.value
+              return (
+                <button
+                  key={pill.value}
+                  type="button"
+                  className={`btn btn-sm rounded-pill fw-medium ${
+                    isSelected ? 'btn-primary' : 'btn-outline-secondary'
+                  }`}
+                  aria-pressed={isSelected}
+                  onClick={() => setStatusFilter(pill.value)}
+                >
+                  {pill.label}{' '}
+                  <span className={isSelected ? 'text-white-50' : 'text-secondary'}>
+                    ({count})
+                  </span>
+                </button>
+              )
+            })}
           </div>
         </div>
       </section>

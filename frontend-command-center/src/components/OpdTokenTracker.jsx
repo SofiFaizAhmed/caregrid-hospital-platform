@@ -439,7 +439,7 @@ function OpdTokenTracker() {
                     </span>
                     {formattedLastChecked && (
                       <span className="small text-secondary">
-                        Last checked (API):{' '}
+                        Last checked:{' '}
                         <strong className="text-dark">
                           {formattedLastChecked}
                         </strong>
