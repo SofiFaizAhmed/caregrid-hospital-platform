@@ -43,6 +43,8 @@ from core.services import (
     issue_opd_token,
     record_audit_event,
     release_bed_hold,
+    update_hospital_profile,
+    update_opd_queue,
     update_opd_token,
 )
 from core.views import PublicTokenLookupThrottle, SignupRateThrottle
@@ -4541,3 +4543,298 @@ class BulkBedAdditionConcurrencyTests(TransactionTestCase):
         self.assertEqual(BedAdditionBatch.objects.count(), 1)
         self.assertEqual(AuditEvent.objects.filter(action=AuditEvent.Action.BEDS_ADDED).count(), 1)
         self.assertEqual(Bed.objects.filter(status=Bed.BedStatus.PENDING_CHECK).count(), 2)
+
+
+class HospitalProfileAndDepartmentManagementTests(TestCase):
+    def setUp(self):
+        call_command('seed_caregrid')
+        self.password = 'CareGrid-Test-Pass-2026!'
+        user_model = get_user_model()
+
+        self.hosp1 = Hospital.objects.get(code='hosp-001')
+        self.hosp2 = Hospital.objects.get(code='hosp-002')
+        self.gen_queue = OpdQueue.objects.get(hospital=self.hosp1, code='GEN-OPD')
+        self.card_queue = OpdQueue.objects.get(hospital=self.hosp1, code='CARD-OPD')
+        self.hosp2_queue = OpdQueue.objects.get(hospital=self.hosp2, code='GEN-OPD')
+
+        def make_staff(username, role, hospital):
+            u = user_model.objects.create_user(username=username, password=self.password)
+            StaffProfile.objects.create(user=u, role=role, hospital=hospital)
+            return u
+
+        self.admin_hosp1 = make_staff('admin_h1_3c', StaffProfile.Role.HOSPITAL_ADMIN, self.hosp1)
+        self.admin_hosp2 = make_staff('admin_h2_3c', StaffProfile.Role.HOSPITAL_ADMIN, self.hosp2)
+        self.nurse_hosp1 = make_staff('nurse_h1_3c', StaffProfile.Role.TRIAGE_NURSE, self.hosp1)
+        self.doctor_hosp1 = make_staff('doctor_h1_3c', StaffProfile.Role.DOCTOR, self.hosp1)
+        self.pharm_hosp1 = make_staff('pharm_h1_3c', StaffProfile.Role.PHARMACY_MANAGER, self.hosp1)
+        self.city_auth = make_staff('city_3c', StaffProfile.Role.CITY_AUTHORITY, None)
+        self.public_user = user_model.objects.create_user(username='pub_3c', password=self.password)
+        PublicUserProfile.objects.create(user=self.public_user, saved_city='New Delhi')
+
+        self.profile_url = reverse('hospital-profile', args=['hosp-001'])
+        self.gen_queue_url = reverse('hospital-opd-queue-update', args=['hosp-001', self.gen_queue.id])
+        self.card_queue_url = reverse('hospital-opd-queue-update', args=['hosp-001', self.card_queue.id])
+
+    def _auth(self, user):
+        token = str(AccessToken.for_user(user))
+        return {'HTTP_AUTHORIZATION': f'Bearer {token}'}
+
+    def test_rbac_restricts_profile_and_queue_updates_to_same_hospital_admin(self):
+        forbidden = (
+            self.admin_hosp2,
+            self.nurse_hosp1,
+            self.doctor_hosp1,
+            self.pharm_hosp1,
+            self.city_auth,
+            self.public_user,
+        )
+        for user in forbidden:
+            self.assertEqual(
+                self.client.get(self.profile_url, **self._auth(user)).status_code,
+                403,
+                f'Expected GET profile 403 for {user.username}',
+            )
+            self.assertEqual(
+                self.client.patch(
+                    self.profile_url,
+                    {'name': 'Unauthorized Name'},
+                    content_type='application/json',
+                    **self._auth(user),
+                ).status_code,
+                403,
+                f'Expected PATCH profile 403 for {user.username}',
+            )
+            self.assertEqual(
+                self.client.patch(
+                    self.gen_queue_url,
+                    {'name': 'Unauthorized Dept'},
+                    content_type='application/json',
+                    **self._auth(user),
+                ).status_code,
+                403,
+                f'Expected PATCH queue 403 for {user.username}',
+            )
+
+        # Cross-hospital queue_id under own hospital URL -> 403 + ACCESS_DENIED audit.
+        cross_url = reverse('hospital-opd-queue-update', args=['hosp-001', self.hosp2_queue.id])
+        before_denied = AuditEvent.objects.filter(
+            action=AuditEvent.Action.ACCESS_DENIED,
+            reason_code='HOSPITAL_SCOPE_DENIED',
+        ).count()
+        cross_res = self.client.patch(
+            cross_url,
+            {'name': 'Tampered Queue'},
+            content_type='application/json',
+            **self._auth(self.admin_hosp1),
+        )
+        self.assertEqual(cross_res.status_code, 403)
+        self.assertEqual(
+            AuditEvent.objects.filter(
+                action=AuditEvent.Action.ACCESS_DENIED,
+                reason_code='HOSPITAL_SCOPE_DENIED',
+            ).count(),
+            before_denied + 1,
+        )
+
+    def test_hospital_profile_update_propagates_to_public_city_endpoints_and_audits(self):
+        get_res = self.client.get(self.profile_url, **self._auth(self.admin_hosp1))
+        self.assertEqual(get_res.status_code, 200)
+        self.assertEqual(get_res.json()['code'], 'hosp-001')
+
+        # Reject protected/unexpected fields with 400.
+        for bad_payload in (
+            {'code': 'hosp-hacked'},
+            {'isActive': False},
+            {'is_active': False},
+            {'publicStatusPaused': True},
+            {'public_status_paused': True},
+            {'id': '00000000-0000-0000-0000-000000000000'},
+            {'city': '   '},
+            {'avgOpdWaitMins': True},
+            {},
+        ):
+            res = self.client.patch(
+                self.profile_url,
+                bad_payload,
+                content_type='application/json',
+                **self._auth(self.admin_hosp1),
+            )
+            self.assertEqual(res.status_code, 400, f'Expected 400 for {bad_payload!r}')
+
+        patch_res = self.client.patch(
+            self.profile_url,
+            {
+                'name': '  City General Central  ',
+                'area': '  Midtown District  ',
+                'city': '  Navi   Mumbai  ',
+                'emergencyPhone': '+91-22-4000-1001',
+                'avgOpdWaitMins': 25,
+            },
+            content_type='application/json',
+            **self._auth(self.admin_hosp1),
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        data = patch_res.json()
+        self.assertEqual(data['name'], 'City General Central')
+        self.assertEqual(data['area'], 'Midtown District')
+        self.assertEqual(data['city'], 'Navi Mumbai')
+        self.assertEqual(data['emergencyPhone'], '+91-22-4000-1001')
+        self.assertEqual(data['avgOpdWaitMins'], 25)
+
+        # Public cities & city-availability (still 1 query!) reflect the update.
+        cities_res = self.client.get(reverse('public-cities'))
+        self.assertEqual(cities_res.status_code, 200)
+        self.assertIn('Navi Mumbai', cities_res.json()['cities'])
+
+        with self.assertNumQueries(1):
+            avail_res = self.client.get(f"{reverse('city-availability')}?city=Navi%20Mumbai")
+        self.assertEqual(avail_res.status_code, 200)
+        hospitals = avail_res.json()['hospitals']
+        self.assertEqual(len(hospitals), 1)
+        self.assertEqual(hospitals[0]['id'], 'hosp-001')
+        self.assertEqual(hospitals[0]['name'], 'City General Central')
+        self.assertEqual(hospitals[0]['area'], 'Midtown District')
+
+        # Audit event stores field names only (zero raw values).
+        event = AuditEvent.objects.get(action=AuditEvent.Action.HOSPITAL_PROFILE_UPDATED)
+        self.assertEqual(event.actor_id, self.admin_hosp1.id)
+        self.assertEqual(event.hospital_id, self.hosp1.id)
+        self.assertEqual(
+            event.metadata,
+            {'changedFields': ['area', 'avgOpdWaitMins', 'city', 'emergencyPhone', 'name']},
+        )
+
+        # No-op patch writes zero extra audit rows.
+        noop_res = self.client.patch(
+            self.profile_url,
+            {'city': 'Navi Mumbai'},
+            content_type='application/json',
+            **self._auth(self.admin_hosp1),
+        )
+        self.assertEqual(noop_res.status_code, 200)
+        self.assertEqual(
+            AuditEvent.objects.filter(action=AuditEvent.Action.HOSPITAL_PROFILE_UPDATED).count(),
+            1,
+        )
+
+    def test_department_rename_deactivation_guards_and_reactivation(self):
+        # Reject protected/unexpected fields on queue PATCH.
+        for bad_payload in (
+            {'code': 'NEW-OPD'},
+            {'hospital': str(self.hosp2.id)},
+            {'last_token_seq': 99},
+            {'isActive': 'false'},
+            {'name': '   '},
+            {'name': 'Cardio A', 'department': 'Cardio B'},
+            {},
+        ):
+            res = self.client.patch(
+                self.gen_queue_url,
+                bad_payload,
+                content_type='application/json',
+                **self._auth(self.admin_hosp1),
+            )
+            self.assertEqual(res.status_code, 400, f'Expected 400 for {bad_payload!r}')
+
+        # Renaming GEN-OPD preserves existing tokens.
+        before_token_count = OpdToken.objects.filter(queue=self.gen_queue).count()
+        rename_res = self.client.patch(
+            self.gen_queue_url,
+            {'department': 'Internal Medicine OPD'},
+            content_type='application/json',
+            **self._auth(self.admin_hosp1),
+        )
+        self.assertEqual(rename_res.status_code, 200)
+        self.assertEqual(rename_res.json()['name'], 'Internal Medicine OPD')
+        self.assertEqual(OpdToken.objects.filter(queue=self.gen_queue).count(), before_token_count)
+
+        # GEN-OPD has unresolved tokens for today (UTC) -> deactivation blocked (409).
+        block_res = self.client.patch(
+            self.gen_queue_url,
+            {'isActive': False},
+            content_type='application/json',
+            **self._auth(self.admin_hosp1),
+        )
+        self.assertEqual(block_res.status_code, 409)
+        self.assertIn('unresolved token', block_res.json()['detail'].lower())
+        self.gen_queue.refresh_from_db()
+        self.assertTrue(self.gen_queue.is_active)
+
+        # Create a clean queue with ONLY a prior-day unresolved token + today COMPLETED token.
+        test_queue = OpdQueue.objects.create(
+            hospital=self.hosp1,
+            code='DERM-OPD',
+            name='Dermatology OPD',
+            is_active=True,
+        )
+        yesterday = timezone.now().date() - timedelta(days=1)
+        today = timezone.now().date()
+        OpdToken.objects.create(
+            queue=test_queue,
+            service_date=yesterday,
+            sequence_number=1,
+            display_number='DERM-001',
+            patient_reference='PAT-YEST-3C',
+            status=OpdToken.Status.WAITING,
+        )
+        OpdToken.objects.create(
+            queue=test_queue,
+            service_date=today,
+            sequence_number=1,
+            display_number='DERM-001',
+            patient_reference='PAT-DONE-3C',
+            status=OpdToken.Status.COMPLETED,
+        )
+        derm_url = reverse('hospital-opd-queue-update', args=['hosp-001', test_queue.id])
+
+        deactivate_res = self.client.patch(
+            derm_url,
+            {'isActive': False},
+            content_type='application/json',
+            **self._auth(self.admin_hosp1),
+        )
+        self.assertEqual(deactivate_res.status_code, 200)
+        self.assertIs(deactivate_res.json()['isActive'], False)
+        # Historical tokens preserved untouched.
+        self.assertEqual(OpdToken.objects.filter(queue=test_queue).count(), 2)
+
+        # Reactivating succeeds and preserves historical tokens.
+        reactivate_res = self.client.patch(
+            derm_url,
+            {'isActive': True},
+            content_type='application/json',
+            **self._auth(self.admin_hosp1),
+        )
+        self.assertEqual(reactivate_res.status_code, 200)
+        self.assertIs(reactivate_res.json()['isActive'], True)
+        self.assertEqual(OpdToken.objects.filter(queue=test_queue).count(), 2)
+        self.assertEqual(
+            AuditEvent.objects.filter(action=AuditEvent.Action.OPD_QUEUE_UPDATED).count(),
+            3,
+        )
+
+    def test_profile_and_queue_updates_fail_closed_when_audit_fails(self):
+        original_name = self.hosp1.name
+        with patch('core.models.AuditEvent.objects.create', side_effect=DatabaseError('audit fail')):
+            with self.assertRaises(DatabaseError):
+                update_hospital_profile(
+                    'hosp-001',
+                    payload={'name': 'Should Rollback'},
+                    user=self.admin_hosp1,
+                    profile=self.admin_hosp1.staff_profile,
+                )
+        self.hosp1.refresh_from_db()
+        self.assertEqual(self.hosp1.name, original_name)
+
+        original_queue_name = self.card_queue.name
+        with patch('core.models.AuditEvent.objects.create', side_effect=DatabaseError('audit fail')):
+            with self.assertRaises(DatabaseError):
+                update_opd_queue(
+                    'hosp-001',
+                    self.card_queue.id,
+                    payload={'name': 'Should Rollback Dept'},
+                    user=self.admin_hosp1,
+                    profile=self.admin_hosp1.staff_profile,
+                )
+        self.card_queue.refresh_from_db()
+        self.assertEqual(self.card_queue.name, original_queue_name)

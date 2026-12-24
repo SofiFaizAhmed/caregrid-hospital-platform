@@ -46,6 +46,7 @@ from .services import (
     format_utc_iso,
     get_city_availability_payload,
     get_hospital_beds_payload,
+    get_hospital_profile,
     get_public_cities,
     get_public_token_status,
     hold_bed,
@@ -59,6 +60,8 @@ from .services import (
     resolve_user_access_profile,
     set_hospital_public_visibility,
     signup_public_user,
+    update_hospital_profile,
+    update_opd_queue,
     update_opd_token,
 )
 
@@ -777,6 +780,68 @@ def update_opd_token_view(request, token_id):
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
 
     return Response(token_payload, status=status.HTTP_200_OK)
+
+
+@api_view(['GET', 'PATCH'])
+@permission_classes([IsAuthenticated, HasHospitalScope, IsHospitalAdminForHospital])
+def hospital_profile_view(request, hospital_code):
+    """Read or update allowlisted profile fields for a hospital (HOSPITAL_ADMIN only)."""
+    if request.method == 'GET':
+        try:
+            payload = get_hospital_profile(hospital_code)
+        except BedNotFoundError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        return Response(payload, status=status.HTTP_200_OK)
+
+    profile = get_staff_profile(request.user)
+    try:
+        payload = update_hospital_profile(
+            hospital_code,
+            payload=request.data,
+            user=request.user,
+            profile=profile,
+            request_meta=_request_meta(request),
+        )
+    except BadRequestError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except BedNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except BedPermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='HOSPITAL', target_id=hospital_code
+        )
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+
+    return Response(payload, status=status.HTTP_200_OK)
+
+
+@api_view(['PATCH'])
+@permission_classes([IsAuthenticated, HasHospitalScope, IsHospitalAdminForHospital])
+def update_opd_queue_view(request, hospital_code, queue_id):
+    """Rename or safely activate/deactivate an OPD queue (HOSPITAL_ADMIN only)."""
+    profile = get_staff_profile(request.user)
+    try:
+        queue_payload = update_opd_queue(
+            hospital_code,
+            queue_id,
+            payload=request.data,
+            user=request.user,
+            profile=profile,
+            request_meta=_request_meta(request),
+        )
+    except QueueValidationError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except QueueNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except QueuePermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='OPD_QUEUE', target_id=queue_id
+        )
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except QueueConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+    return Response(queue_payload, status=status.HTTP_200_OK)
 
 
 @api_view(['GET'])

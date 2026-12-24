@@ -14,6 +14,7 @@ from .views import (
     hospital_audit_events,
     hospital_beds,
     hospital_opd_queues,
+    hospital_profile_view,
     hospital_public_visibility_view,
     mark_bed_ready_view,
     public_cities,
@@ -21,6 +22,7 @@ from .views import (
     queue_tokens_view,
     release_bed_hold_view,
     signup_view,
+    update_opd_queue_view,
     update_opd_token_view,
 )
 
@@ -61,9 +63,19 @@ urlpatterns = [
     ),
     path('admissions', create_admission_view, name='create-admission'),
     path(
+        'hospitals/<str:hospital_code>/profile',
+        hospital_profile_view,
+        name='hospital-profile',
+    ),
+    path(
         'hospitals/<str:hospital_code>/opd-queues',
         hospital_opd_queues,
         name='hospital-opd-queues',
+    ),
+    path(
+        'hospitals/<str:hospital_code>/opd-queues/<uuid:queue_id>',
+        update_opd_queue_view,
+        name='hospital-opd-queue-update',
     ),
     path(
         'opd-queues/<uuid:queue_id>/tokens',

@@ -449,6 +449,8 @@ class AuditEvent(models.Model):
         ADMIN_RECORD_DELETED = 'ADMIN_RECORD_DELETED', 'Admin Record Deleted'
         USER_SIGNED_UP = 'USER_SIGNED_UP', 'User Signed Up'
         BEDS_ADDED = 'BEDS_ADDED', 'Beds Added'
+        HOSPITAL_PROFILE_UPDATED = 'HOSPITAL_PROFILE_UPDATED', 'Hospital Profile Updated'
+        OPD_QUEUE_UPDATED = 'OPD_QUEUE_UPDATED', 'OPD Queue Updated'
 
     class Outcome(models.TextChoices):
         SUCCESS = 'SUCCESS', 'Success'

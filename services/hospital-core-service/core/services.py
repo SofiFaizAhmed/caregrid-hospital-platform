@@ -57,6 +57,10 @@ AUDIT_METADATA_ALLOWLIST = frozenset({
     'admissionId',
     'replayed',
     'queueCode',
+    'queueId',
+    'department',
+    'isActive',
+    'unresolvedTokenCount',
     'displayNumber',
     'fromStatus',
     'toStatus',
@@ -107,6 +111,27 @@ ALLOWED_TOKEN_TRANSITIONS = {
     OpdToken.Status.COMPLETED: frozenset(),
     OpdToken.Status.CANCELLED: frozenset(),
 }
+
+UNRESOLVED_TOKEN_STATUSES = frozenset({
+    OpdToken.Status.WAITING,
+    OpdToken.Status.CALLED,
+    OpdToken.Status.TEMPORARILY_UNAVAILABLE,
+    OpdToken.Status.IN_CONSULTATION,
+})
+
+ALLOWED_HOSPITAL_PROFILE_FIELDS = frozenset({
+    'name',
+    'area',
+    'city',
+    'emergencyPhone',
+    'avgOpdWaitMins',
+})
+
+ALLOWED_QUEUE_UPDATE_FIELDS = frozenset({
+    'name',
+    'department',
+    'isActive',
+})
 
 CONSULTATION_STATUSES = frozenset({
     OpdToken.Status.IN_CONSULTATION,
@@ -761,6 +786,160 @@ def set_hospital_public_visibility(
             },
         )
         return hospital
+
+
+def _serialize_hospital_profile(hospital):
+    return {
+        'code': hospital.code,
+        'name': hospital.name,
+        'area': hospital.area,
+        'city': hospital.city,
+        'emergencyPhone': hospital.emergency_phone,
+        'avgOpdWaitMins': hospital.avg_opd_wait_mins,
+        'distanceKm': float(hospital.distance_km),
+        'isActive': hospital.is_active,
+        'publicStatusPaused': hospital.public_status_paused,
+        'publicPauseReason': hospital.public_pause_reason,
+        'publicPausedAt': format_utc_iso(hospital.public_paused_at),
+        'updatedAt': format_utc_iso(hospital.updated_at),
+    }
+
+
+def get_hospital_profile(hospital_code):
+    """Return profile metadata for an active hospital."""
+    hospital = Hospital.objects.filter(code=hospital_code, is_active=True).first()
+    if hospital is None:
+        raise BedNotFoundError('Active hospital not found.')
+    return _serialize_hospital_profile(hospital)
+
+
+def update_hospital_profile(
+    hospital_code,
+    *,
+    payload,
+    user,
+    profile,
+    request_meta=None,
+):
+    """Update strictly allowlisted hospital profile fields with fail-closed auditing."""
+    if (
+        profile is None
+        or profile.role != StaffProfile.Role.HOSPITAL_ADMIN
+        or profile.hospital_id is None
+        or profile.hospital.code != hospital_code
+    ):
+        raise BedPermissionError(
+            'Only a hospital administrator for this hospital can update its profile.',
+            reason_code='ROLE_NOT_AUTHORIZED',
+        )
+
+    if not isinstance(payload, dict) or not payload:
+        raise BadRequestError('Provide a JSON object with at least one editable profile field.')
+
+    unexpected_fields = sorted(set(payload.keys()) - ALLOWED_HOSPITAL_PROFILE_FIELDS)
+    if unexpected_fields:
+        raise BadRequestError(
+            'Unexpected or protected field(s): ' + ', '.join(unexpected_fields) + '.'
+        )
+
+    validated = {}
+    if 'name' in payload:
+        raw = payload['name']
+        if not isinstance(raw, str) or not raw.strip():
+            raise BadRequestError('name must be a non-empty string.')
+        cleaned = raw.strip()
+        if len(cleaned) > 200:
+            raise BadRequestError('name must be 200 characters or fewer.')
+        validated['name'] = cleaned
+
+    if 'area' in payload:
+        raw = payload['area']
+        if not isinstance(raw, str) or not raw.strip():
+            raise BadRequestError('area must be a non-empty string.')
+        cleaned = raw.strip()
+        if len(cleaned) > 120:
+            raise BadRequestError('area must be 120 characters or fewer.')
+        validated['area'] = cleaned
+
+    if 'city' in payload:
+        raw = payload['city']
+        if not isinstance(raw, str):
+            raise BadRequestError('city must be a non-empty string.')
+        cleaned = normalize_city_name(raw)
+        if not cleaned:
+            raise BadRequestError('city must be a non-empty string.')
+        if len(cleaned) > 120:
+            raise BadRequestError('city must be 120 characters or fewer.')
+        validated['city'] = cleaned
+
+    if 'emergencyPhone' in payload:
+        raw = payload['emergencyPhone']
+        if not isinstance(raw, str) or not raw.strip():
+            raise BadRequestError('emergencyPhone must be a non-empty string.')
+        cleaned = raw.strip()
+        if len(cleaned) > 32:
+            raise BadRequestError('emergencyPhone must be 32 characters or fewer.')
+        validated['emergency_phone'] = cleaned
+
+    if 'avgOpdWaitMins' in payload:
+        raw = payload['avgOpdWaitMins']
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0 or raw > 1440:
+            raise BadRequestError('avgOpdWaitMins must be an integer between 0 and 1440.')
+        validated['avg_opd_wait_mins'] = raw
+
+    meta = request_meta or {}
+    field_to_api_name = {
+        'name': 'name',
+        'area': 'area',
+        'city': 'city',
+        'emergency_phone': 'emergencyPhone',
+        'avg_opd_wait_mins': 'avgOpdWaitMins',
+    }
+
+    with transaction.atomic():
+        try:
+            hospital = Hospital.objects.select_for_update(of=('self',)).get(
+                code=hospital_code,
+                is_active=True,
+            )
+        except Hospital.DoesNotExist as exc:
+            raise BedNotFoundError('Active hospital not found.') from exc
+
+        if hospital.id != profile.hospital_id:
+            raise BedPermissionError(
+                'You do not have permission to update another hospital profile.',
+                reason_code='HOSPITAL_SCOPE_DENIED',
+                target_hospital=hospital,
+            )
+
+        changed_api_fields = []
+        update_fields = []
+        for model_field, next_value in validated.items():
+            if getattr(hospital, model_field) != next_value:
+                setattr(hospital, model_field, next_value)
+                update_fields.append(model_field)
+                changed_api_fields.append(field_to_api_name[model_field])
+
+        if not update_fields:
+            return _serialize_hospital_profile(hospital)
+
+        update_fields.append('updated_at')
+        hospital.save(update_fields=update_fields)
+        record_audit_event(
+            action=AuditEvent.Action.HOSPITAL_PROFILE_UPDATED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=hospital,
+            actor=user,
+            profile=profile,
+            target_type='HOSPITAL',
+            target_id=str(hospital.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'changedFields': sorted(changed_api_fields),
+            },
+        )
+        return _serialize_hospital_profile(hospital)
 
 
 def _assert_can_manage_beds(profile):
@@ -2034,6 +2213,159 @@ def create_opd_queue(hospital_code, *, code, name, user=None, profile, request_m
         'temporarilyUnavailableCount': 0,
         'currentCalledDisplayNumber': None,
     }
+
+
+def _serialize_queue_with_today_counts(queue, today):
+    counts = OpdToken.objects.filter(queue=queue, service_date=today).aggregate(
+        waiting_count=Count('id', filter=Q(status=OpdToken.Status.WAITING)),
+        called_count=Count('id', filter=Q(status=OpdToken.Status.CALLED)),
+        in_consultation_count=Count('id', filter=Q(status=OpdToken.Status.IN_CONSULTATION)),
+        temporarily_unavailable_count=Count(
+            'id', filter=Q(status=OpdToken.Status.TEMPORARILY_UNAVAILABLE)
+        ),
+    )
+    current_called = (
+        OpdToken.objects.filter(
+            queue=queue,
+            service_date=today,
+            status=OpdToken.Status.CALLED,
+        )
+        .order_by('-called_at', '-updated_at')
+        .values_list('display_number', flat=True)
+        .first()
+    )
+    return {
+        'id': str(queue.id),
+        'code': queue.code,
+        'name': queue.name,
+        'isActive': queue.is_active,
+        'waitingCount': counts['waiting_count'],
+        'calledCount': counts['called_count'],
+        'inConsultationCount': counts['in_consultation_count'],
+        'temporarilyUnavailableCount': counts['temporarily_unavailable_count'],
+        'currentCalledDisplayNumber': current_called,
+    }
+
+
+def update_opd_queue(
+    hospital_code,
+    queue_id,
+    *,
+    payload,
+    user,
+    profile,
+    request_meta=None,
+):
+    """Rename or safely activate/deactivate a hospital's OPD queue (HOSPITAL_ADMIN only).
+
+    Deactivation is blocked (409 Conflict) while today (UTC) has unresolved tokens.
+    """
+    _assert_can_manage_queue(profile)
+    if (
+        profile.role != StaffProfile.Role.HOSPITAL_ADMIN
+        or profile.hospital.code != hospital_code
+    ):
+        raise QueuePermissionError(
+            'Only a hospital administrator for this hospital can update OPD queues.',
+            reason_code='ROLE_NOT_AUTHORIZED',
+        )
+
+    if not isinstance(payload, dict) or not payload:
+        raise QueueValidationError(
+            'Provide a JSON object with at least one editable field (name, department, or isActive).'
+        )
+
+    unexpected_fields = sorted(set(payload.keys()) - ALLOWED_QUEUE_UPDATE_FIELDS)
+    if unexpected_fields:
+        raise QueueValidationError(
+            'Unexpected or protected field(s): ' + ', '.join(unexpected_fields) + '.'
+        )
+
+    next_name = None
+    has_name_field = 'name' in payload or 'department' in payload
+    if has_name_field:
+        raw_name = payload.get('name') if 'name' in payload else None
+        raw_dept = payload.get('department') if 'department' in payload else None
+        if 'name' in payload and (not isinstance(raw_name, str) or not raw_name.strip()):
+            raise QueueValidationError('name must be a non-empty string.')
+        if 'department' in payload and (not isinstance(raw_dept, str) or not raw_dept.strip()):
+            raise QueueValidationError('department must be a non-empty string.')
+        if 'name' in payload and 'department' in payload:
+            if raw_name.strip() != raw_dept.strip():
+                raise QueueValidationError('name and department must match when both are provided.')
+            next_name = raw_name.strip()
+        else:
+            next_name = (raw_name if 'name' in payload else raw_dept).strip()
+        if len(next_name) > 120:
+            raise QueueValidationError('department name must be 120 characters or fewer.')
+
+    next_is_active = None
+    if 'isActive' in payload:
+        if not isinstance(payload['isActive'], bool):
+            raise QueueValidationError('isActive must be a boolean (true or false).')
+        next_is_active = payload['isActive']
+
+    today = timezone.now().date()
+    meta = request_meta or {}
+
+    with transaction.atomic():
+        queue = _lock_queue_for_staff(queue_id, profile)
+        if queue.hospital.code != hospital_code:
+            raise QueuePermissionError(
+                'You do not have permission to update an OPD queue at another hospital.',
+                reason_code='HOSPITAL_SCOPE_DENIED',
+                target_hospital=queue.hospital,
+            )
+
+        changed_fields = []
+        update_fields = []
+
+        if next_name is not None and queue.name != next_name:
+            queue.name = next_name
+            update_fields.append('name')
+            changed_fields.append('name')
+
+        unresolved_count = 0
+        if next_is_active is not None and queue.is_active != next_is_active:
+            if not next_is_active:
+                unresolved_count = OpdToken.objects.filter(
+                    queue=queue,
+                    service_date=today,
+                    status__in=UNRESOLVED_TOKEN_STATUSES,
+                ).count()
+                if unresolved_count > 0:
+                    raise QueueConflictError(
+                        f'Cannot deactivate {queue.code}: {unresolved_count} unresolved token(s) remain for today ({today.isoformat()}).'
+                    )
+            queue.is_active = next_is_active
+            update_fields.append('is_active')
+            changed_fields.append('isActive')
+
+        if not update_fields:
+            return _serialize_queue_with_today_counts(queue, today)
+
+        update_fields.append('updated_at')
+        queue.save(update_fields=update_fields)
+        record_audit_event(
+            action=AuditEvent.Action.OPD_QUEUE_UPDATED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=queue.hospital,
+            actor=user,
+            profile=profile,
+            target_type='OPD_QUEUE',
+            target_id=str(queue.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'queueId': str(queue.id),
+                'queueCode': queue.code,
+                'department': queue.name,
+                'isActive': queue.is_active,
+                'unresolvedTokenCount': unresolved_count,
+                'changedFields': sorted(changed_fields),
+            },
+        )
+        return _serialize_queue_with_today_counts(queue, today)
 
 
 def list_queue_tokens(queue_id, *, profile, service_date=None):
