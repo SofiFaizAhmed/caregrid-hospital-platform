@@ -6,6 +6,7 @@ import BedGrid from '../components/BedGrid.jsx'
 import CityOverview from '../components/CityOverview.jsx'
 import HospitalSettingsPanel from '../components/HospitalSettingsPanel.jsx'
 import OpdQueuePanel from '../components/OpdQueuePanel.jsx'
+import StaffInvitationsPanel from '../components/StaffInvitationsPanel.jsx'
 import StaffNavbar from '../components/StaffNavbar.jsx'
 import { useIdleLock } from '../hooks/useIdleLock.js'
 import {
@@ -382,6 +383,10 @@ function DashboardPage() {
               >
                 <HospitalSettingsPanel
                   key={`${sessionId}-${hospitalCode}`}
+                  hospitalCode={hospitalCode}
+                />
+                <StaffInvitationsPanel
+                  key={`invites-${sessionId}-${hospitalCode}`}
                   hospitalCode={hospitalCode}
                 />
               </div>

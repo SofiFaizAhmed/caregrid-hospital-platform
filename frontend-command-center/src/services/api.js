@@ -1,3 +1,4 @@
+import { buildInviteRedemptionPayload } from '../utils/authPortal.js'
 import {
   canFetchCityAvailability,
   normalizeCityName,
@@ -964,6 +965,191 @@ export async function updateHospitalDepartment({
   if (!data || typeof data.id !== 'string' || typeof data.code !== 'string') {
     throw new ApiError(
       'Update department endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Step 1 of staff/admin invitation onboarding: request a 6-digit email
+ * ownership verification code (never returns the code in the response).
+ */
+export async function requestInvitationEmailVerification({
+  invitationCode,
+  email,
+  signal,
+}) {
+  const data = await requestJson('/api/core/auth/signup/invite/verify-email', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      invitationCode:
+        typeof invitationCode === 'string' ? invitationCode.trim() : '',
+      email: typeof email === 'string' ? email.trim().toLowerCase() : '',
+    }),
+    signal,
+  })
+
+  if (!data || typeof data.message !== 'string') {
+    throw new ApiError(
+      'Unable to send verification code right now. Please try again.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Step 2 of staff/admin invitation onboarding: redeem strictly with the
+ * 5 allowed fields (never sends role or hospitalCode).
+ */
+export async function redeemStaffInvitation({
+  invitationCode,
+  email,
+  verificationCode,
+  username,
+  password,
+  signal,
+}) {
+  const payload = buildInviteRedemptionPayload({
+    invitationCode,
+    email,
+    verificationCode,
+    username,
+    password,
+  })
+
+  const data = await requestJson('/api/core/auth/signup/invite', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+    signal,
+  })
+
+  if (!data || typeof data.username !== 'string') {
+    throw new ApiError(
+      'Unable to complete registration right now. Please try again.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * List masked staff invitations for a hospital (HOSPITAL_ADMIN only).
+ */
+export async function listHospitalInvitations({
+  hospitalCode,
+  accessToken,
+  signal,
+}) {
+  const encodedHospital = encodeURIComponent(hospitalCode)
+  const data = await requestJson(
+    `/api/core/hospitals/${encodedHospital}/invitations`,
+    {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal,
+    }
+  )
+
+  if (!data || !Array.isArray(data.invitations)) {
+    throw new ApiError(
+      'Unable to load hospital invitations right now.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Create a TRIAGE_NURSE or DOCTOR invitation (HOSPITAL_ADMIN only).
+ * Returns safe metadata plus one-time invitationCode.
+ */
+export async function createHospitalInvitation({
+  hospitalCode,
+  role,
+  intendedEmail,
+  expiresHours,
+  accessToken,
+  signal,
+}) {
+  const encodedHospital = encodeURIComponent(hospitalCode)
+  const data = await requestJson(
+    `/api/core/hospitals/${encodedHospital}/invitations`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        role,
+        intendedEmail:
+          typeof intendedEmail === 'string'
+            ? intendedEmail.trim().toLowerCase()
+            : '',
+        expiresHours: Number(expiresHours),
+      }),
+      signal,
+    }
+  )
+
+  if (
+    !data ||
+    typeof data.id !== 'string' ||
+    typeof data.invitationCode !== 'string'
+  ) {
+    throw new ApiError(
+      'Unable to create invitation right now.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Revoke an active hospital invitation (HOSPITAL_ADMIN only).
+ */
+export async function revokeHospitalInvitation({
+  hospitalCode,
+  invitationId,
+  accessToken,
+  signal,
+}) {
+  const encodedHospital = encodeURIComponent(hospitalCode)
+  const encodedInvitation = encodeURIComponent(invitationId)
+  const data = await requestJson(
+    `/api/core/hospitals/${encodedHospital}/invitations/${encodedInvitation}/revoke`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal,
+    }
+  )
+
+  if (!data || typeof data.id !== 'string') {
+    throw new ApiError(
+      'Unable to revoke invitation right now.',
       { status: 500, type: 'server' }
     )
   }

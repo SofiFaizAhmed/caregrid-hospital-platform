@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import * as authPortal from './authPortal.js'
 import {
   GUEST_LINKS,
+  buildInviteRedemptionPayload,
   buildLoginCredentialsPayload,
   createInitialPortalFormState,
   getAvailableModesForPortal,
@@ -64,8 +65,75 @@ describe('authPortal pure helpers', () => {
 
     const adminMeta = getPortalMeta('admin')
     assert.match(adminMeta.description, /City Health Authorities/i)
-    assert.match(adminMeta.inviteMessage, /authorized CareGrid approval/i)
+    assert.match(adminMeta.inviteMessage, /invitation/i)
     assert.doesNotMatch(adminMeta.inviteMessage, /server|endpoint|rbac|jwt/i)
+  })
+
+  it('builds strictly 5-field invitation redemption payloads without role or hospitalCode', () => {
+    const payload = buildInviteRedemptionPayload({
+      invitationCode: '  abc123code  ',
+      email: '  Nurse.One@CareGrid.DEMO ',
+      verificationCode: ' 654321 ',
+      username: '  new_nurse  ',
+      password: 'Strong-Password-9!',
+      role: 'HOSPITAL_ADMIN',
+      hospitalCode: 'hosp-002',
+    })
+    assert.deepEqual(payload, {
+      invitationCode: 'abc123code',
+      email: 'nurse.one@caregrid.demo',
+      verificationCode: '654321',
+      username: 'new_nurse',
+      password: 'Strong-Password-9!',
+    })
+    assert.equal('role' in payload, false)
+    assert.equal('hospitalCode' in payload, false)
+  })
+
+  it('clears invitation fields, Step 2 state, passwords, and errors on portal and mode switch', () => {
+    const dirtyInvite = {
+      ...createInitialPortalFormState({ portal: 'staff', mode: 'invite' }),
+      resetSeq: 3,
+      inviteStep: 2,
+      inviteCode: 'secret-invite-code',
+      inviteEmail: 'nurse@caregrid.demo',
+      inviteVerificationCode: '123456',
+      inviteUsername: 'pending_nurse',
+      invitePassword: 'typed-invite-password',
+      invitePasswordConfirm: 'typed-invite-password',
+      inviteError: 'Verification failed',
+      inviteNotice: 'Code sent',
+    }
+
+    const afterModeSwitch = resetFormForContextChange(dirtyInvite, {
+      nextPortal: 'staff',
+      nextMode: 'signin',
+    })
+    assert.equal(afterModeSwitch.inviteStep, 1)
+    assert.equal(afterModeSwitch.inviteCode, '')
+    assert.equal(afterModeSwitch.inviteEmail, '')
+    assert.equal(afterModeSwitch.inviteVerificationCode, '')
+    assert.equal(afterModeSwitch.inviteUsername, '')
+    assert.equal(afterModeSwitch.invitePassword, '')
+    assert.equal(afterModeSwitch.invitePasswordConfirm, '')
+    assert.equal(afterModeSwitch.inviteError, null)
+    assert.equal(afterModeSwitch.inviteNotice, null)
+    assert.equal(afterModeSwitch.resetSeq, 4)
+
+    const afterPortalSwitch = resetFormForContextChange(dirtyInvite, {
+      nextPortal: 'admin',
+      nextMode: 'signin',
+    })
+    assert.equal(afterPortalSwitch.inviteStep, 1)
+    assert.equal(afterPortalSwitch.inviteCode, '')
+    assert.equal(afterPortalSwitch.inviteEmail, '')
+    assert.equal(afterPortalSwitch.inviteVerificationCode, '')
+    assert.equal(afterPortalSwitch.inviteUsername, '')
+    assert.equal(afterPortalSwitch.invitePassword, '')
+    assert.equal(afterPortalSwitch.invitePasswordConfirm, '')
+    assert.equal(afterPortalSwitch.inviteError, null)
+    assert.equal(afterPortalSwitch.inviteNotice, null)
+    assert.equal(afterPortalSwitch.resetSeq, 4)
   })
 
   it('never exports hardcoded dev accounts or quick-fill credentials', () => {

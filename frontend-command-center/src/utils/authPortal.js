@@ -33,13 +33,11 @@ const PORTAL_META = {
     badge: 'Hospital Staff',
     badgeClass:
       'bg-info-subtle text-info-emphasis border border-info-subtle',
-    secondaryToggleLabel: 'Request Access Info',
+    secondaryToggleLabel: 'Use an Invitation',
     secondaryMode: 'invite',
-    inviteTitle: 'Hospital Invitation Required',
+    inviteTitle: 'Staff Invitation Onboarding',
     inviteMessage:
-      'Hospital staff accounts require an invitation from your hospital administrator. Public sign-up is not available for clinical staff accounts.',
-    inviteActionNote:
-      'Ask your hospital administrator for an invitation, or return to Sign In if you already have an account.',
+      'Enter the invitation code and invited email from your hospital administrator to verify your email and set up your account.',
   },
   admin: {
     id: 'admin',
@@ -50,13 +48,11 @@ const PORTAL_META = {
     badge: 'Admin & Authority',
     badgeClass:
       'bg-primary-subtle text-primary-emphasis border border-primary-subtle',
-    secondaryToggleLabel: 'Request Access Info',
+    secondaryToggleLabel: 'Use an Invitation',
     secondaryMode: 'invite',
-    inviteTitle: 'Authorized Approval Required',
+    inviteTitle: 'Administrator Invitation Onboarding',
     inviteMessage:
-      'Administrator accounts are created through authorized CareGrid approval. Public sign-up is not available for administrator or city oversight accounts.',
-    inviteActionNote:
-      'Contact your CareGrid coordinator if you need access, or return to Sign In if you already have an account.',
+      'Enter your authorized invitation code and invited email address to verify your email and complete account setup.',
   },
 }
 
@@ -99,6 +95,28 @@ export function resolveInitialPortalState(search = '') {
 export function buildLoginCredentialsPayload({ username, password }) {
   return {
     username: typeof username === 'string' ? username : '',
+    password: typeof password === 'string' ? password : '',
+  }
+}
+
+/**
+ * Strictly allowlist the 5 fields accepted by POST /api/core/auth/signup/invite
+ * so role or hospitalCode can never be sent from the browser.
+ */
+export function buildInviteRedemptionPayload({
+  invitationCode,
+  email,
+  verificationCode,
+  username,
+  password,
+}) {
+  return {
+    invitationCode:
+      typeof invitationCode === 'string' ? invitationCode.trim() : '',
+    email: typeof email === 'string' ? email.trim().toLowerCase() : '',
+    verificationCode:
+      typeof verificationCode === 'string' ? verificationCode.trim() : '',
+    username: typeof username === 'string' ? username.trim() : '',
     password: typeof password === 'string' ? password : '',
   }
 }
@@ -148,6 +166,16 @@ export function createInitialPortalFormState({
     signupPasswordConfirm: '',
     signupError: null,
     signupErrorKind: 'error',
+    inviteStep: 1,
+    inviteCode: '',
+    inviteEmail: '',
+    inviteVerificationCode: '',
+    inviteUsername: '',
+    invitePassword: '',
+    invitePasswordConfirm: '',
+    inviteError: null,
+    inviteErrorKind: 'error',
+    inviteNotice: null,
   }
 }
 
@@ -191,5 +219,15 @@ export function resetFormForContextChange(
     signupPasswordConfirm: '',
     signupError: null,
     signupErrorKind: 'error',
+    inviteStep: 1,
+    inviteCode: '',
+    inviteEmail: '',
+    inviteVerificationCode: '',
+    inviteUsername: '',
+    invitePassword: '',
+    invitePasswordConfirm: '',
+    inviteError: null,
+    inviteErrorKind: 'error',
+    inviteNotice: null,
   }
 }

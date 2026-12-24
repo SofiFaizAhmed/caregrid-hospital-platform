@@ -4,7 +4,12 @@ import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import CareGridHeader from '../components/CareGridHeader.jsx'
 import CareNetworkIllustration from '../components/CareNetworkIllustration.jsx'
 import PasswordField from '../components/PasswordField.jsx'
-import { ApiError, signupPublicUser } from '../services/api.js'
+import {
+  ApiError,
+  redeemStaffInvitation,
+  requestInvitationEmailVerification,
+  signupPublicUser,
+} from '../services/api.js'
 import {
   cancelPendingLogin,
   clearAuthError,
@@ -66,6 +71,7 @@ function LoginPage() {
     createInitialPortalFormState({ portal: activePortal, mode: activeMode })
   )
   const [isSigningUp, setIsSigningUp] = useState(false)
+  const [isSubmittingInvite, setIsSubmittingInvite] = useState(false)
 
   // Guarantee clean reset on URL-driven switches (tabs, mode toggles, Back/Forward).
   const formState =
@@ -105,6 +111,16 @@ function LoginPage() {
     signupPasswordConfirm,
     signupError,
     signupErrorKind,
+    inviteStep,
+    inviteCode,
+    inviteEmail,
+    inviteVerificationCode,
+    inviteUsername,
+    invitePassword,
+    invitePasswordConfirm,
+    inviteError,
+    inviteErrorKind,
+    inviteNotice,
   } = formState
 
   const loginAlertMessage = loginValidationError || error || loginNotice
@@ -139,6 +155,7 @@ function LoginPage() {
     }
     cancelActiveLogin()
     setIsSigningUp(false)
+    setIsSubmittingInvite(false)
     setFormState((prev) =>
       resetFormForContextChange(prev, {
         nextPortal,
@@ -164,6 +181,7 @@ function LoginPage() {
     }
     cancelActiveLogin()
     setIsSigningUp(false)
+    setIsSubmittingInvite(false)
     setFormState((prev) =>
       resetFormForContextChange(prev, {
         nextPortal: activePortal,
@@ -182,7 +200,14 @@ function LoginPage() {
         })
   }
 
-  function updateFormField(fieldName, { clearLoginErrors = false, clearSignupErrors = false } = {}) {
+  function updateFormField(
+    fieldName,
+    {
+      clearLoginErrors = false,
+      clearSignupErrors = false,
+      clearInviteErrors = false,
+    } = {}
+  ) {
     return (event) => {
       const value = event.target.value
       setFormState((prev) => ({
@@ -192,6 +217,7 @@ function LoginPage() {
           ? { loginValidationError: null, loginNotice: null }
           : {}),
         ...(clearSignupErrors ? { signupError: null } : {}),
+        ...(clearInviteErrors ? { inviteError: null } : {}),
       }))
       if (clearLoginErrors && error) {
         dispatch(clearAuthError())
@@ -350,6 +376,169 @@ function LoginPage() {
     } finally {
       if (isMountedRef.current && attemptId === attemptRef.current) {
         setIsSigningUp(false)
+      }
+    }
+  }
+
+  async function handleRequestInviteCode(event) {
+    event.preventDefault()
+    const trimmedCode = inviteCode.trim()
+    const trimmedEmail = inviteEmail.trim().toLowerCase()
+    if (!trimmedCode || !trimmedEmail) {
+      setFormState((prev) => ({
+        ...syncFormContext(prev),
+        inviteErrorKind: 'validation',
+        inviteError: 'Enter both your invitation code and invited email address.',
+        inviteNotice: null,
+      }))
+      return
+    }
+
+    const attemptId = ++attemptRef.current
+    setIsSubmittingInvite(true)
+    setFormState((prev) => ({
+      ...syncFormContext(prev),
+      inviteError: null,
+      inviteNotice: null,
+    }))
+
+    try {
+      await requestInvitationEmailVerification({
+        invitationCode: trimmedCode,
+        email: trimmedEmail,
+      })
+      if (!isMountedRef.current || attemptId !== attemptRef.current) {
+        return
+      }
+      setFormState((prev) => ({
+        ...syncFormContext(prev),
+        inviteStep: 2,
+        resetSeq: prev.resetSeq + 1,
+        inviteCode: trimmedCode,
+        inviteEmail: trimmedEmail,
+        inviteVerificationCode: '',
+        invitePassword: '',
+        invitePasswordConfirm: '',
+        inviteError: null,
+        inviteNotice:
+          'Verification code sent to your invited email. It expires in 10 minutes.',
+      }))
+    } catch (inviteErr) {
+      if (!isMountedRef.current || attemptId !== attemptRef.current) {
+        return
+      }
+      setFormState((prev) => ({
+        ...syncFormContext(prev),
+        inviteErrorKind:
+          inviteErr instanceof ApiError && inviteErr.type === 'rate_limit'
+            ? 'warning'
+            : 'error',
+        inviteError:
+          inviteErr instanceof ApiError
+            ? inviteErr.message
+            : 'Unable to send the verification code right now.',
+      }))
+    } finally {
+      if (isMountedRef.current && attemptId === attemptRef.current) {
+        setIsSubmittingInvite(false)
+      }
+    }
+  }
+
+  function handleBackToInviteStep1() {
+    attemptRef.current += 1
+    setIsSubmittingInvite(false)
+    setFormState((prev) => ({
+      ...syncFormContext(prev),
+      inviteStep: 1,
+      resetSeq: prev.resetSeq + 1,
+      inviteVerificationCode: '',
+      invitePassword: '',
+      invitePasswordConfirm: '',
+      inviteError: null,
+      inviteNotice: null,
+    }))
+  }
+
+  async function handleRedeemInviteSubmit(event) {
+    event.preventDefault()
+    const trimmedCode = inviteCode.trim()
+    const trimmedEmail = inviteEmail.trim().toLowerCase()
+    const trimmedVcode = inviteVerificationCode.trim()
+    const trimmedUsername = inviteUsername.trim()
+
+    if (
+      !trimmedCode ||
+      !trimmedEmail ||
+      !trimmedVcode ||
+      !trimmedUsername ||
+      !invitePassword ||
+      !invitePasswordConfirm
+    ) {
+      setFormState((prev) => ({
+        ...syncFormContext(prev),
+        inviteErrorKind: 'validation',
+        inviteError: 'Complete all fields to finish setting up your account.',
+      }))
+      return
+    }
+
+    if (invitePassword !== invitePasswordConfirm) {
+      setFormState((prev) => ({
+        ...syncFormContext(prev),
+        inviteErrorKind: 'validation',
+        inviteError: 'Passwords do not match.',
+      }))
+      return
+    }
+
+    const attemptId = ++attemptRef.current
+    setIsSubmittingInvite(true)
+    setFormState((prev) => ({
+      ...syncFormContext(prev),
+      inviteError: null,
+    }))
+
+    try {
+      await redeemStaffInvitation({
+        invitationCode: trimmedCode,
+        email: trimmedEmail,
+        verificationCode: trimmedVcode,
+        username: trimmedUsername,
+        password: invitePassword,
+      })
+      if (!isMountedRef.current || attemptId !== attemptRef.current) {
+        return
+      }
+      setFormState((prev) => ({
+        ...createInitialPortalFormState({
+          portal: activePortal,
+          mode: 'signin',
+        }),
+        resetSeq: prev.resetSeq + 1,
+        loginNotice:
+          'Account Created — sign in with your new username and password.',
+      }))
+      prevContextRef.current = `${activePortal}:signin`
+      syncUrlParams(activePortal, 'signin')
+    } catch (redeemErr) {
+      if (!isMountedRef.current || attemptId !== attemptRef.current) {
+        return
+      }
+      setFormState((prev) => ({
+        ...syncFormContext(prev),
+        inviteErrorKind:
+          redeemErr instanceof ApiError && redeemErr.type === 'rate_limit'
+            ? 'warning'
+            : 'error',
+        inviteError:
+          redeemErr instanceof ApiError
+            ? redeemErr.message
+            : 'Unable to complete registration right now.',
+      }))
+    } finally {
+      if (isMountedRef.current && attemptId === attemptRef.current) {
+        setIsSubmittingInvite(false)
       }
     }
   }
@@ -686,29 +875,222 @@ function LoginPage() {
                   </>
                 )}
 
-                {/* STAFF / ADMIN -> INVITATION-REQUIRED NOTICE */}
+                {/* STAFF / ADMIN -> 2-STEP INVITATION ONBOARDING */}
                 {(activePortal === 'staff' || activePortal === 'admin') &&
                   activeMode === 'invite' && (
-                    <div
-                      className="alert alert-info border-info-subtle mb-0"
-                      role="status"
-                    >
-                      <h3 className="h6 fw-bold text-info-emphasis mb-2">
-                        {portalMeta.inviteTitle}
-                      </h3>
-                      <p className="small text-dark mb-2">
+                    <div>
+                      <p className="small text-secondary mb-3">
                         {portalMeta.inviteMessage}
                       </p>
-                      <p className="small text-secondary mb-3">
-                        {portalMeta.inviteActionNote}
+
+                      {inviteNotice && (
+                        <div
+                          className="alert alert-info py-2 px-3 small"
+                          role="status"
+                          aria-live="polite"
+                        >
+                          {inviteNotice}
+                        </div>
+                      )}
+
+                      {inviteError && (
+                        <div
+                          className={`alert ${
+                            inviteErrorKind === 'warning'
+                              ? 'alert-warning'
+                              : 'alert-danger'
+                          } py-2 px-3 small`}
+                          role="alert"
+                        >
+                          {inviteError}
+                        </div>
+                      )}
+
+                      {inviteStep === 1 ? (
+                        <form onSubmit={handleRequestInviteCode} noValidate>
+                          <h3 className="h6 fw-semibold text-dark mb-2">
+                            Step 1 — Verify Your Invited Email
+                          </h3>
+                          <div className="mb-3">
+                            <label
+                              htmlFor="invite-code"
+                              className="form-label fw-medium small text-dark mb-1"
+                            >
+                              Invitation Code
+                            </label>
+                            <input
+                              id="invite-code"
+                              name="invitationCode"
+                              type="text"
+                              className="form-control"
+                              autoComplete="off"
+                              spellCheck="false"
+                              value={inviteCode}
+                              onChange={updateFormField('inviteCode', {
+                                clearInviteErrors: true,
+                              })}
+                              disabled={isSubmittingInvite}
+                              required
+                            />
+                          </div>
+
+                          <div className="mb-3">
+                            <label
+                              htmlFor="invite-email"
+                              className="form-label fw-medium small text-dark mb-1"
+                            >
+                              Invited Email
+                            </label>
+                            <input
+                              id="invite-email"
+                              name="email"
+                              type="email"
+                              className="form-control"
+                              autoComplete="email"
+                              value={inviteEmail}
+                              onChange={updateFormField('inviteEmail', {
+                                clearInviteErrors: true,
+                              })}
+                              disabled={isSubmittingInvite}
+                              required
+                            />
+                          </div>
+
+                          <button
+                            type="submit"
+                            className="btn btn-primary w-100 fw-semibold d-flex align-items-center justify-content-center gap-2"
+                            disabled={isSubmittingInvite}
+                          >
+                            {isSubmittingInvite && (
+                              <span
+                                className="spinner-border spinner-border-sm"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>
+                              {isSubmittingInvite
+                                ? 'Sending code...'
+                                : 'Send Verification Code'}
+                            </span>
+                          </button>
+                        </form>
+                      ) : (
+                        <form onSubmit={handleRedeemInviteSubmit} noValidate>
+                          <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                            <h3 className="h6 fw-semibold text-dark mb-0">
+                              Step 2 — Complete Account Setup
+                            </h3>
+                            <button
+                              type="button"
+                              className="btn btn-link btn-sm p-0 text-decoration-none"
+                              onClick={handleBackToInviteStep1}
+                              disabled={isSubmittingInvite}
+                            >
+                              Change code or email
+                            </button>
+                          </div>
+
+                          <div className="mb-3">
+                            <label
+                              htmlFor="invite-verification-code"
+                              className="form-label fw-medium small text-dark mb-1"
+                            >
+                              6-Digit Verification Code
+                            </label>
+                            <input
+                              id="invite-verification-code"
+                              name="verificationCode"
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              autoComplete="one-time-code"
+                              className="form-control"
+                              value={inviteVerificationCode}
+                              onChange={updateFormField(
+                                'inviteVerificationCode',
+                                { clearInviteErrors: true }
+                              )}
+                              disabled={isSubmittingInvite}
+                              required
+                            />
+                          </div>
+
+                          <div className="mb-3">
+                            <label
+                              htmlFor="invite-username"
+                              className="form-label fw-medium small text-dark mb-1"
+                            >
+                              Username
+                            </label>
+                            <input
+                              id="invite-username"
+                              name="username"
+                              type="text"
+                              maxLength={150}
+                              autoComplete="username"
+                              className="form-control"
+                              value={inviteUsername}
+                              onChange={updateFormField('inviteUsername', {
+                                clearInviteErrors: true,
+                              })}
+                              disabled={isSubmittingInvite}
+                              required
+                            />
+                          </div>
+
+                          <PasswordField
+                            key={`${activeContextKey}-${resetSeq}-${inviteStep}-invite-password`}
+                            id="invite-password"
+                            name="password"
+                            label="Password"
+                            autoComplete="new-password"
+                            value={invitePassword}
+                            onChange={updateFormField('invitePassword', {
+                              clearInviteErrors: true,
+                            })}
+                            disabled={isSubmittingInvite}
+                            required
+                          />
+
+                          <PasswordField
+                            key={`${activeContextKey}-${resetSeq}-${inviteStep}-invite-password-confirm`}
+                            id="invite-password-confirm"
+                            name="passwordConfirm"
+                            label="Confirm Password"
+                            autoComplete="new-password"
+                            value={invitePasswordConfirm}
+                            onChange={updateFormField(
+                              'invitePasswordConfirm',
+                              { clearInviteErrors: true }
+                            )}
+                            disabled={isSubmittingInvite}
+                            required
+                          />
+
+                          <button
+                            type="submit"
+                            className="btn btn-primary w-100 fw-semibold d-flex align-items-center justify-content-center gap-2 mt-2"
+                            disabled={isSubmittingInvite}
+                          >
+                            {isSubmittingInvite && (
+                              <span
+                                className="spinner-border spinner-border-sm"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>
+                              {isSubmittingInvite
+                                ? 'Completing setup...'
+                                : 'Complete Registration'}
+                            </span>
+                          </button>
+                        </form>
+                      )}
+
+                      <p className="text-secondary small mt-2 mb-0">
+                        Your assigned role and hospital are determined solely by
+                        your invitation.
                       </p>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary fw-semibold"
-                        onClick={() => handleSelectMode('signin')}
-                      >
-                        Back to Sign In
-                      </button>
                     </div>
                   )}
 
