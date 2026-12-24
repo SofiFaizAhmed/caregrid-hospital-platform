@@ -4,6 +4,7 @@ import AddBedsPanel from '../components/AddBedsPanel.jsx'
 import AuditHistoryPanel from '../components/AuditHistoryPanel.jsx'
 import BedGrid from '../components/BedGrid.jsx'
 import CityOverview from '../components/CityOverview.jsx'
+import HospitalSettingsPanel from '../components/HospitalSettingsPanel.jsx'
 import OpdQueuePanel from '../components/OpdQueuePanel.jsx'
 import StaffNavbar from '../components/StaffNavbar.jsx'
 import { useIdleLock } from '../hooks/useIdleLock.js'
@@ -69,7 +70,10 @@ function DashboardPage() {
   const [visibilityError, setVisibilityError] = useState(null)
 
   const resolvedTab =
-    !isHospitalAdmin && (activeTab === 'add-beds' || activeTab === 'audit')
+    !isHospitalAdmin &&
+    (activeTab === 'add-beds' ||
+      activeTab === 'audit' ||
+      activeTab === 'settings')
       ? 'beds'
       : activeTab
 
@@ -309,6 +313,21 @@ function DashboardPage() {
                         Audit History
                       </button>
                     </li>
+                    <li className="nav-item" role="presentation">
+                      <button
+                        type="button"
+                        role="tab"
+                        id="tab-settings"
+                        aria-selected={resolvedTab === 'settings'}
+                        aria-controls="panel-settings"
+                        className={`nav-link fw-semibold ${
+                          resolvedTab === 'settings' ? 'active' : ''
+                        }`}
+                        onClick={() => setActiveTab('settings')}
+                      >
+                        Hospital &amp; Departments
+                      </button>
+                    </li>
                   </>
                 )}
               </ul>
@@ -351,6 +370,17 @@ function DashboardPage() {
             ) : resolvedTab === 'audit' && isHospitalAdmin ? (
               <div role="tabpanel" id="panel-audit" aria-labelledby="tab-audit">
                 <AuditHistoryPanel
+                  key={`${sessionId}-${hospitalCode}`}
+                  hospitalCode={hospitalCode}
+                />
+              </div>
+            ) : resolvedTab === 'settings' && isHospitalAdmin ? (
+              <div
+                role="tabpanel"
+                id="panel-settings"
+                aria-labelledby="tab-settings"
+              >
+                <HospitalSettingsPanel
                   key={`${sessionId}-${hospitalCode}`}
                   hospitalCode={hospitalCode}
                 />

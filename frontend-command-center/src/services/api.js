@@ -823,3 +823,150 @@ export async function fetchHospitalAuditEvents({
 
   return data
 }
+
+/**
+ * Fetch hospital profile details for HOSPITAL_ADMIN settings.
+ */
+export async function fetchHospitalProfile({
+  hospitalCode,
+  accessToken,
+  signal,
+}) {
+  const encodedHospital = encodeURIComponent(hospitalCode)
+  const data = await requestJson(
+    `/api/core/hospitals/${encodedHospital}/profile`,
+    {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal,
+    }
+  )
+
+  if (!data || typeof data.code !== 'string' || typeof data.name !== 'string') {
+    throw new ApiError(
+      'Hospital profile endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Update allowlisted hospital profile fields (HOSPITAL_ADMIN only).
+ */
+export async function updateHospitalProfile({
+  hospitalCode,
+  payload,
+  accessToken,
+  signal,
+}) {
+  const encodedHospital = encodeURIComponent(hospitalCode)
+  const data = await requestJson(
+    `/api/core/hospitals/${encodedHospital}/profile`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(payload),
+      signal,
+    }
+  )
+
+  if (!data || typeof data.code !== 'string' || typeof data.name !== 'string') {
+    throw new ApiError(
+      'Hospital profile update returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * List departments / OPD queues for a hospital (reuses GET .../opd-queues).
+ */
+export async function fetchHospitalDepartments({
+  hospitalCode,
+  accessToken,
+  signal,
+}) {
+  return fetchHospitalOpdQueues(hospitalCode, accessToken, signal)
+}
+
+/**
+ * Create a new department / OPD queue (reuses POST .../opd-queues, HOSPITAL_ADMIN only).
+ */
+export async function createHospitalDepartment({
+  hospitalCode,
+  code,
+  name,
+  accessToken,
+  signal,
+}) {
+  const encodedHospital = encodeURIComponent(hospitalCode)
+  const data = await requestJson(
+    `/api/core/hospitals/${encodedHospital}/opd-queues`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ code, name }),
+      signal,
+    }
+  )
+
+  if (!data || typeof data.id !== 'string' || typeof data.code !== 'string') {
+    throw new ApiError(
+      'Create department endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
+
+/**
+ * Rename or safely activate/deactivate a hospital department / OPD queue.
+ */
+export async function updateHospitalDepartment({
+  hospitalCode,
+  queueId,
+  payload,
+  accessToken,
+  signal,
+}) {
+  const encodedHospital = encodeURIComponent(hospitalCode)
+  const encodedQueue = encodeURIComponent(queueId)
+  const data = await requestJson(
+    `/api/core/hospitals/${encodedHospital}/opd-queues/${encodedQueue}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(payload),
+      signal,
+    }
+  )
+
+  if (!data || typeof data.id !== 'string' || typeof data.code !== 'string') {
+    throw new ApiError(
+      'Update department endpoint returned an unexpected response.',
+      { status: 500, type: 'server' }
+    )
+  }
+
+  return data
+}
