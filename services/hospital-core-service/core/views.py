@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
-from .models import AuditEvent
+from .models import AuditEvent, Hospital
 from .permissions import (
     CanManageHospitalBeds,
     CanManageHospitalQueue,
@@ -24,12 +24,17 @@ from .serializers import (
     CareGridTokenRefreshSerializer,
 )
 from .services import (
+    ALLOWED_INVITATION_CREATE_FIELDS,
     AccessProfileError,
     AuditValidationError,
     BadRequestError,
     BedConflictError,
     BedNotFoundError,
     BedPermissionError,
+    InvitationConflictError,
+    InvitationNotFoundError,
+    InvitationPermissionError,
+    InvitationValidationError,
     QueueConflictError,
     QueueNotFoundError,
     QueuePermissionError,
@@ -37,10 +42,12 @@ from .services import (
     SignupConflictError,
     SignupValidationError,
     TokenNotFoundError,
+    _serialize_staff_invitation,
     add_beds_to_ward,
     admit_patient,
     call_next_opd_token,
     create_opd_queue,
+    create_staff_invitation,
     discharge_bed,
     extract_client_ip,
     format_utc_iso,
@@ -52,12 +59,14 @@ from .services import (
     hold_bed,
     issue_opd_token,
     list_hospital_audit_events,
+    list_hospital_invitations,
     list_hospital_opd_queues,
     list_queue_tokens,
     mark_bed_ready,
     record_security_audit_event,
     release_bed_hold,
     resolve_user_access_profile,
+    revoke_staff_invitation,
     set_hospital_public_visibility,
     signup_public_user,
     update_hospital_profile,
@@ -867,5 +876,82 @@ def hospital_audit_events(request, hospital_code):
         )
     except AuditValidationError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    return Response(payload, status=status.HTTP_200_OK)
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated, HasHospitalScope, IsHospitalAdminForHospital])
+def hospital_invitations_view(request, hospital_code):
+    """List or create hospital-scoped staff invitations (HOSPITAL_ADMIN only)."""
+    hospital = Hospital.objects.filter(code=hospital_code).first()
+    if hospital is None:
+        return Response({'detail': 'Hospital not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+    if request.method == 'GET':
+        return Response(list_hospital_invitations(hospital), status=status.HTTP_200_OK)
+
+    if not isinstance(request.data, dict):
+        return Response(
+            {'detail': 'Request body must be a JSON object.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    unknown_fields = sorted(set(request.data.keys()) - ALLOWED_INVITATION_CREATE_FIELDS)
+    if unknown_fields:
+        return Response(
+            {'detail': f"Unexpected field(s): {', '.join(unknown_fields)}."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    profile = get_staff_profile(request.user)
+    expires_hours = request.data.get('expiresHours', 48)
+    try:
+        invitation, raw_code = create_staff_invitation(
+            hospital=hospital,
+            role=request.data.get('role'),
+            intended_email=request.data.get('intendedEmail'),
+            expires_hours=expires_hours,
+            actor=request.user,
+            allow_hospital_admin=False,
+            profile=profile,
+            request_meta=_request_meta(request),
+        )
+    except InvitationValidationError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except InvitationNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except InvitationPermissionError as exc:
+        _log_service_access_denied(
+            request, profile, exc, target_type='HOSPITAL', target_id=hospital_code
+        )
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+
+    payload = _serialize_staff_invitation(invitation)
+    payload['invitationCode'] = raw_code
+    return Response(payload, status=status.HTTP_201_CREATED)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, HasHospitalScope, IsHospitalAdminForHospital])
+def revoke_staff_invitation_view(request, hospital_code, invitation_id):
+    """Revoke an active staff invitation belonging to this hospital."""
+    hospital = Hospital.objects.filter(code=hospital_code).first()
+    if hospital is None:
+        return Response({'detail': 'Hospital not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+    profile = get_staff_profile(request.user)
+    try:
+        payload = revoke_staff_invitation(
+            hospital=hospital,
+            invitation_id=invitation_id,
+            actor=request.user,
+            profile=profile,
+            request_meta=_request_meta(request),
+        )
+    except InvitationNotFoundError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except InvitationConflictError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
 
     return Response(payload, status=status.HTTP_200_OK)

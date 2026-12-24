@@ -1,9 +1,11 @@
+import json
 import re
 import sys
 import threading
 import types
 from datetime import datetime, timedelta
 from decimal import Decimal
+from io import StringIO
 from unittest.mock import patch
 
 from django.contrib import admin
@@ -5217,3 +5219,344 @@ class HostedReadinessHardeningTests(TestCase):
             self.assertEqual(f1.status_code, 200)
             self.assertEqual(f2.status_code, 200)
             self.assertEqual(f3.status_code, 429)
+
+
+class StaffInvitationAPITests(TestCase):
+    """Verify hospital-scoped invitation creation, masking, revocation, CLI, and audit privacy."""
+
+    def setUp(self):
+        cache.clear()
+        call_command('seed_caregrid', stdout=StringIO())
+        user_model = get_user_model()
+        self.hosp1 = Hospital.objects.get(code='hosp-001')
+        self.hosp2 = Hospital.objects.get(code='hosp-002')
+
+        self.admin_h1 = user_model.objects.get(username='admin_hosp001')
+        self.nurse_h1 = user_model.objects.get(username='nurse_hosp001')
+        self.city_admin = user_model.objects.get(username='city_admin')
+
+        self.doctor_h1 = user_model.objects.create_user(
+            username='doctor_inv_h1',
+            password='Doc-Invite-Test-Password-1!',
+        )
+        StaffProfile.objects.create(
+            user=self.doctor_h1,
+            role=StaffProfile.Role.DOCTOR,
+            hospital=self.hosp1,
+        )
+
+        self.public_user = user_model.objects.create_user(
+            username='public_inv_user',
+            password='Pub-Invite-Test-Password-1!',
+        )
+        PublicUserProfile.objects.create(
+            user=self.public_user,
+            saved_city='New Delhi',
+        )
+
+        self.admin_h1_headers = self._auth_headers(self.admin_h1)
+        self.nurse_h1_headers = self._auth_headers(self.nurse_h1)
+        self.doctor_h1_headers = self._auth_headers(self.doctor_h1)
+        self.city_headers = self._auth_headers(self.city_admin)
+        self.public_headers = self._auth_headers(self.public_user)
+
+    @staticmethod
+    def _auth_headers(user):
+        token = str(RefreshToken.for_user(user).access_token)
+        return {'HTTP_AUTHORIZATION': f'Bearer {token}'}
+
+    def test_hospital_admin_creates_nurse_and_doctor_invitations_with_digest_only(self):
+        from .models import StaffInvitation
+        from .services import hash_invitation_code
+
+        url = reverse('hospital-invitations', kwargs={'hospital_code': 'hosp-001'})
+        for role, email, expected_mask in [
+            ('TRIAGE_NURSE', '  Nurse.One@CareGrid.DEMO ', 'n***@caregrid.demo'),
+            ('DOCTOR', 'doc.alpha@caregrid.demo', 'd***@caregrid.demo'),
+        ]:
+            resp = self.client.post(
+                url,
+                data=json.dumps({
+                    'role': role,
+                    'intendedEmail': email,
+                    'expiresHours': 24,
+                }),
+                content_type='application/json',
+                **self.admin_h1_headers,
+            )
+            self.assertEqual(resp.status_code, 201, resp.content)
+            body = resp.json()
+            raw_code = body['invitationCode']
+            self.assertTrue(len(raw_code) >= 32)
+            self.assertEqual(body['role'], role)
+            self.assertEqual(body['maskedRecipient'], expected_mask)
+            self.assertEqual(body['status'], 'ACTIVE')
+            self.assertEqual(body['codePrefix'], raw_code[:8])
+            self.assertNotIn('codeDigest', body)
+            self.assertNotIn('intendedEmail', body)
+
+            inv = StaffInvitation.objects.get(id=body['id'])
+            self.assertEqual(inv.intended_email, email.strip().lower())
+            self.assertEqual(inv.code_digest, hash_invitation_code(raw_code))
+            self.assertNotEqual(inv.code_digest, raw_code)
+            self.assertEqual(inv.code_prefix, raw_code[:8])
+
+            audit = AuditEvent.objects.filter(
+                action=AuditEvent.Action.STAFF_INVITATION_CREATED,
+                target_id=str(inv.id),
+            ).first()
+            self.assertIsNotNone(audit)
+            serialized_metadata = json.dumps(audit.metadata)
+            self.assertNotIn(raw_code, serialized_metadata)
+            self.assertNotIn(inv.code_digest, serialized_metadata)
+            self.assertNotIn(inv.intended_email, serialized_metadata)
+            self.assertEqual(audit.metadata.get('codePrefix'), inv.code_prefix)
+            self.assertEqual(audit.metadata.get('role'), role)
+            self.assertEqual(audit.metadata.get('hospitalCode'), 'hosp-001')
+
+        # List endpoint returns safe masked metadata and never plaintext/digest
+        list_resp = self.client.get(url, **self.admin_h1_headers)
+        self.assertEqual(list_resp.status_code, 200)
+        list_body = list_resp.json()
+        self.assertEqual(list_body['hospitalCode'], 'hosp-001')
+        self.assertEqual(len(list_body['invitations']), 2)
+        for item in list_body['invitations']:
+            self.assertNotIn('invitationCode', item)
+            self.assertNotIn('codeDigest', item)
+            self.assertNotIn('code_digest', item)
+            self.assertNotIn('intendedEmail', item)
+            self.assertIn('***@caregrid.demo', item['maskedRecipient'])
+
+    def test_hospital_api_blocks_privileged_roles_and_unknown_fields(self):
+        url = reverse('hospital-invitations', kwargs={'hospital_code': 'hosp-001'})
+
+        for forbidden_role in ('HOSPITAL_ADMIN', 'CITY_AUTHORITY'):
+            resp = self.client.post(
+                url,
+                data=json.dumps({
+                    'role': forbidden_role,
+                    'intendedEmail': 'blocked@caregrid.demo',
+                }),
+                content_type='application/json',
+                **self.admin_h1_headers,
+            )
+            self.assertEqual(resp.status_code, 403)
+
+        bad_role = self.client.post(
+            url,
+            data=json.dumps({
+                'role': 'PUBLIC_USER',
+                'intendedEmail': 'invalid@caregrid.demo',
+            }),
+            content_type='application/json',
+            **self.admin_h1_headers,
+        )
+        self.assertEqual(bad_role.status_code, 400)
+
+        extra_field = self.client.post(
+            url,
+            data=json.dumps({
+                'role': 'DOCTOR',
+                'intendedEmail': 'doc@caregrid.demo',
+                'hospitalCode': 'hosp-002',
+            }),
+            content_type='application/json',
+            **self.admin_h1_headers,
+        )
+        self.assertEqual(extra_field.status_code, 400)
+
+        for bad_hours in (0, 169, True, '24'):
+            bad_expiry = self.client.post(
+                url,
+                data=json.dumps({
+                    'role': 'DOCTOR',
+                    'intendedEmail': 'doc@caregrid.demo',
+                    'expiresHours': bad_hours,
+                }),
+                content_type='application/json',
+                **self.admin_h1_headers,
+            )
+            self.assertEqual(bad_expiry.status_code, 400)
+
+    def test_cross_hospital_and_role_isolation_on_invitations(self):
+        from .services import create_staff_invitation
+
+        inv_h2, _ = create_staff_invitation(
+            hospital=self.hosp2,
+            role='TRIAGE_NURSE',
+            intended_email='h2.nurse@caregrid.demo',
+            expires_hours=48,
+            actor=None,
+            allow_hospital_admin=True,
+        )
+        url_h1 = reverse('hospital-invitations', kwargs={'hospital_code': 'hosp-001'})
+        url_h2 = reverse('hospital-invitations', kwargs={'hospital_code': 'hosp-002'})
+        revoke_h2 = reverse(
+            'hospital-invitation-revoke',
+            kwargs={'hospital_code': 'hosp-002', 'invitation_id': inv_h2.id},
+        )
+
+        # hosp-001 admin cannot list, create, or revoke hosp-002 invitations
+        self.assertEqual(self.client.get(url_h2, **self.admin_h1_headers).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                url_h2,
+                data=json.dumps({'role': 'DOCTOR', 'intendedEmail': 'x@caregrid.demo'}),
+                content_type='application/json',
+                **self.admin_h1_headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.post(revoke_h2, **self.admin_h1_headers).status_code, 403)
+
+        # CITY_AUTHORITY (read-only), TRIAGE_NURSE, DOCTOR, and PUBLIC_USER all get 403
+        for headers in (
+            self.city_headers,
+            self.nurse_h1_headers,
+            self.doctor_h1_headers,
+            self.public_headers,
+        ):
+            self.assertEqual(self.client.get(url_h1, **headers).status_code, 403)
+            self.assertEqual(
+                self.client.post(
+                    url_h1,
+                    data=json.dumps({'role': 'DOCTOR', 'intendedEmail': 'y@caregrid.demo'}),
+                    content_type='application/json',
+                    **headers,
+                ).status_code,
+                403,
+            )
+            self.assertEqual(self.client.post(revoke_h2, **headers).status_code, 403)
+
+    def test_revocation_lifecycle_and_conflict_guards(self):
+        from .models import StaffInvitation
+        from .services import create_staff_invitation
+
+        inv, _ = create_staff_invitation(
+            hospital=self.hosp1,
+            role='TRIAGE_NURSE',
+            intended_email='revoke.me@caregrid.demo',
+            expires_hours=48,
+            actor=self.admin_h1,
+            allow_hospital_admin=False,
+        )
+        revoke_url = reverse(
+            'hospital-invitation-revoke',
+            kwargs={'hospital_code': 'hosp-001', 'invitation_id': inv.id},
+        )
+
+        # First revocation succeeds
+        r1 = self.client.post(revoke_url, **self.admin_h1_headers)
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r1.json()['status'], 'REVOKED')
+        inv.refresh_from_db()
+        self.assertIsNotNone(inv.revoked_at)
+        self.assertEqual(inv.revoked_by, self.admin_h1)
+
+        audit = AuditEvent.objects.filter(
+            action=AuditEvent.Action.STAFF_INVITATION_REVOKED,
+            target_id=str(inv.id),
+        ).first()
+        self.assertIsNotNone(audit)
+        self.assertNotIn('revoke.me@caregrid.demo', json.dumps(audit.metadata))
+
+        # Re-revoking returns 409
+        r2 = self.client.post(revoke_url, **self.admin_h1_headers)
+        self.assertEqual(r2.status_code, 409)
+
+        # Revoking an already-used invitation returns 409
+        used_inv, _ = create_staff_invitation(
+            hospital=self.hosp1,
+            role='DOCTOR',
+            intended_email='used.doc@caregrid.demo',
+            expires_hours=48,
+            actor=self.admin_h1,
+            allow_hospital_admin=False,
+        )
+        StaffInvitation.objects.filter(id=used_inv.id).update(used_at=timezone.now())
+        used_revoke_url = reverse(
+            'hospital-invitation-revoke',
+            kwargs={'hospital_code': 'hosp-001', 'invitation_id': used_inv.id},
+        )
+        self.assertEqual(
+            self.client.post(used_revoke_url, **self.admin_h1_headers).status_code,
+            409,
+        )
+
+        # Wrong hospital returns 404
+        inv_h2, _ = create_staff_invitation(
+            hospital=self.hosp2,
+            role='DOCTOR',
+            intended_email='other.doc@caregrid.demo',
+            expires_hours=48,
+            actor=None,
+            allow_hospital_admin=True,
+        )
+        wrong_hosp_url = reverse(
+            'hospital-invitation-revoke',
+            kwargs={'hospital_code': 'hosp-001', 'invitation_id': inv_h2.id},
+        )
+        self.assertEqual(
+            self.client.post(wrong_hosp_url, **self.admin_h1_headers).status_code,
+            404,
+        )
+
+    def test_create_hospital_admin_invite_cli_command(self):
+        from .models import StaffInvitation
+        from .services import hash_invitation_code
+
+        out = StringIO()
+        call_command(
+            'create_hospital_admin_invite',
+            '--hospital',
+            'hosp-001',
+            '--email',
+            'new.admin@caregrid.demo',
+            '--expires-hours',
+            '72',
+            stdout=out,
+        )
+        output = out.getvalue()
+        self.assertIn('Invitation Code (ONE-TIME):', output)
+        raw_code = output.split('Invitation Code (ONE-TIME):')[1].splitlines()[0].strip()
+        self.assertTrue(len(raw_code) >= 32)
+
+        inv = StaffInvitation.objects.get(code_digest=hash_invitation_code(raw_code))
+        self.assertEqual(inv.role, StaffInvitation.Role.HOSPITAL_ADMIN)
+        self.assertEqual(inv.hospital, self.hosp1)
+        self.assertEqual(inv.intended_email, 'new.admin@caregrid.demo')
+        self.assertEqual(inv.code_prefix, raw_code[:8])
+
+        audit = AuditEvent.objects.filter(
+            action=AuditEvent.Action.STAFF_INVITATION_CREATED,
+            target_id=str(inv.id),
+        ).first()
+        self.assertIsNotNone(audit)
+        serialized_metadata = json.dumps(audit.metadata)
+        self.assertNotIn(raw_code, serialized_metadata)
+        self.assertNotIn(inv.code_digest, serialized_metadata)
+        self.assertNotIn('new.admin@caregrid.demo', serialized_metadata)
+
+        # Inactive hospital and invalid expiry fail closed
+        self.hosp2.is_active = False
+        self.hosp2.save(update_fields=['is_active'])
+        with self.assertRaises(CommandError):
+            call_command(
+                'create_hospital_admin_invite',
+                '--hospital',
+                'hosp-002',
+                '--email',
+                'inactive@caregrid.demo',
+                stdout=StringIO(),
+            )
+        with self.assertRaises(CommandError):
+            call_command(
+                'create_hospital_admin_invite',
+                '--hospital',
+                'hosp-001',
+                '--email',
+                'badexpiry@caregrid.demo',
+                '--expires-hours',
+                '200',
+                stdout=StringIO(),
+            )

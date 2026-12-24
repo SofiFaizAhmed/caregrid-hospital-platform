@@ -13,6 +13,7 @@ from .views import (
     hold_bed_view,
     hospital_audit_events,
     hospital_beds,
+    hospital_invitations_view,
     hospital_opd_queues,
     hospital_profile_view,
     hospital_public_visibility_view,
@@ -21,6 +22,7 @@ from .views import (
     public_token_status,
     queue_tokens_view,
     release_bed_hold_view,
+    revoke_staff_invitation_view,
     signup_view,
     update_opd_queue_view,
     update_opd_token_view,
@@ -96,6 +98,16 @@ urlpatterns = [
         'hospitals/<str:hospital_code>/audit-events',
         hospital_audit_events,
         name='hospital-audit-events',
+    ),
+    path(
+        'hospitals/<str:hospital_code>/invitations',
+        hospital_invitations_view,
+        name='hospital-invitations',
+    ),
+    path(
+        'hospitals/<str:hospital_code>/invitations/<uuid:invitation_id>/revoke',
+        revoke_staff_invitation_view,
+        name='hospital-invitation-revoke',
     ),
     path(
         'hospitals/<str:hospital_code>/public-visibility',

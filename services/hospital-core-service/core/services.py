@@ -1,7 +1,9 @@
+import hashlib
 import ipaddress
 import logging
 import math
 import re
+import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import date, timedelta, timezone as dt_timezone
@@ -10,6 +12,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Func, Max, OuterRef, Q, Subquery, Value
 from django.db.models.functions import Trim
@@ -24,6 +27,7 @@ from .models import (
     OpdQueue,
     OpdToken,
     PublicUserProfile,
+    StaffInvitation,
     StaffProfile,
     Ward,
 )
@@ -77,6 +81,11 @@ AUDIT_METADATA_ALLOWLIST = frozenset({
     'changedFields',
     'accountType',
     'savedCity',
+    'invitationId',
+    'codePrefix',
+    'role',
+    'hospitalCode',
+    'expiresAt',
 })
 
 MAX_BEDS_PER_BATCH = 50
@@ -211,6 +220,51 @@ class SignupValidationError(Exception):
 
 class SignupConflictError(Exception):
     pass
+
+
+class InvitationServiceError(Exception):
+    """Base domain error for staff invitation workflows."""
+
+
+class InvitationValidationError(InvitationServiceError):
+    pass
+
+
+class InvitationNotFoundError(InvitationServiceError):
+    pass
+
+
+class InvitationConflictError(InvitationServiceError):
+    pass
+
+
+class InvitationPermissionError(InvitationServiceError):
+    def __init__(self, message, *, reason_code='ROLE_NOT_AUTHORIZED', target_hospital=None):
+        super().__init__(message)
+        self.reason_code = reason_code
+        self.target_hospital = target_hospital
+
+
+HOSPITAL_API_INVITATION_ROLES = frozenset({
+    StaffInvitation.Role.TRIAGE_NURSE,
+    StaffInvitation.Role.DOCTOR,
+})
+
+OPERATOR_INVITATION_ROLES = frozenset({
+    StaffInvitation.Role.TRIAGE_NURSE,
+    StaffInvitation.Role.DOCTOR,
+    StaffInvitation.Role.HOSPITAL_ADMIN,
+})
+
+ALLOWED_INVITATION_CREATE_FIELDS = frozenset({
+    'role',
+    'intendedEmail',
+    'expiresHours',
+})
+
+INVITATION_PREFIX_LENGTH = 8
+MIN_INVITATION_EXPIRES_HOURS = 1
+MAX_INVITATION_EXPIRES_HOURS = 168
 
 
 @dataclass(frozen=True)
@@ -2734,3 +2788,239 @@ def update_opd_token(
             },
         )
         return _serialize_staff_token(token)
+
+
+def generate_invitation_code() -> str:
+    """Generate a cryptographically random URL-safe invitation code."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_invitation_code(raw_code: str) -> str:
+    """Return the lowercase SHA-256 hex digest of an invitation code."""
+    normalized = str(raw_code or '').strip()
+    return hashlib.sha256(normalized.encode('utf-8')).hexdigest()
+
+
+def mask_email(email: str) -> str:
+    """Mask an email address for safe admin listing (e.g., n***@caregrid.demo)."""
+    normalized = str(email or '').strip().lower()
+    if '@' not in normalized:
+        return ''
+    local, domain = normalized.split('@', 1)
+    if not local or not domain:
+        return ''
+    return f'{local[0]}***@{domain}'
+
+
+def _compute_invitation_status(invitation: StaffInvitation, now=None) -> str:
+    current_time = now or timezone.now()
+    if invitation.used_at is not None:
+        return 'USED'
+    if invitation.revoked_at is not None:
+        return 'REVOKED'
+    if invitation.expires_at <= current_time:
+        return 'EXPIRED'
+    return 'ACTIVE'
+
+
+def _serialize_staff_invitation(invitation: StaffInvitation, now=None) -> dict:
+    return {
+        'id': str(invitation.id),
+        'codePrefix': invitation.code_prefix,
+        'role': invitation.role,
+        'maskedRecipient': mask_email(invitation.intended_email),
+        'status': _compute_invitation_status(invitation, now=now),
+        'expiresAt': invitation.expires_at.isoformat(),
+        'createdAt': invitation.created_at.isoformat(),
+        'revokedAt': invitation.revoked_at.isoformat() if invitation.revoked_at else None,
+        'usedAt': invitation.used_at.isoformat() if invitation.used_at else None,
+    }
+
+
+def create_staff_invitation(
+    hospital,
+    role,
+    intended_email,
+    expires_hours=48,
+    actor=None,
+    allow_hospital_admin=False,
+    *,
+    profile=None,
+    request_meta=None,
+    now=None,
+):
+    """Create a hospital-scoped StaffInvitation storing only its SHA-256 digest.
+
+    Returns (invitation, raw_code). The plaintext code is never persisted or logged.
+    """
+    if hospital is None:
+        raise InvitationNotFoundError('Hospital not found.')
+    if not hospital.is_active:
+        raise InvitationValidationError(
+            'Cannot create invitations for an inactive hospital.'
+        )
+
+    normalized_role = str(role or '').strip().upper()
+    if not normalized_role:
+        raise InvitationValidationError('role is required.')
+
+    if not allow_hospital_admin and normalized_role == StaffInvitation.Role.HOSPITAL_ADMIN:
+        raise InvitationPermissionError(
+            'Hospital administrator invitations cannot be created via the hospital API.',
+            reason_code='ROLE_NOT_AUTHORIZED',
+            target_hospital=hospital,
+        )
+    if normalized_role == StaffProfile.Role.CITY_AUTHORITY:
+        raise InvitationPermissionError(
+            'CITY_AUTHORITY invitations are not supported.',
+            reason_code='ROLE_NOT_AUTHORIZED',
+            target_hospital=hospital,
+        )
+
+    allowed_roles = (
+        OPERATOR_INVITATION_ROLES if allow_hospital_admin else HOSPITAL_API_INVITATION_ROLES
+    )
+    if normalized_role not in allowed_roles:
+        raise InvitationValidationError('Invalid invitation role.')
+
+    normalized_email = str(intended_email or '').strip().lower()
+    if not normalized_email:
+        raise InvitationValidationError('intendedEmail is required.')
+    try:
+        validate_email(normalized_email)
+    except DjangoValidationError as exc:
+        raise InvitationValidationError('Enter a valid intendedEmail address.') from exc
+
+    if isinstance(expires_hours, bool) or not isinstance(expires_hours, int):
+        raise InvitationValidationError(
+            f'expiresHours must be an integer between {MIN_INVITATION_EXPIRES_HOURS} '
+            f'and {MAX_INVITATION_EXPIRES_HOURS}.'
+        )
+    if expires_hours < MIN_INVITATION_EXPIRES_HOURS or expires_hours > MAX_INVITATION_EXPIRES_HOURS:
+        raise InvitationValidationError(
+            f'expiresHours must be between {MIN_INVITATION_EXPIRES_HOURS} '
+            f'and {MAX_INVITATION_EXPIRES_HOURS}.'
+        )
+
+    current_time = now or timezone.now()
+    expires_at = current_time + timedelta(hours=expires_hours)
+    raw_code = generate_invitation_code()
+    code_digest = hash_invitation_code(raw_code)
+    code_prefix = raw_code[:INVITATION_PREFIX_LENGTH]
+    meta = request_meta or {}
+    actor_role = (
+        profile.role
+        if profile is not None
+        else ('CLI_OPERATOR' if actor is None else 'OPERATOR')
+    )
+    actor_username = (
+        getattr(actor, 'username', '')
+        if actor is not None
+        else 'cli_operator'
+    )
+
+    with transaction.atomic():
+        invitation = StaffInvitation.objects.create(
+            hospital=hospital,
+            role=normalized_role,
+            intended_email=normalized_email,
+            code_digest=code_digest,
+            code_prefix=code_prefix,
+            created_by=actor if (actor is not None and getattr(actor, 'is_authenticated', False)) else None,
+            expires_at=expires_at,
+        )
+        # Never log raw invitation code, SHA-256 digest, or raw intended_email.
+        record_audit_event(
+            action=AuditEvent.Action.STAFF_INVITATION_CREATED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=hospital,
+            actor=actor,
+            profile=profile,
+            actor_username=actor_username,
+            actor_role=actor_role,
+            target_type='STAFF_INVITATION',
+            target_id=str(invitation.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'invitationId': str(invitation.id),
+                'codePrefix': invitation.code_prefix,
+                'role': invitation.role,
+                'hospitalCode': hospital.code,
+                'expiresAt': invitation.expires_at.isoformat(),
+            },
+        )
+    return invitation, raw_code
+
+
+def list_hospital_invitations(hospital, *, now=None) -> dict:
+    """Return safe invitation metadata scoped strictly to one hospital."""
+    current_time = now or timezone.now()
+    invitations = (
+        StaffInvitation.objects.filter(hospital=hospital)
+        .order_by('-created_at', '-id')
+    )
+    return {
+        'hospitalCode': hospital.code,
+        'invitations': [
+            _serialize_staff_invitation(item, now=current_time)
+            for item in invitations
+        ],
+    }
+
+
+def revoke_staff_invitation(
+    hospital,
+    invitation_id,
+    actor,
+    *,
+    profile=None,
+    request_meta=None,
+    now=None,
+) -> dict:
+    """Atomically revoke an active invitation belonging to the given hospital."""
+    current_time = now or timezone.now()
+    meta = request_meta or {}
+
+    with transaction.atomic():
+        invitation = (
+            StaffInvitation.objects.select_for_update()
+            .filter(id=invitation_id, hospital=hospital)
+            .first()
+        )
+        if invitation is None:
+            raise InvitationNotFoundError('Staff invitation not found.')
+        if invitation.used_at is not None:
+            raise InvitationConflictError(
+                'This invitation has already been used and cannot be revoked.'
+            )
+        if invitation.revoked_at is not None:
+            raise InvitationConflictError(
+                'This invitation has already been revoked.'
+            )
+
+        invitation.revoked_at = current_time
+        invitation.revoked_by = (
+            actor if (actor is not None and getattr(actor, 'is_authenticated', False)) else None
+        )
+        invitation.save(update_fields=['revoked_at', 'revoked_by'])
+
+        record_audit_event(
+            action=AuditEvent.Action.STAFF_INVITATION_REVOKED,
+            outcome=AuditEvent.Outcome.SUCCESS,
+            hospital=hospital,
+            actor=actor,
+            profile=profile,
+            target_type='STAFF_INVITATION',
+            target_id=str(invitation.id),
+            request_path=meta.get('request_path', ''),
+            source_ip=meta.get('source_ip'),
+            metadata={
+                'invitationId': str(invitation.id),
+                'codePrefix': invitation.code_prefix,
+                'role': invitation.role,
+                'hospitalCode': hospital.code,
+                'expiresAt': invitation.expires_at.isoformat(),
+            },
+        )
+        return _serialize_staff_invitation(invitation, now=current_time)

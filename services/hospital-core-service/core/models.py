@@ -451,6 +451,9 @@ class AuditEvent(models.Model):
         BEDS_ADDED = 'BEDS_ADDED', 'Beds Added'
         HOSPITAL_PROFILE_UPDATED = 'HOSPITAL_PROFILE_UPDATED', 'Hospital Profile Updated'
         OPD_QUEUE_UPDATED = 'OPD_QUEUE_UPDATED', 'OPD Queue Updated'
+        STAFF_INVITATION_CREATED = 'STAFF_INVITATION_CREATED', 'Staff Invitation Created'
+        STAFF_INVITATION_REVOKED = 'STAFF_INVITATION_REVOKED', 'Staff Invitation Revoked'
+        STAFF_INVITATION_REDEEMED = 'STAFF_INVITATION_REDEEMED', 'Staff Invitation Redeemed'
 
     class Outcome(models.TextChoices):
         SUCCESS = 'SUCCESS', 'Success'
@@ -509,3 +512,74 @@ class AuditEvent(models.Model):
 
     def __str__(self):
         return f'{self.action} ({self.outcome}) by {self.actor_username or "anonymous"}'
+
+
+class StaffInvitation(models.Model):
+    """Hospital-scoped, expiring invitation storing only a SHA-256 code digest."""
+
+    class Role(models.TextChoices):
+        TRIAGE_NURSE = StaffProfile.Role.TRIAGE_NURSE, 'Triage Nurse'
+        DOCTOR = StaffProfile.Role.DOCTOR, 'Doctor'
+        HOSPITAL_ADMIN = StaffProfile.Role.HOSPITAL_ADMIN, 'Hospital Admin'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    hospital = models.ForeignKey(
+        Hospital,
+        on_delete=models.PROTECT,
+        related_name='staff_invitations',
+    )
+    role = models.CharField(max_length=32, choices=Role.choices)
+    intended_email = models.EmailField(max_length=254)
+    # Only the SHA-256 hex digest is persisted; plaintext codes are returned once.
+    code_digest = models.CharField(max_length=64, unique=True)
+    # Non-secret short prefix (first 8 chars) for safe admin listing and revocation.
+    code_prefix = models.CharField(max_length=12)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='created_staff_invitations',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+    used_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='redeemed_staff_invitations',
+    )
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='revoked_staff_invitations',
+    )
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(
+                    role__in=[
+                        'TRIAGE_NURSE',
+                        'DOCTOR',
+                        'HOSPITAL_ADMIN',
+                    ]
+                ),
+                name='chk_staff_invitation_allowed_role',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['hospital', '-created_at'],
+                name='idx_staff_inv_hosp_created',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.hospital.code} - {self.role} ({self.code_prefix}...)'
