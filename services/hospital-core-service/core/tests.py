@@ -236,6 +236,8 @@ class CityAvailabilityAPITests(TestCase):
             'name',
             'area',
             'distanceKm',
+            'latitude',
+            'longitude',
             'emergencyPhone',
             'beds',
             'avgOpdWaitMins',
@@ -250,6 +252,8 @@ class CityAvailabilityAPITests(TestCase):
             self.assertIsInstance(item['name'], str)
             self.assertIsInstance(item['area'], str)
             self.assertIsInstance(item['distanceKm'], float)
+            self.assertIsInstance(item['latitude'], float)
+            self.assertIsInstance(item['longitude'], float)
             self.assertIsInstance(item['emergencyPhone'], str)
             self.assertIsInstance(item['avgOpdWaitMins'], int)
             self.assertIn(item['status'], {'NORMAL', 'HIGH_LOAD', 'DIVERSION', 'PAUSED'})
@@ -4696,13 +4700,28 @@ class HospitalProfileAndDepartmentManagementTests(TestCase):
         self.assertEqual(hospitals[0]['area'], 'Midtown District')
 
         # Audit event stores field names only (zero raw values).
+        # Because city & area changed without fresh coordinates, stale coords were cleared too.
         event = AuditEvent.objects.get(action=AuditEvent.Action.HOSPITAL_PROFILE_UPDATED)
         self.assertEqual(event.actor_id, self.admin_hosp1.id)
         self.assertEqual(event.hospital_id, self.hosp1.id)
         self.assertEqual(
             event.metadata,
-            {'changedFields': ['area', 'avgOpdWaitMins', 'city', 'emergencyPhone', 'name']},
+            {
+                'changedFields': [
+                    'area',
+                    'avgOpdWaitMins',
+                    'city',
+                    'emergencyPhone',
+                    'latitude',
+                    'longitude',
+                    'name',
+                ]
+            },
         )
+        self.assertIsNone(data['latitude'])
+        self.assertIsNone(data['longitude'])
+        self.assertIsNone(hospitals[0]['latitude'])
+        self.assertIsNone(hospitals[0]['longitude'])
 
         # No-op patch writes zero extra audit rows.
         noop_res = self.client.patch(
@@ -4838,3 +4857,117 @@ class HospitalProfileAndDepartmentManagementTests(TestCase):
                 )
         self.card_queue.refresh_from_db()
         self.assertEqual(self.card_queue.name, original_queue_name)
+
+    def test_public_city_availability_coordinate_validation_and_half_pair_masking(self):
+        # Set one hospital to a half-pair and one to None/None.
+        h2 = Hospital.objects.get(code='hosp-002')
+        h2.latitude = Decimal('28.700000')
+        h2.longitude = None
+        h2.save(update_fields=['latitude', 'longitude'])
+
+        h3 = Hospital.objects.get(code='hosp-003')
+        h3.latitude = None
+        h3.longitude = None
+        h3.save(update_fields=['latitude', 'longitude'])
+
+        with self.assertNumQueries(1):
+            res = self.client.get(reverse('city-availability'))
+        self.assertEqual(res.status_code, 200)
+        by_code = {h['id']: h for h in res.json()['hospitals']}
+        self.assertAlmostEqual(by_code['hosp-001']['latitude'], 28.613939, places=6)
+        self.assertAlmostEqual(by_code['hosp-001']['longitude'], 77.209021, places=6)
+        self.assertIsNone(by_code['hosp-002']['latitude'])
+        self.assertIsNone(by_code['hosp-002']['longitude'])
+        self.assertIsNone(by_code['hosp-003']['latitude'])
+        self.assertIsNone(by_code['hosp-003']['longitude'])
+
+        with self.assertNumQueries(1):
+            filtered = self.client.get(f"{reverse('city-availability')}?city=New%20Delhi")
+        self.assertEqual(filtered.status_code, 200)
+        self.assertIsNotNone(filtered.json()['hospitals'][0]['latitude'])
+
+    def test_profile_coordinate_validation_and_stale_coordinate_invalidation(self):
+        # Reject half-pair, out-of-range, bool, string, and mixed-null inputs.
+        for bad_payload in (
+            {'latitude': 18.5204},
+            {'longitude': 73.8567},
+            {'latitude': 18.5204, 'longitude': None},
+            {'latitude': None, 'longitude': 73.8567},
+            {'latitude': 95.0, 'longitude': 73.8567},
+            {'latitude': 18.5204, 'longitude': -181.0},
+            {'latitude': True, 'longitude': 73.8567},
+            {'latitude': '28.6', 'longitude': 77.2},
+        ):
+            res = self.client.patch(
+                self.profile_url,
+                bad_payload,
+                content_type='application/json',
+                **self._auth(self.admin_hosp1),
+            )
+            self.assertEqual(res.status_code, 400, f'Expected 400 for {bad_payload!r}')
+
+        # Valid pair update persists and appears in both profile and public feed.
+        ok_res = self.client.patch(
+            self.profile_url,
+            {'latitude': 18.5204, 'longitude': 73.8567},
+            content_type='application/json',
+            **self._auth(self.admin_hosp1),
+        )
+        self.assertEqual(ok_res.status_code, 200)
+        self.assertAlmostEqual(ok_res.json()['latitude'], 18.5204, places=6)
+        self.assertAlmostEqual(ok_res.json()['longitude'], 73.8567, places=6)
+
+        # Updating non-location field (name / avgOpdWaitMins) preserves valid coordinates.
+        name_res = self.client.patch(
+            self.profile_url,
+            {'name': 'City General Renamed', 'avgOpdWaitMins': 19},
+            content_type='application/json',
+            **self._auth(self.admin_hosp1),
+        )
+        self.assertEqual(name_res.status_code, 200)
+        self.assertAlmostEqual(name_res.json()['latitude'], 18.5204, places=6)
+        self.assertAlmostEqual(name_res.json()['longitude'], 73.8567, places=6)
+
+        # Updating area WITHOUT fresh coordinates auto-clears stale coordinates.
+        area_res = self.client.patch(
+            self.profile_url,
+            {'area': 'New Midtown'},
+            content_type='application/json',
+            **self._auth(self.admin_hosp1),
+        )
+        self.assertEqual(area_res.status_code, 200)
+        self.assertIsNone(area_res.json()['latitude'])
+        self.assertIsNone(area_res.json()['longitude'])
+        pub_after_clear = next(
+            h for h in self.client.get(reverse('city-availability')).json()['hospitals']
+            if h['id'] == 'hosp-001'
+        )
+        self.assertIsNone(pub_after_clear['latitude'])
+        self.assertIsNone(pub_after_clear['longitude'])
+        latest_audit = AuditEvent.objects.filter(
+            action=AuditEvent.Action.HOSPITAL_PROFILE_UPDATED
+        ).order_by('-created_at', '-id').first()
+        self.assertEqual(latest_audit.metadata['changedFields'], ['area', 'latitude', 'longitude'])
+
+        # Updating city WITH fresh coordinates saves both cleanly.
+        city_with_coords = self.client.patch(
+            self.profile_url,
+            {'city': 'Pune', 'latitude': 18.5314, 'longitude': 73.8446},
+            content_type='application/json',
+            **self._auth(self.admin_hosp1),
+        )
+        self.assertEqual(city_with_coords.status_code, 200)
+        self.assertEqual(city_with_coords.json()['city'], 'Pune')
+        self.assertAlmostEqual(city_with_coords.json()['latitude'], 18.5314, places=6)
+        self.assertAlmostEqual(city_with_coords.json()['longitude'], 73.8446, places=6)
+
+        # Explicit clear (both null) succeeds.
+        clear_res = self.client.patch(
+            self.profile_url,
+            {'latitude': None, 'longitude': None},
+            content_type='application/json',
+            **self._auth(self.admin_hosp1),
+        )
+        self.assertEqual(clear_res.status_code, 200)
+        self.assertIsNone(clear_res.json()['latitude'])
+        self.assertIsNone(clear_res.json()['longitude'])

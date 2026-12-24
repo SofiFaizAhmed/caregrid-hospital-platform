@@ -1,9 +1,11 @@
 import ipaddress
 import logging
+import math
 import re
 import uuid
 from dataclasses import dataclass
 from datetime import date, timedelta, timezone as dt_timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
@@ -125,6 +127,8 @@ ALLOWED_HOSPITAL_PROFILE_FIELDS = frozenset({
     'city',
     'emergencyPhone',
     'avgOpdWaitMins',
+    'latitude',
+    'longitude',
 })
 
 ALLOWED_QUEUE_UPDATE_FIELDS = frozenset({
@@ -543,6 +547,45 @@ def compute_hospital_status(icu_available: int, icu_total: int) -> str:
     return 'NORMAL'
 
 
+def normalize_validated_coordinates(latitude, longitude):
+    """Return (float_lat, float_lon) only when both values are finite and in range.
+
+    Half-pairs, None, booleans, strings, NaN/Infinity, or out-of-range values
+    return (None, None) so public output never leaks partial or corrupt coordinates.
+    """
+    if latitude is None or longitude is None:
+        return None, None
+    if isinstance(latitude, bool) or isinstance(longitude, bool):
+        return None, None
+    if not isinstance(latitude, (int, float, Decimal)) or not isinstance(
+        longitude, (int, float, Decimal)
+    ):
+        return None, None
+    try:
+        lat = float(latitude)
+        lon = float(longitude)
+    except (TypeError, ValueError):
+        return None, None
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return None, None
+    if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lon <= 180.0):
+        return None, None
+    return lat, lon
+
+
+def _validate_coordinate_input(value, *, name, min_value, max_value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise BadRequestError(f'{name} must be a finite number between {min_value} and {max_value}.')
+    if not math.isfinite(value):
+        raise BadRequestError(f'{name} must be a finite number between {min_value} and {max_value}.')
+    if value < min_value or value > max_value:
+        raise BadRequestError(f'{name} must be between {min_value} and {max_value}.')
+    try:
+        return Decimal(str(value)).quantize(Decimal('0.000001'), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError) as exc:
+        raise BadRequestError(f'{name} must be a valid decimal coordinate.') from exc
+
+
 def normalize_city_name(raw_city) -> str:
     """Collapse leading, trailing, and repeated internal whitespace."""
     if raw_city is None:
@@ -637,6 +680,8 @@ def get_city_availability_payload(city=None) -> dict:
         'name',
         'area',
         'distance_km',
+        'latitude',
+        'longitude',
         'emergency_phone',
         'avg_opd_wait_mins',
         'public_status_paused',
@@ -653,12 +698,15 @@ def get_city_availability_payload(city=None) -> dict:
     hospitals = []
     for row in bed_counts:
         is_paused = bool(row['public_status_paused'])
+        lat, lon = normalize_validated_coordinates(row['latitude'], row['longitude'])
         if is_paused:
             hospitals.append({
                 'id': row['code'],
                 'name': row['name'],
                 'area': row['area'],
                 'distanceKm': float(row['distance_km']),
+                'latitude': lat,
+                'longitude': lon,
                 'emergencyPhone': row['emergency_phone'],
                 'beds': {
                     'icu': {'available': None, 'total': None},
@@ -677,6 +725,8 @@ def get_city_availability_payload(city=None) -> dict:
                 'name': row['name'],
                 'area': row['area'],
                 'distanceKm': float(row['distance_km']),
+                'latitude': lat,
+                'longitude': lon,
                 'emergencyPhone': row['emergency_phone'],
                 'beds': {
                     'icu': {
@@ -789,6 +839,7 @@ def set_hospital_public_visibility(
 
 
 def _serialize_hospital_profile(hospital):
+    lat, lon = normalize_validated_coordinates(hospital.latitude, hospital.longitude)
     return {
         'code': hospital.code,
         'name': hospital.name,
@@ -797,6 +848,8 @@ def _serialize_hospital_profile(hospital):
         'emergencyPhone': hospital.emergency_phone,
         'avgOpdWaitMins': hospital.avg_opd_wait_mins,
         'distanceKm': float(hospital.distance_km),
+        'latitude': lat,
+        'longitude': lon,
         'isActive': hospital.is_active,
         'publicStatusPaused': hospital.public_status_paused,
         'publicPauseReason': hospital.public_pause_reason,
@@ -887,6 +940,35 @@ def update_hospital_profile(
             raise BadRequestError('avgOpdWaitMins must be an integer between 0 and 1440.')
         validated['avg_opd_wait_mins'] = raw
 
+    has_lat = 'latitude' in payload
+    has_lon = 'longitude' in payload
+    has_coord_pair = has_lat and has_lon
+    if has_lat != has_lon:
+        raise BadRequestError('Both latitude and longitude must be provided together.')
+    if has_coord_pair:
+        raw_lat = payload['latitude']
+        raw_lon = payload['longitude']
+        if raw_lat is None and raw_lon is None:
+            validated['latitude'] = None
+            validated['longitude'] = None
+        elif raw_lat is None or raw_lon is None:
+            raise BadRequestError(
+                'Both latitude and longitude must be finite numbers or both null.'
+            )
+        else:
+            validated['latitude'] = _validate_coordinate_input(
+                raw_lat, name='latitude', min_value=-90.0, max_value=90.0
+            )
+            validated['longitude'] = _validate_coordinate_input(
+                raw_lon, name='longitude', min_value=-180.0, max_value=180.0
+            )
+
+    has_fresh_coords = (
+        has_coord_pair
+        and validated['latitude'] is not None
+        and validated['longitude'] is not None
+    )
+
     meta = request_meta or {}
     field_to_api_name = {
         'name': 'name',
@@ -894,6 +976,8 @@ def update_hospital_profile(
         'city': 'city',
         'emergency_phone': 'emergencyPhone',
         'avg_opd_wait_mins': 'avgOpdWaitMins',
+        'latitude': 'latitude',
+        'longitude': 'longitude',
     }
 
     with transaction.atomic():
@@ -912,13 +996,23 @@ def update_hospital_profile(
                 target_hospital=hospital,
             )
 
-        changed_api_fields = []
+        changed_api_fields = set()
         update_fields = []
         for model_field, next_value in validated.items():
             if getattr(hospital, model_field) != next_value:
                 setattr(hospital, model_field, next_value)
                 update_fields.append(model_field)
-                changed_api_fields.append(field_to_api_name[model_field])
+                changed_api_fields.add(field_to_api_name[model_field])
+
+        location_changed = ('city' in update_fields) or ('area' in update_fields)
+        if location_changed and not has_fresh_coords:
+            if hospital.latitude is not None or hospital.longitude is not None:
+                hospital.latitude = None
+                hospital.longitude = None
+                for coord_field in ('latitude', 'longitude'):
+                    if coord_field not in update_fields:
+                        update_fields.append(coord_field)
+                    changed_api_fields.add(coord_field)
 
         if not update_fields:
             return _serialize_hospital_profile(hospital)
