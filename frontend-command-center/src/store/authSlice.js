@@ -122,6 +122,14 @@ const authSlice = createSlice({
         state.status = 'idle'
       }
     },
+    cancelPendingLogin(state) {
+      state.activeLoginRequestId = null
+      if (state.status === 'loading' || state.status === 'error') {
+        state.status = 'idle'
+      }
+      state.error = null
+      state.errorType = null
+    },
   },
   extraReducers: (builder) => {
     builder
@@ -173,5 +181,6 @@ export const {
   expireSession,
   lockSession,
   clearAuthError,
+  cancelPendingLogin,
 } = authSlice.actions
 export default authSlice.reducer

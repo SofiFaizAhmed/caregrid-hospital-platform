@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useDispatch, useSelector, useStore } from 'react-redux'
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import CareGridHeader from '../components/CareGridHeader.jsx'
 import CareNetworkIllustration from '../components/CareNetworkIllustration.jsx'
 import PasswordField from '../components/PasswordField.jsx'
 import { ApiError, signupPublicUser } from '../services/api.js'
-import { clearAuthError, loginAndLoadProfile } from '../store/authSlice.js'
+import {
+  cancelPendingLogin,
+  clearAuthError,
+  loginAndLoadProfile,
+} from '../store/authSlice.js'
 import {
   GUEST_LINKS,
   PORTAL_IDS,
@@ -26,13 +30,29 @@ function LoginPage() {
   const attemptRef = useRef(0)
   const isMountedRef = useRef(true)
   const tabRefs = useRef({})
+  const loginThunkRef = useRef(null)
+
+  const cancelActiveLogin = useCallback(() => {
+    attemptRef.current += 1
+    const inFlightThunk = loginThunkRef.current
+    loginThunkRef.current = null
+    dispatch(cancelPendingLogin())
+    if (inFlightThunk && typeof inFlightThunk.abort === 'function') {
+      inFlightThunk.abort()
+    }
+  }, [dispatch])
 
   useEffect(() => {
     isMountedRef.current = true
     return () => {
       isMountedRef.current = false
+      // Only cancel on unmount when a login request is actually in flight,
+      // so initial dev double-mount never clears locked/expired alerts.
+      if (loginThunkRef.current) {
+        cancelActiveLogin()
+      }
     }
-  }, [])
+  }, [cancelActiveLogin])
 
   const { accessToken, user, status, error, errorType } = useSelector(
     (state) => state.auth
@@ -60,10 +80,9 @@ function LoginPage() {
   useEffect(() => {
     if (prevContextRef.current !== activeContextKey) {
       prevContextRef.current = activeContextKey
-      attemptRef.current += 1
-      dispatch(clearAuthError())
+      cancelActiveLogin()
     }
-  }, [activeContextKey, dispatch])
+  }, [activeContextKey, cancelActiveLogin])
 
   if (accessToken && user) {
     const targetRoute = getDefaultRouteForRole(user.role)
@@ -118,7 +137,7 @@ function LoginPage() {
     if (nextPortal === activePortal) {
       return
     }
-    attemptRef.current += 1
+    cancelActiveLogin()
     setIsSigningUp(false)
     setFormState((prev) =>
       resetFormForContextChange(prev, {
@@ -126,9 +145,6 @@ function LoginPage() {
         nextMode: 'signin',
       })
     )
-    if (error) {
-      dispatch(clearAuthError())
-    }
     syncUrlParams(nextPortal, 'signin')
   }
 
@@ -146,7 +162,7 @@ function LoginPage() {
     if (nextMode === activeMode) {
       return
     }
-    attemptRef.current += 1
+    cancelActiveLogin()
     setIsSigningUp(false)
     setFormState((prev) =>
       resetFormForContextChange(prev, {
@@ -154,9 +170,6 @@ function LoginPage() {
         nextMode,
       })
     )
-    if (error) {
-      dispatch(clearAuthError())
-    }
     syncUrlParams(activePortal, nextMode)
   }
 
@@ -203,7 +216,12 @@ function LoginPage() {
       username: loginUsername,
       password: loginPassword,
     })
-    const resultAction = await dispatch(loginAndLoadProfile(credentials))
+    const thunkPromise = dispatch(loginAndLoadProfile(credentials))
+    loginThunkRef.current = thunkPromise
+    const resultAction = await thunkPromise
+    if (loginThunkRef.current === thunkPromise) {
+      loginThunkRef.current = null
+    }
 
     if (!isMountedRef.current || attemptId !== attemptRef.current) {
       return
@@ -267,7 +285,7 @@ function LoginPage() {
         return
       }
 
-      const loginResult = await dispatch(
+      const thunkPromise = dispatch(
         loginAndLoadProfile(
           buildLoginCredentialsPayload({
             username: trimmedUsername,
@@ -275,6 +293,11 @@ function LoginPage() {
           })
         )
       )
+      loginThunkRef.current = thunkPromise
+      const loginResult = await thunkPromise
+      if (loginThunkRef.current === thunkPromise) {
+        loginThunkRef.current = null
+      }
 
       if (!isMountedRef.current || attemptId !== attemptRef.current) {
         return

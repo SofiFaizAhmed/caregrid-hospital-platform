@@ -52,7 +52,10 @@ const FEED_STATUS_BADGES = {
   },
 }
 
-function CityHospitalBrowser({ initialCity = '' }) {
+function CityHospitalBrowser({
+  initialCity = '',
+  focusCitySelector = false,
+}) {
   const normalizedInitial = normalizeCityName(initialCity)
   const [cities, setCities] = useState([])
   const [citiesLoading, setCitiesLoading] = useState(true)
@@ -75,6 +78,19 @@ function CityHospitalBrowser({ initialCity = '' }) {
   const activeControllerRef = useRef(null)
   const selectedCityRef = useRef(feed.selectedCity)
   const isMountedRef = useRef(true)
+  const citySelectRef = useRef(null)
+  const hasFocusedCityRef = useRef(false)
+
+  useEffect(() => {
+    if (!focusCitySelector) {
+      hasFocusedCityRef.current = false
+      return
+    }
+    if (!citiesLoading && !hasFocusedCityRef.current && citySelectRef.current) {
+      hasFocusedCityRef.current = true
+      citySelectRef.current.focus({ preventScroll: true })
+    }
+  }, [focusCitySelector, citiesLoading])
 
   useEffect(() => {
     isMountedRef.current = true
@@ -371,6 +387,7 @@ function CityHospitalBrowser({ initialCity = '' }) {
               City
             </label>
             <select
+              ref={citySelectRef}
               id="city-selector"
               className="form-select"
               value={selectedCity}

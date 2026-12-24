@@ -7,7 +7,7 @@ export const PORTAL_MODES = {
 }
 
 export const GUEST_LINKS = {
-  browseHospitals: '/hospitals',
+  browseHospitals: '/hospitals#city-selector',
   trackOpdToken: '/hospitals#opd-tracker-heading',
 }
 

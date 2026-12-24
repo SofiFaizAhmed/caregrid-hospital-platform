@@ -6,6 +6,7 @@ import OpdTokenTracker from '../components/OpdTokenTracker.jsx'
 
 function GuestHospitalsPage() {
   const { hash } = useLocation()
+  const focusCitySelector = hash === '#city-selector'
 
   useEffect(() => {
     if (!hash) {
@@ -15,7 +16,10 @@ function GuestHospitalsPage() {
     const targetId = hash.replace(/^#/, '')
     const targetElement = document.getElementById(targetId)
     if (targetElement) {
-      targetElement.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      targetElement.scrollIntoView({
+        behavior: 'smooth',
+        block: targetId === 'city-selector' ? 'center' : 'start',
+      })
     }
   }, [hash])
 
@@ -36,7 +40,7 @@ function GuestHospitalsPage() {
 
         <OpdTokenTracker />
 
-        <CityHospitalBrowser />
+        <CityHospitalBrowser focusCitySelector={focusCitySelector} />
       </main>
 
       <footer className="bg-white border-top py-3 mt-auto">

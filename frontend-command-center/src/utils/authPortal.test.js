@@ -73,9 +73,9 @@ describe('authPortal pure helpers', () => {
     assert.equal('LOCAL_DEV_DEFAULT_PASSWORD' in authPortal, false)
   })
 
-  it('provides clean guest links matching the OPD tracker heading ID', () => {
+  it('provides clean guest links targeting the city selector and OPD tracker', () => {
     assert.deepEqual(GUEST_LINKS, {
-      browseHospitals: '/hospitals',
+      browseHospitals: '/hospitals#city-selector',
       trackOpdToken: '/hospitals#opd-tracker-heading',
     })
   })

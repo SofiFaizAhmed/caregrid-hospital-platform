@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { configureStore } from '@reduxjs/toolkit'
 import authReducer, {
+  cancelPendingLogin,
   expireSession,
   lockSession,
   loginAndLoadProfile,
@@ -249,5 +250,147 @@ describe('authSlice login requestId isolation', () => {
     })
     assert.equal(store.getState().auth.status, 'loading')
     assert.equal(store.getState().auth.error, null)
+  })
+
+  it('ignores delayed fulfillment after cancelPendingLogin (portal/mode switch)', async () => {
+    const loginDeferred = createDeferred()
+
+    globalThis.fetch = async (url) => {
+      if (url.includes('/auth/login')) {
+        return loginDeferred.promise
+      }
+      if (url.includes('/auth/me')) {
+        return makeJsonResponse({
+          username: 'early_user',
+          role: 'PUBLIC_USER',
+          hospitalCode: null,
+          savedCity: 'New Delhi',
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    }
+
+    const store = createTestStore()
+    const loginPromise = store.dispatch(
+      loginAndLoadProfile({ username: 'early_user', password: 'pw' })
+    )
+    assert.equal(store.getState().auth.status, 'loading')
+    assert.ok(store.getState().auth.activeLoginRequestId)
+
+    // User switches portal or mode while login is pending
+    store.dispatch(cancelPendingLogin())
+    assert.equal(store.getState().auth.activeLoginRequestId, null)
+    assert.equal(store.getState().auth.status, 'idle')
+    assert.equal(store.getState().auth.error, null)
+
+    loginDeferred.resolve(
+      makeJsonResponse({ access: 'early-access', refresh: 'early-refresh' })
+    )
+    await loginPromise
+
+    const auth = store.getState().auth
+    assert.equal(auth.status, 'idle')
+    assert.equal(auth.user, null)
+    assert.equal(auth.accessToken, null)
+    assert.equal(auth.refreshToken, null)
+    assert.equal(auth.error, null)
+    assert.equal(auth.activeLoginRequestId, null)
+  })
+
+  it('ignores delayed rejection after cancelPendingLogin (portal/mode switch)', async () => {
+    const loginDeferred = createDeferred()
+
+    globalThis.fetch = async (url) => {
+      if (url.includes('/auth/login')) {
+        return loginDeferred.promise
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    }
+
+    const store = createTestStore()
+    const loginPromise = store.dispatch(
+      loginAndLoadProfile({ username: 'wrong_user', password: 'wrong' })
+    )
+    assert.equal(store.getState().auth.status, 'loading')
+
+    store.dispatch(cancelPendingLogin())
+    loginDeferred.resolve(
+      makeJsonResponse({ detail: 'Invalid credentials' }, 401)
+    )
+    await loginPromise
+
+    const auth = store.getState().auth
+    assert.equal(auth.status, 'idle')
+    assert.equal(auth.error, null)
+    assert.equal(auth.errorType, null)
+    assert.equal(auth.user, null)
+    assert.equal(auth.accessToken, null)
+  })
+
+  it('authenticates only Request B when Request A is cancelled and both resolve later', async () => {
+    const loginADeferred = createDeferred()
+    const loginBDeferred = createDeferred()
+
+    globalThis.fetch = async (url, options = {}) => {
+      if (url.includes('/auth/login')) {
+        const body = JSON.parse(options.body || '{}')
+        if (body.username === 'user_a') {
+          return loginADeferred.promise
+        }
+        return loginBDeferred.promise
+      }
+      if (url.includes('/auth/me')) {
+        if (options.headers?.Authorization === 'Bearer access-a') {
+          return makeJsonResponse({
+            username: 'user_a',
+            role: 'PUBLIC_USER',
+            hospitalCode: null,
+          })
+        }
+        return makeJsonResponse({
+          username: 'staff_b',
+          role: 'TRIAGE_NURSE',
+          hospitalCode: 'hosp-001',
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    }
+
+    const store = createTestStore()
+
+    // Request A starts, then user switches portal (cancel)
+    const promiseA = store.dispatch(
+      loginAndLoadProfile({ username: 'user_a', password: 'pw-a' })
+    )
+    store.dispatch(cancelPendingLogin())
+
+    // Request B starts in the new portal
+    const promiseB = store.dispatch(
+      loginAndLoadProfile({ username: 'staff_b', password: 'pw-b' })
+    )
+
+    // Delayed A resolves first — must be ignored completely
+    loginADeferred.resolve(
+      makeJsonResponse({ access: 'access-a', refresh: 'refresh-a' })
+    )
+    await promiseA
+
+    assert.equal(store.getState().auth.user, null)
+    assert.equal(store.getState().auth.accessToken, null)
+    assert.equal(store.getState().auth.status, 'loading')
+
+    // Now Request B resolves — only B authenticates
+    loginBDeferred.resolve(
+      makeJsonResponse({ access: 'access-b', refresh: 'refresh-b' })
+    )
+    await promiseB
+
+    const auth = store.getState().auth
+    assert.equal(auth.status, 'authenticated')
+    assert.equal(auth.user?.username, 'staff_b')
+    assert.equal(auth.user?.role, 'TRIAGE_NURSE')
+    assert.equal(auth.accessToken, 'access-b')
+    assert.equal(auth.refreshToken, 'refresh-b')
+    assert.equal(auth.error, null)
   })
 })
