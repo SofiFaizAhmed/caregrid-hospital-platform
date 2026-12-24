@@ -1,5 +1,10 @@
 import { useState } from 'react'
 
+/**
+ * Password input with an accessible Show/Hide toggle.
+ * Parents should pass a `key` tied to the active portal/mode so password
+ * visibility automatically resets back to hidden on any context switch.
+ */
 function PasswordField({
   id,
   name,

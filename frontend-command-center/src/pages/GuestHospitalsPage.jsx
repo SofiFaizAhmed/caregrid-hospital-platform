@@ -1,8 +1,24 @@
+import { useEffect } from 'react'
+import { useLocation } from 'react-router-dom'
 import CareGridHeader from '../components/CareGridHeader.jsx'
 import CityHospitalBrowser from '../components/CityHospitalBrowser.jsx'
 import OpdTokenTracker from '../components/OpdTokenTracker.jsx'
 
 function GuestHospitalsPage() {
+  const { hash } = useLocation()
+
+  useEffect(() => {
+    if (!hash) {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
+      return
+    }
+    const targetId = hash.replace(/^#/, '')
+    const targetElement = document.getElementById(targetId)
+    if (targetElement) {
+      targetElement.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }, [hash])
+
   return (
     <div className="d-flex flex-column min-vh-100">
       <CareGridHeader showGuestAuthLinks />

@@ -7,15 +7,16 @@ import PasswordField from '../components/PasswordField.jsx'
 import { ApiError, signupPublicUser } from '../services/api.js'
 import { clearAuthError, loginAndLoadProfile } from '../store/authSlice.js'
 import {
-  PORTAL_DEV_ACCOUNTS,
+  GUEST_LINKS,
   PORTAL_IDS,
   buildLoginCredentialsPayload,
+  createInitialPortalFormState,
+  getNextPortalTabId,
   getPortalMeta,
+  resetFormForContextChange,
   resolveInitialPortalState,
 } from '../utils/authPortal.js'
 import { getDefaultRouteForRole } from '../utils/roleRouting.js'
-
-const LOCAL_DEV_DEFAULT_PASSWORD = 'CareGrid-Local-Dev-2026!'
 
 function LoginPage() {
   const dispatch = useDispatch()
@@ -24,6 +25,7 @@ function LoginPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const attemptRef = useRef(0)
   const isMountedRef = useRef(true)
+  const tabRefs = useRef({})
 
   useEffect(() => {
     isMountedRef.current = true
@@ -38,20 +40,30 @@ function LoginPage() {
 
   const { portal: activePortal, mode: activeMode } =
     resolveInitialPortalState(searchParams)
+  const activeContextKey = `${activePortal}:${activeMode}`
 
-  // Sign-in form state (shared credentials only; UI tabs never send a role).
-  const [loginUsername, setLoginUsername] = useState('')
-  const [loginPassword, setLoginPassword] = useState('')
-  const [loginValidationError, setLoginValidationError] = useState(null)
-
-  // Public User signup state (used exclusively in User -> Create Account).
-  const [signupUsername, setSignupUsername] = useState('')
-  const [signupCity, setSignupCity] = useState('')
-  const [signupPassword, setSignupPassword] = useState('')
-  const [signupPasswordConfirm, setSignupPasswordConfirm] = useState('')
-  const [signupError, setSignupError] = useState(null)
-  const [signupErrorKind, setSignupErrorKind] = useState('error')
+  const [rawFormState, setFormState] = useState(() =>
+    createInitialPortalFormState({ portal: activePortal, mode: activeMode })
+  )
   const [isSigningUp, setIsSigningUp] = useState(false)
+
+  // Guarantee clean reset on URL-driven switches (tabs, mode toggles, Back/Forward).
+  const formState =
+    rawFormState.contextKey === activeContextKey
+      ? rawFormState
+      : resetFormForContextChange(rawFormState, {
+          nextPortal: activePortal,
+          nextMode: activeMode,
+        })
+
+  const prevContextRef = useRef(activeContextKey)
+  useEffect(() => {
+    if (prevContextRef.current !== activeContextKey) {
+      prevContextRef.current = activeContextKey
+      attemptRef.current += 1
+      dispatch(clearAuthError())
+    }
+  }, [activeContextKey, dispatch])
 
   if (accessToken && user) {
     const targetRoute = getDefaultRouteForRole(user.role)
@@ -62,21 +74,36 @@ function LoginPage() {
 
   const portalMeta = getPortalMeta(activePortal)
   const isLoading = status === 'loading'
-  const devAccounts = PORTAL_DEV_ACCOUNTS[activePortal] || []
+  const {
+    resetSeq,
+    loginUsername,
+    loginPassword,
+    loginValidationError,
+    loginNotice,
+    signupUsername,
+    signupCity,
+    signupPassword,
+    signupPasswordConfirm,
+    signupError,
+    signupErrorKind,
+  } = formState
 
-  const loginAlertMessage = loginValidationError || error
+  const loginAlertMessage = loginValidationError || error || loginNotice
+  const isInfoNotice = !loginValidationError && !error && Boolean(loginNotice)
   const loginAlertTitle =
     errorType === 'locked'
       ? 'Workstation Locked'
       : errorType === 'expired'
         ? 'Session Expired'
         : errorType === 'network'
-          ? 'Backend Unreachable'
+          ? 'Service Temporarily Unavailable'
           : errorType === 'credentials'
-            ? 'Authentication Failed'
+            ? 'Sign-In Failed'
             : loginValidationError
-              ? 'Missing Credentials'
-              : 'Sign-In Error'
+              ? 'Missing Details'
+              : isInfoNotice
+                ? 'Account Created'
+                : 'Sign-In Error'
 
   function syncUrlParams(nextPortal, nextMode) {
     const next = new URLSearchParams()
@@ -88,41 +115,74 @@ function LoginPage() {
   }
 
   function handleSelectPortal(nextPortal) {
-    setLoginValidationError(null)
-    setSignupError(null)
+    if (nextPortal === activePortal) {
+      return
+    }
+    attemptRef.current += 1
+    setIsSigningUp(false)
+    setFormState((prev) =>
+      resetFormForContextChange(prev, {
+        nextPortal,
+        nextMode: 'signin',
+      })
+    )
     if (error) {
       dispatch(clearAuthError())
     }
     syncUrlParams(nextPortal, 'signin')
   }
 
+  function handlePortalTabKeyDown(event, portalId) {
+    const nextPortal = getNextPortalTabId(portalId, event.key)
+    if (!nextPortal) {
+      return
+    }
+    event.preventDefault()
+    handleSelectPortal(nextPortal)
+    tabRefs.current[nextPortal]?.focus()
+  }
+
   function handleSelectMode(nextMode) {
-    setLoginValidationError(null)
-    setSignupError(null)
+    if (nextMode === activeMode) {
+      return
+    }
+    attemptRef.current += 1
+    setIsSigningUp(false)
+    setFormState((prev) =>
+      resetFormForContextChange(prev, {
+        nextPortal: activePortal,
+        nextMode,
+      })
+    )
     if (error) {
       dispatch(clearAuthError())
     }
     syncUrlParams(activePortal, nextMode)
   }
 
-  function handleLoginFieldChange(setter) {
-    return (event) => {
-      setter(event.target.value)
-      if (loginValidationError) {
-        setLoginValidationError(null)
-      }
-      if (error) {
-        dispatch(clearAuthError())
-      }
-    }
+  function syncFormContext(prev) {
+    return prev.contextKey === activeContextKey
+      ? prev
+      : resetFormForContextChange(prev, {
+          nextPortal: activePortal,
+          nextMode: activeMode,
+        })
   }
 
-  function handleQuickFill(accountUsername) {
-    setLoginUsername(accountUsername)
-    setLoginPassword(LOCAL_DEV_DEFAULT_PASSWORD)
-    setLoginValidationError(null)
-    if (error) {
-      dispatch(clearAuthError())
+  function updateFormField(fieldName, { clearLoginErrors = false, clearSignupErrors = false } = {}) {
+    return (event) => {
+      const value = event.target.value
+      setFormState((prev) => ({
+        ...syncFormContext(prev),
+        [fieldName]: value,
+        ...(clearLoginErrors
+          ? { loginValidationError: null, loginNotice: null }
+          : {}),
+        ...(clearSignupErrors ? { signupError: null } : {}),
+      }))
+      if (clearLoginErrors && error) {
+        dispatch(clearAuthError())
+      }
     }
   }
 
@@ -130,7 +190,11 @@ function LoginPage() {
     event.preventDefault()
 
     if (!loginUsername.trim() || !loginPassword) {
-      setLoginValidationError('Enter both your username and password.')
+      setFormState((prev) => ({
+        ...syncFormContext(prev),
+        loginValidationError: 'Enter both your username and password.',
+        loginNotice: null,
+      }))
       return
     }
 
@@ -170,20 +234,26 @@ function LoginPage() {
       !signupPassword ||
       !signupPasswordConfirm
     ) {
-      setSignupErrorKind('validation')
-      setSignupError('Complete all fields to create your public account.')
+      setFormState((prev) => ({
+        ...syncFormContext(prev),
+        signupErrorKind: 'validation',
+        signupError: 'Complete all fields to create your public account.',
+      }))
       return
     }
 
     if (signupPassword !== signupPasswordConfirm) {
-      setSignupErrorKind('validation')
-      setSignupError('Passwords do not match.')
+      setFormState((prev) => ({
+        ...syncFormContext(prev),
+        signupErrorKind: 'validation',
+        signupError: 'Passwords do not match.',
+      }))
       return
     }
 
     const attemptId = ++attemptRef.current
     setIsSigningUp(true)
-    setSignupError(null)
+    setFormState((prev) => ({ ...syncFormContext(prev), signupError: null }))
 
     try {
       await signupPublicUser({
@@ -227,22 +297,32 @@ function LoginPage() {
         return
       }
 
-      setSignupErrorKind('warning')
-      setSignupError(
-        'Your account was created, but automatic sign-in failed. Please sign in manually.'
-      )
-      setLoginUsername(trimmedUsername)
+      setFormState((prev) => ({
+        ...createInitialPortalFormState({ portal: 'user', mode: 'signin' }),
+        resetSeq: prev.resetSeq + 1,
+        loginUsername: trimmedUsername,
+        loginNotice:
+          'Your account is ready. Please sign in with your new username and password.',
+      }))
+      prevContextRef.current = 'user:signin'
       syncUrlParams('user', 'signin')
     } catch (signupErr) {
       if (!isMountedRef.current || attemptId !== attemptRef.current) {
         return
       }
       if (signupErr instanceof ApiError) {
-        setSignupErrorKind(signupErr.type === 'rate_limit' ? 'warning' : 'error')
-        setSignupError(signupErr.message)
+        setFormState((prev) => ({
+          ...syncFormContext(prev),
+          signupErrorKind:
+            signupErr.type === 'rate_limit' ? 'warning' : 'error',
+          signupError: signupErr.message,
+        }))
       } else {
-        setSignupErrorKind('error')
-        setSignupError('Unable to create your account right now.')
+        setFormState((prev) => ({
+          ...syncFormContext(prev),
+          signupErrorKind: 'error',
+          signupError: 'Unable to create your account right now.',
+        }))
       }
     } finally {
       if (isMountedRef.current && attemptId === attemptRef.current) {
@@ -272,9 +352,8 @@ function LoginPage() {
                   Real-Time Hospital Capacity &amp; OPD Access
                 </h1>
                 <p className="small mb-0 text-white-50">
-                  Unified portal connecting public visitors, hospital clinical
-                  teams, administrators, and city health authorities — with
-                  server-verified role routing.
+                  A unified portal for public visitors, hospital care teams,
+                  administrators, and city health authorities.
                 </p>
               </div>
 
@@ -315,15 +394,22 @@ function LoginPage() {
                   return (
                     <div key={portalId} className="col-4">
                       <button
+                        ref={(element) => {
+                          tabRefs.current[portalId] = element
+                        }}
                         type="button"
                         role="tab"
                         id={`portal-tab-${portalId}`}
                         aria-selected={selected}
                         aria-controls={`portal-panel-${portalId}`}
+                        tabIndex={selected ? 0 : -1}
                         className={`btn w-100 py-2 px-2 fw-semibold small caregrid-portal-tab ${
                           selected ? 'active' : ''
                         }`}
                         onClick={() => handleSelectPortal(portalId)}
+                        onKeyDown={(event) =>
+                          handlePortalTabKeyDown(event, portalId)
+                        }
                       >
                         {meta.label}
                       </button>
@@ -381,19 +467,21 @@ function LoginPage() {
                   </button>
                 </div>
 
-                {/* SIGN IN MODE (all 3 portals use the exact same backend login) */}
+                {/* SIGN IN MODE (shared sign-in for all 3 portals) */}
                 {activeMode === 'signin' && (
                   <>
                     {loginAlertMessage && (
                       <div
                         className={`alert ${
-                          errorType === 'network' ||
-                          errorType === 'expired' ||
-                          errorType === 'locked'
-                            ? 'alert-warning'
-                            : 'alert-danger'
+                          isInfoNotice
+                            ? 'alert-info'
+                            : errorType === 'network' ||
+                                errorType === 'expired' ||
+                                errorType === 'locked'
+                              ? 'alert-warning'
+                              : 'alert-danger'
                         } py-2 px-3 small`}
-                        role="alert"
+                        role={isInfoNotice ? 'status' : 'alert'}
                       >
                         <strong className="d-block">{loginAlertTitle}</strong>
                         <span>{loginAlertMessage}</span>
@@ -415,19 +503,24 @@ function LoginPage() {
                           className="form-control"
                           autoComplete="username"
                           value={loginUsername}
-                          onChange={handleLoginFieldChange(setLoginUsername)}
+                          onChange={updateFormField('loginUsername', {
+                            clearLoginErrors: true,
+                          })}
                           disabled={isLoading}
                           required
                         />
                       </div>
 
                       <PasswordField
+                        key={`${activeContextKey}-${resetSeq}-login-password`}
                         id="login-password"
                         name="password"
                         label="Password"
                         autoComplete="current-password"
                         value={loginPassword}
-                        onChange={handleLoginFieldChange(setLoginPassword)}
+                        onChange={updateFormField('loginPassword', {
+                          clearLoginErrors: true,
+                        })}
                         disabled={isLoading}
                         required
                       />
@@ -448,8 +541,7 @@ function LoginPage() {
                     </form>
 
                     <p className="text-secondary small mt-2 mb-0">
-                      Access is verified strictly by the server — selecting a
-                      portal tab never grants a role.
+                      Your account determines your workspace after you sign in.
                     </p>
                   </>
                 )}
@@ -486,12 +578,9 @@ function LoginPage() {
                           autoComplete="username"
                           maxLength={150}
                           value={signupUsername}
-                          onChange={(event) => {
-                            setSignupUsername(event.target.value)
-                            if (signupError) {
-                              setSignupError(null)
-                            }
-                          }}
+                          onChange={updateFormField('signupUsername', {
+                            clearSignupErrors: true,
+                          })}
                           disabled={isSigningUp}
                           required
                         />
@@ -512,45 +601,38 @@ function LoginPage() {
                           placeholder="e.g., New Delhi"
                           maxLength={120}
                           value={signupCity}
-                          onChange={(event) => {
-                            setSignupCity(event.target.value)
-                            if (signupError) {
-                              setSignupError(null)
-                            }
-                          }}
+                          onChange={updateFormField('signupCity', {
+                            clearSignupErrors: true,
+                          })}
                           disabled={isSigningUp}
                           required
                         />
                       </div>
 
                       <PasswordField
+                        key={`${activeContextKey}-${resetSeq}-signup-password`}
                         id="signup-password"
                         name="password"
                         label="Password"
                         autoComplete="new-password"
                         value={signupPassword}
-                        onChange={(event) => {
-                          setSignupPassword(event.target.value)
-                          if (signupError) {
-                            setSignupError(null)
-                          }
-                        }}
+                        onChange={updateFormField('signupPassword', {
+                          clearSignupErrors: true,
+                        })}
                         disabled={isSigningUp}
                         required
                       />
 
                       <PasswordField
+                        key={`${activeContextKey}-${resetSeq}-signup-password-confirm`}
                         id="signup-password-confirm"
                         name="passwordConfirm"
                         label="Confirm Password"
                         autoComplete="new-password"
                         value={signupPasswordConfirm}
-                        onChange={(event) => {
-                          setSignupPasswordConfirm(event.target.value)
-                          if (signupError) {
-                            setSignupError(null)
-                          }
-                        }}
+                        onChange={updateFormField('signupPasswordConfirm', {
+                          clearSignupErrors: true,
+                        })}
                         disabled={isSigningUp}
                         required
                       />
@@ -575,13 +657,13 @@ function LoginPage() {
                     </form>
 
                     <p className="text-secondary small mt-2 mb-0">
-                      Public accounts never grant access to hospital staff or
-                      administrator tools. No email or medical records required.
+                      Public accounts are for finding hospitals and tracking OPD
+                      tokens. No email or medical records are needed.
                     </p>
                   </>
                 )}
 
-                {/* STAFF / ADMIN -> HONEST INVITATION-REQUIRED NOTICE */}
+                {/* STAFF / ADMIN -> INVITATION-REQUIRED NOTICE */}
                 {(activePortal === 'staff' || activePortal === 'admin') &&
                   activeMode === 'invite' && (
                     <div
@@ -615,13 +697,13 @@ function LoginPage() {
                     </p>
                     <div className="d-flex flex-wrap gap-2">
                       <Link
-                        to="/hospitals"
+                        to={GUEST_LINKS.browseHospitals}
                         className="btn btn-sm btn-outline-primary fw-semibold"
                       >
                         Browse Hospitals
                       </Link>
                       <Link
-                        to="/hospitals#opd-tracker-heading"
+                        to={GUEST_LINKS.trackOpdToken}
                         className="btn btn-sm btn-outline-secondary fw-semibold"
                       >
                         Track OPD Token
@@ -629,42 +711,14 @@ function LoginPage() {
                     </div>
                   </div>
                 )}
-
-                {/* Local Dev Quick-Fill (DEV builds only) */}
-                {import.meta.env.DEV &&
-                  activeMode === 'signin' &&
-                  devAccounts.length > 0 && (
-                    <div className="mt-4 pt-3 border-top">
-                      <p className="text-secondary small fw-semibold mb-2">
-                        Local Dev Quick-Fill ({portalMeta.label})
-                      </p>
-                      <div className="d-flex flex-wrap gap-2">
-                        {devAccounts.map((account) => (
-                          <button
-                            key={account.username}
-                            type="button"
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => handleQuickFill(account.username)}
-                            disabled={isLoading}
-                          >
-                            {account.label}
-                          </button>
-                        ))}
-                      </div>
-                      <p className="text-secondary small mt-2 mb-0">
-                        Available only in local development builds. Populates
-                        fictional demo credentials.
-                      </p>
-                    </div>
-                  )}
               </div>
             </div>
           </div>
         </div>
 
         <p className="text-secondary small mt-3 mb-0 text-center">
-          CareGrid Operations Network · Tokens held in memory only · Fictional
-          demonstration data
+          CareGrid Healthcare Network · Sessions stay private in this tab ·
+          Fictional demonstration data
         </p>
       </main>
     </div>
