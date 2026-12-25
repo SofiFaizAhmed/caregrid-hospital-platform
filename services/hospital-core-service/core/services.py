@@ -751,6 +751,10 @@ def get_city_availability_payload(city=None) -> dict:
                 & ~Q(wards__beds__status=Bed.BedStatus.PENDING_CHECK)
             ),
         ),
+        latest_bed_updated_at=Max(
+            'wards__beds__updated_at',
+            filter=~Q(wards__beds__status=Bed.BedStatus.PENDING_CHECK),
+        ),
     ).order_by('distance_km', 'name').values(
         'code',
         'name',
@@ -763,6 +767,8 @@ def get_city_availability_payload(city=None) -> dict:
         'public_status_paused',
         'public_pause_reason',
         'public_paused_at',
+        'updated_at',
+        'latest_bed_updated_at',
         'icu_available',
         'icu_total',
         'hdu_available',
@@ -772,6 +778,7 @@ def get_city_availability_payload(city=None) -> dict:
     )
 
     hospitals = []
+    reporting_timestamps = []
     for row in bed_counts:
         is_paused = bool(row['public_status_paused'])
         lat, lon = normalize_validated_coordinates(row['latitude'], row['longitude'])
@@ -794,8 +801,15 @@ def get_city_availability_payload(city=None) -> dict:
                 'publicStatusPaused': True,
                 'publicNotice': (row['public_pause_reason'] or '').strip() or DEFAULT_PUBLIC_PAUSE_NOTICE,
                 'publicPausedAt': format_utc_iso(row['public_paused_at']),
+                'lastUpdated': None,
             })
         else:
+            candidates = [
+                ts for ts in (row['updated_at'], row['latest_bed_updated_at']) if ts is not None
+            ]
+            last_updated_dt = max(candidates) if candidates else None
+            if last_updated_dt is not None:
+                reporting_timestamps.append(last_updated_dt)
             hospitals.append({
                 'id': row['code'],
                 'name': row['name'],
@@ -823,9 +837,12 @@ def get_city_availability_payload(city=None) -> dict:
                 'publicStatusPaused': False,
                 'publicNotice': None,
                 'publicPausedAt': None,
+                'lastUpdated': format_utc_iso(last_updated_dt),
             })
 
-    updated_at = format_utc_iso(timezone.now())
+    updated_at = (
+        format_utc_iso(max(reporting_timestamps)) if reporting_timestamps else None
+    )
 
     return {
         'updatedAt': updated_at,

@@ -503,7 +503,7 @@ function CityHospitalBrowser({
           )}
         </div>
 
-        {(formattedLastChecked || formattedServerUpdated) && (
+        {(formattedLastChecked || formattedServerUpdated || feed.hasLoadedLive) && (
           <div
             className="d-flex flex-wrap gap-3 mt-3 pt-2 border-top small text-secondary"
             aria-live="polite"
@@ -514,12 +514,12 @@ function CityHospitalBrowser({
                 <strong className="text-dark">{formattedLastChecked}</strong>
               </span>
             )}
-            {formattedServerUpdated && (
-              <span>
-                Hospital data updated:{' '}
-                <strong className="text-dark">{formattedServerUpdated}</strong>
-              </span>
-            )}
+            <span>
+              Hospital data updated:{' '}
+              <strong className="text-dark">
+                {formattedServerUpdated || 'No recent hospital updates'}
+              </strong>
+            </span>
           </div>
         )}
       </div>

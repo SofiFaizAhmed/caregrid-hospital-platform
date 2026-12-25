@@ -96,7 +96,7 @@ function CityOverview({
         </span>
       </div>
 
-      {(formattedLastChecked || formattedUpdated) && hasSelectedCity && (
+      {(formattedLastChecked || formattedUpdated || status === 'loaded') && hasSelectedCity && (
         <div
           className="d-flex flex-wrap gap-3 small text-secondary mb-3"
           aria-live="polite"
@@ -107,12 +107,12 @@ function CityOverview({
               <strong className="text-dark">{formattedLastChecked}</strong>
             </span>
           )}
-          {formattedUpdated && (
-            <span>
-              Hospital data updated:{' '}
-              <strong className="text-dark">{formattedUpdated}</strong>
-            </span>
-          )}
+          <span>
+            Hospital data updated:{' '}
+            <strong className="text-dark">
+              {formattedUpdated || 'No recent hospital updates'}
+            </strong>
+          </span>
         </div>
       )}
 

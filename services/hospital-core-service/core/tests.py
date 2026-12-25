@@ -330,6 +330,7 @@ class CityAvailabilityAPITests(TestCase):
             'publicStatusPaused',
             'publicNotice',
             'publicPausedAt',
+            'lastUpdated',
         }
         for item in hospitals:
             self.assertEqual(set(item.keys()), expected_hospital_keys)
@@ -566,10 +567,79 @@ class PublicCityFilteringTests(TestCase):
         self.assertEqual(unfiltered.status_code, 200)
         self.assertEqual(len(unfiltered.json()['hospitals']), 5)
 
-        # Unknown city returns empty list (never substitutes another city).
+        # Unknown city returns empty list (never substitutes another city) and null updatedAt.
         unknown = self.client.get(self.availability_url, {'city': 'NonExistentCity'})
         self.assertEqual(unknown.status_code, 200)
         self.assertEqual(unknown.json()['hospitals'], [])
+        self.assertIsNone(unknown.json()['updatedAt'])
+
+    def test_city_availability_updated_at_reflects_real_mutations_not_read_time(self):
+        import time
+
+        # Back-to-back reads with zero mutations return the exact same updatedAt (1 query each).
+        with self.assertNumQueries(1):
+            r1 = self.client.get(self.availability_url, {'city': 'New Delhi'})
+        self.assertEqual(r1.status_code, 200)
+        ts1 = r1.json()['updatedAt']
+        self.assertIsNotNone(ts1)
+        h1_before = next(h for h in r1.json()['hospitals'] if h['id'] == 'nd-live')
+        self.assertIsNotNone(h1_before['lastUpdated'])
+
+        time.sleep(1.05)
+        with self.assertNumQueries(1):
+            r2 = self.client.get(self.availability_url, {'city': 'New Delhi'})
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.json()['updatedAt'], ts1)
+        h1_r2 = next(h for h in r2.json()['hospitals'] if h['id'] == 'nd-live')
+        self.assertEqual(h1_r2['lastUpdated'], h1_before['lastUpdated'])
+
+        # Paused hospital exposes lastUpdated=None and is excluded from top-level updatedAt.
+        paused_item = next(h for h in r2.json()['hospitals'] if h['id'] == 'nd-paused')
+        self.assertIsNone(paused_item['lastUpdated'])
+
+        # Updating a bed advances both the hospital's lastUpdated and top-level updatedAt.
+        hosp_live = Hospital.objects.get(code='nd-live')
+        ward = Ward.objects.create(
+            hospital=hosp_live,
+            name='ICU Timestamp Ward',
+            ward_type=Ward.WardType.ICU,
+        )
+        bed = Bed.objects.create(
+            ward=ward,
+            bed_number='ICU-TS1',
+            status=Bed.BedStatus.CLEANING,
+        )
+        nurse = get_user_model().objects.create_user(
+            username='ts_verify_nurse',
+            password='Ts-Verify-Password-9!',
+        )
+        profile = StaffProfile.objects.create(
+            user=nurse,
+            hospital=hosp_live,
+            role=StaffProfile.Role.TRIAGE_NURSE,
+        )
+        from .services import mark_bed_ready
+
+        time.sleep(1.05)
+        mark_bed_ready(
+            bed.id,
+            cleaning_confirmed=True,
+            staff_and_equipment_ready=True,
+            user=nurse,
+            profile=profile,
+        )
+        r3 = self.client.get(self.availability_url, {'city': 'New Delhi'})
+        self.assertEqual(r3.status_code, 200)
+        ts3 = r3.json()['updatedAt']
+        h1_after = next(h for h in r3.json()['hospitals'] if h['id'] == 'nd-live')
+        self.assertGreater(h1_after['lastUpdated'], h1_before['lastUpdated'])
+        self.assertGreater(ts3, ts1)
+
+        # City with only paused hospitals returns updatedAt: None.
+        Hospital.objects.filter(code='nd-live').update(public_status_paused=True)
+        r_all_paused = self.client.get(self.availability_url, {'city': 'New Delhi'})
+        self.assertEqual(r_all_paused.status_code, 200)
+        self.assertIsNone(r_all_paused.json()['updatedAt'])
 
 
 class StaffProfileModelTests(TestCase):
