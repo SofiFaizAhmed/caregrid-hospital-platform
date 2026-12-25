@@ -5,6 +5,7 @@ import OpdTokenTracker from '../components/OpdTokenTracker.jsx'
 
 function UserHomePage() {
   const user = useSelector((state) => state.auth.user)
+  const sessionId = useSelector((state) => state.auth.sessionId)
   const displayName = user?.username || 'Guest'
   const savedCity = user?.savedCity || ''
 
@@ -36,7 +37,7 @@ function UserHomePage() {
           </div>
         </section>
 
-        <OpdTokenTracker />
+        <OpdTokenTracker key={sessionId} />
 
         <CityHospitalBrowser initialCity={savedCity} />
       </main>

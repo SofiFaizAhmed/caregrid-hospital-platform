@@ -76,11 +76,62 @@ const TOKEN_PRIORITY_META = {
   },
 }
 
+export const TRACKING_CODE_FORMAT_ERROR =
+  'Use the private code on your receipt, formatted CG-XXXX-XXXX.'
+
+const TRACKING_CODE_RE = /^CG-[A-Z0-9]{4}-[A-Z0-9]{4}$/
+const COMPACT_TRACKING_CODE_RE = /^CG([A-Z0-9]{4})([A-Z0-9]{4})$/
+const TYPOGRAPHIC_DASHES_RE = /[\u2010-\u2015\u2212]/g
+
 export function normalizeTrackingCode(raw) {
   if (typeof raw !== 'string') {
     return ''
   }
-  return raw.trim().toUpperCase()
+  const cleaned = raw
+    .trim()
+    .toUpperCase()
+    .replace(TYPOGRAPHIC_DASHES_RE, '-')
+    .replace(/\s*-\s*/g, '-')
+    .replace(/\s+/g, ' ')
+
+  if (!cleaned) {
+    return ''
+  }
+
+  // Convert unambiguous pasted space-separated "CG AB12 CD34" -> "CG-AB12-CD34"
+  const spaceParts = cleaned.split(' ')
+  if (
+    spaceParts.length === 3 &&
+    spaceParts[0] === 'CG' &&
+    /^[A-Z0-9]{4}$/.test(spaceParts[1]) &&
+    /^[A-Z0-9]{4}$/.test(spaceParts[2])
+  ) {
+    return `CG-${spaceParts[1]}-${spaceParts[2]}`
+  }
+
+  // Convert unambiguous pasted missing-hyphen "CGAB12CD34" -> "CG-AB12-CD34"
+  const compactMatch = COMPACT_TRACKING_CODE_RE.exec(cleaned)
+  if (compactMatch) {
+    return `CG-${compactMatch[1]}-${compactMatch[2]}`
+  }
+
+  return cleaned
+}
+
+export function validateTrackingCode(raw) {
+  const normalizedCode = normalizeTrackingCode(raw)
+  if (!normalizedCode || !TRACKING_CODE_RE.test(normalizedCode)) {
+    return {
+      valid: false,
+      normalizedCode,
+      error: TRACKING_CODE_FORMAT_ERROR,
+    }
+  }
+  return {
+    valid: true,
+    normalizedCode,
+    error: null,
+  }
 }
 
 /**
@@ -367,6 +418,21 @@ export function clearTokenLookup(state) {
   }
 }
 
+/**
+ * Immediately clear any active visit, instructions, errors, and polling if
+ * the user edits the tracking code input to a different value without submitting.
+ */
+export function invalidateOnInputChange(state, rawInput) {
+  if (!state.activeCode && !state.token && !state.errorMessage) {
+    return state
+  }
+  const normalizedInput = normalizeTrackingCode(rawInput)
+  if (state.activeCode && normalizedInput === state.activeCode) {
+    return state
+  }
+  return clearTokenLookup(state)
+}
+
 export function tokenFeedReducer(state, action) {
   switch (action.type) {
     case 'LOOKUP_START':
@@ -375,6 +441,8 @@ export function tokenFeedReducer(state, action) {
       return applyTokenSuccess(state, action)
     case 'LOOKUP_FAILURE':
       return applyTokenFailure(state, action)
+    case 'INPUT_CHANGED':
+      return invalidateOnInputChange(state, action.rawInput)
     case 'CLEAR':
       return clearTokenLookup(state)
     default:

@@ -7,6 +7,10 @@ import CityOverview from '../components/CityOverview.jsx'
 import HospitalSettingsPanel from '../components/HospitalSettingsPanel.jsx'
 import OpdQueuePanel from '../components/OpdQueuePanel.jsx'
 import StaffInvitationsPanel from '../components/StaffInvitationsPanel.jsx'
+import {
+  QUIET_REFRESH_INTERVAL_MS,
+  shouldRunQuietRefresh,
+} from '../utils/quietRefresh.js'
 import StaffNavbar from '../components/StaffNavbar.jsx'
 import { useIdleLock } from '../hooks/useIdleLock.js'
 import {
@@ -18,6 +22,7 @@ import {
   loadCityOverviewCities,
   loadHospitalBeds,
   markBedReadyThunk,
+  markBedsMutated,
   releaseBedHoldThunk,
   selectCityOverviewCity,
   togglePublicVisibilityThunk,
@@ -52,7 +57,10 @@ function DashboardPage() {
     cityOverviewError,
     status,
     error,
-    lastUpdated,
+    isStale,
+    isQuietRefreshing,
+    lastCheckedAt,
+    lastServerUpdatedAt,
     holdingBedId,
     admittingBedId,
     releasingBedId,
@@ -100,6 +108,61 @@ function DashboardPage() {
       promise.abort()
     }
   }, [dispatch, user, isCityAuthority, hospitalCode])
+
+  const isAnyBedActionInFlight = Boolean(
+    holdingBedId ||
+      admittingBedId ||
+      releasingBedId ||
+      dischargingBedId ||
+      markingReadyBedId ||
+      isUpdatingVisibility
+  )
+
+  useEffect(() => {
+    if (isCityAuthority || !isAuthenticated || !hospitalCode || resolvedTab !== 'beds') {
+      return undefined
+    }
+
+    const triggerQuietRefresh = () => {
+      const canRun = shouldRunQuietRefresh({
+        isAuthenticated,
+        isVisible:
+          typeof document !== 'undefined'
+            ? document.visibilityState === 'visible'
+            : true,
+        activeTab: resolvedTab,
+        targetTab: 'beds',
+        hasScope: Boolean(hospitalCode),
+        isInFlight:
+          status === 'loading' || isQuietRefreshing || isAnyBedActionInFlight,
+      })
+      if (canRun) {
+        dispatch(loadHospitalBeds({ hospitalCode, quiet: true }))
+      }
+    }
+
+    const intervalId = window.setInterval(
+      triggerQuietRefresh,
+      QUIET_REFRESH_INTERVAL_MS
+    )
+    window.addEventListener('focus', triggerQuietRefresh)
+    document.addEventListener('visibilitychange', triggerQuietRefresh)
+
+    return () => {
+      window.clearInterval(intervalId)
+      window.removeEventListener('focus', triggerQuietRefresh)
+      document.removeEventListener('visibilitychange', triggerQuietRefresh)
+    }
+  }, [
+    dispatch,
+    isCityAuthority,
+    isAuthenticated,
+    hospitalCode,
+    resolvedTab,
+    status,
+    isQuietRefreshing,
+    isAnyBedActionInFlight,
+  ])
 
   function handleSelectCityOverview(city) {
     dispatch(selectCityOverviewCity(city))
@@ -185,7 +248,7 @@ function DashboardPage() {
           </div>
         ) : (
           <>
-            {!isCityAuthority && status === 'failed' && error && (
+            {!isCityAuthority && status === 'failed' && error && !isStale && (
               <div
                 className="alert alert-danger d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-4"
                 role="alert"
@@ -369,7 +432,10 @@ function DashboardPage() {
                   hospitalCode={hospitalCode}
                   wards={wards}
                   isLoadingWards={isInitialLoading}
-                  onBedsCreated={handleRefresh}
+                  onBedsCreated={() => {
+                    dispatch(markBedsMutated())
+                    handleRefresh()
+                  }}
                 />
               </div>
             ) : resolvedTab === 'audit' && isHospitalAdmin ? (
@@ -424,8 +490,11 @@ function DashboardPage() {
                     beds={hospitalData.beds}
                     capacitySummary={capacitySummary}
                     pendingCheckCount={pendingCheckCount}
-                    lastUpdated={lastUpdated}
+                    lastCheckedAt={lastCheckedAt}
+                    lastServerUpdatedAt={lastServerUpdatedAt}
                     isRefreshing={isRefreshing}
+                    isStale={isStale}
+                    staleError={error}
                     onRefresh={handleRefresh}
                     userRole={user?.role}
                     currentUsername={user?.username}

@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { useSelector } from 'react-redux'
 import { useLocation } from 'react-router-dom'
 import CareGridHeader from '../components/CareGridHeader.jsx'
 import CityHospitalBrowser from '../components/CityHospitalBrowser.jsx'
@@ -6,6 +7,7 @@ import OpdTokenTracker from '../components/OpdTokenTracker.jsx'
 
 function GuestHospitalsPage() {
   const { hash } = useLocation()
+  const sessionId = useSelector((state) => state.auth.sessionId)
   const focusCitySelector = hash === '#city-selector'
 
   useEffect(() => {
@@ -38,7 +40,7 @@ function GuestHospitalsPage() {
           </p>
         </div>
 
-        <OpdTokenTracker />
+        <OpdTokenTracker key={sessionId} />
 
         <CityHospitalBrowser focusCitySelector={focusCitySelector} />
       </main>

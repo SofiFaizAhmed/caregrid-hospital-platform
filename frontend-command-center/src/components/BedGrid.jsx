@@ -14,17 +14,12 @@ import {
   BED_WARD_FILTER_OPTIONS,
   filterBeds,
 } from '../utils/bedFilters.js'
+import {
+  DIALOG_OUTDATED_WARNING,
+  formatRefreshTimestamps,
+  isDialogTargetOutdated,
+} from '../utils/quietRefresh.js'
 import AdmissionModal from './AdmissionModal.jsx'
-
-function formatTimestamp(isoString) {
-  if (!isoString) {
-    return null
-  }
-  return new Date(isoString).toLocaleString(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  })
-}
 
 function formatCountdown(remainingMs) {
   const clampedSeconds = Math.max(0, Math.min(900, Math.ceil(remainingMs / 1000)))
@@ -38,8 +33,11 @@ function BedGrid({
   beds,
   capacitySummary,
   pendingCheckCount = 0,
-  lastUpdated,
+  lastCheckedAt = null,
+  lastServerUpdatedAt = null,
   isRefreshing,
+  isStale = false,
+  staleError = null,
   onRefresh,
   userRole,
   currentUsername,
@@ -226,6 +224,34 @@ function BedGrid({
     )
   }
 
+  const { lastCheckedLabel, lastUpdatedLabel } = formatRefreshTimestamps({
+    lastCheckedAt,
+    lastServerUpdatedAt,
+  })
+  const isAdmitOutdated = selectedBedForAdmit
+    ? isDialogTargetOutdated(
+        {
+          bedId: selectedBedForAdmit.id,
+          version: selectedBedForAdmit.version,
+          status: selectedBedForAdmit.status,
+        },
+        beds
+      )
+    : false
+  const isDischargeOutdated = dischargeSnapshot
+    ? isDialogTargetOutdated(dischargeSnapshot, beds)
+    : false
+  const isReadyOutdated = selectedBedForReady
+    ? isDialogTargetOutdated(
+        {
+          bedId: selectedBedForReady.id,
+          version: selectedBedForReady.version,
+          status: selectedBedForReady.status,
+        },
+        beds
+      )
+    : false
+
   return (
     <div aria-busy={isRefreshing}>
       <div className="d-flex flex-column flex-md-row align-items-md-end justify-content-between gap-2 mb-3">
@@ -240,14 +266,23 @@ function BedGrid({
         </div>
 
         <div className="d-flex flex-wrap align-items-center gap-3">
-          {lastUpdated && (
-            <span className="text-secondary small" aria-live="polite">
-              Updated:{' '}
-              <strong className="text-dark">
-                {formatTimestamp(lastUpdated)}
-              </strong>
-            </span>
-          )}
+          <div
+            className="d-flex flex-wrap align-items-center gap-2 text-secondary small"
+            aria-live="polite"
+          >
+            {lastCheckedLabel && (
+              <span>
+                Last checked:{' '}
+                <strong className="text-dark">{lastCheckedLabel}</strong>
+              </span>
+            )}
+            {lastUpdatedLabel && (
+              <span>
+                Last updated:{' '}
+                <strong className="text-dark">{lastUpdatedLabel}</strong>
+              </span>
+            )}
+          </div>
           <button
             type="button"
             className="btn btn-sm btn-primary fw-semibold"
@@ -258,6 +293,32 @@ function BedGrid({
           </button>
         </div>
       </div>
+
+      {/* Stale Data Recovery Banner */}
+      {isStale && (
+        <div
+          className="alert alert-warning d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-3"
+          role="alert"
+        >
+          <div>
+            <strong className="d-block">
+              Showing outdated bed data — actions paused
+            </strong>
+            <span className="small">
+              {staleError ||
+                'The latest refresh failed. Refresh beds before reserving, admitting, discharging, or verifying readiness.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-warning fw-semibold flex-shrink-0"
+            onClick={onRefresh}
+            disabled={isRefreshing}
+          >
+            {isRefreshing ? 'Refreshing...' : 'Refresh Beds'}
+          </button>
+        </div>
+      )}
 
       {/* Action Feedback Banner */}
       {actionFeedback && (
@@ -492,6 +553,7 @@ function BedGrid({
             const isDischargingThisBed = dischargingBedId === bed.id
             const isMarkingReadyThisBed = markingReadyBedId === bed.id
             const isCardBusy =
+              isStale ||
               isHoldingThisBed ||
               isReleasingThisBed ||
               isDischargingThisBed ||
@@ -630,6 +692,7 @@ function BedGrid({
                                 bedNumber: bed.bedNumber,
                                 wardType: bed.wardType,
                                 wardName: bed.wardName,
+                                status: bed.status,
                                 expectedBedVersion: bed.version,
                                 admissionId: bed.activeAdmissionId ?? null,
                               })
@@ -669,6 +732,7 @@ function BedGrid({
           key={selectedBedForAdmit.id}
           bed={selectedBedForAdmit}
           isSubmitting={admittingBedId === selectedBedForAdmit.id}
+          isOutdated={isAdmitOutdated}
           submitError={modalError}
           onConfirm={handleConfirmAdmission}
           onClose={handleCloseAdmitModal}
@@ -680,6 +744,7 @@ function BedGrid({
           key={`${dischargeSnapshot.bedId}-v${dischargeSnapshot.expectedBedVersion}`}
           snapshot={dischargeSnapshot}
           isSubmitting={dischargingBedId === dischargeSnapshot.bedId}
+          isOutdated={isDischargeOutdated}
           submitError={lifecycleModalError}
           onConfirm={() => handleConfirmDischarge(dischargeSnapshot)}
           onClose={() => {
@@ -696,6 +761,7 @@ function BedGrid({
           key={selectedBedForReady.id}
           bed={selectedBedForReady}
           isSubmitting={markingReadyBedId === selectedBedForReady.id}
+          isOutdated={isReadyOutdated}
           submitError={lifecycleModalError}
           onConfirm={(flags) =>
             handleConfirmMarkReady({
@@ -718,6 +784,7 @@ function BedGrid({
 function DischargeConfirmModal({
   snapshot,
   isSubmitting,
+  isOutdated = false,
   submitError,
   onConfirm,
   onClose,
@@ -771,6 +838,11 @@ function DischargeConfirmModal({
               />
             </div>
             <div className="modal-body">
+              {isOutdated && (
+                <div className="alert alert-warning py-2 px-3 small" role="alert">
+                  {DIALOG_OUTDATED_WARNING}
+                </div>
+              )}
               {submitError && (
                 <div className="alert alert-danger py-2 px-3 small" role="alert">
                   {submitError}
@@ -812,7 +884,7 @@ function DischargeConfirmModal({
                 type="button"
                 className="btn btn-sm btn-danger fw-semibold d-inline-flex align-items-center gap-2"
                 onClick={onConfirm}
-                disabled={isSubmitting}
+                disabled={isSubmitting || isOutdated}
               >
                 {isSubmitting && (
                   <span
@@ -835,6 +907,7 @@ function DischargeConfirmModal({
 function MarkReadyModal({
   bed,
   isSubmitting,
+  isOutdated = false,
   submitError,
   onConfirm,
   onClose,
@@ -854,7 +927,8 @@ function MarkReadyModal({
   }, [isSubmitting, onClose])
 
   const inlineError = validationError || submitError
-  const canSubmit = cleaningConfirmed && staffAndEquipmentReady && !isSubmitting
+  const canSubmit =
+    cleaningConfirmed && staffAndEquipmentReady && !isSubmitting && !isOutdated
 
   function handleSubmit(event) {
     event.preventDefault()
@@ -910,6 +984,11 @@ function MarkReadyModal({
               </div>
 
               <div className="modal-body">
+                {isOutdated && (
+                  <div className="alert alert-warning py-2 px-3 small" role="alert">
+                    {DIALOG_OUTDATED_WARNING}
+                  </div>
+                )}
                 {inlineError && (
                   <div className="alert alert-danger py-2 px-3 small" role="alert">
                     {inlineError}

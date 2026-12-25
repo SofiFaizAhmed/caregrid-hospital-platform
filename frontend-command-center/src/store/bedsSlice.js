@@ -41,6 +41,13 @@ const initialState = {
   cityOverviewError: null,
   status: 'idle', // 'idle' | 'loading' | 'succeeded' | 'failed'
   error: null,
+  isStale: false,
+  isQuietRefreshing: false,
+  activeBedsRequestId: null,
+  bedsMutationEpoch: 0,
+  bedsFetchStartEpoch: 0,
+  lastCheckedAt: null,
+  lastServerUpdatedAt: null,
   lastUpdated: null,
   holdingBedId: null,
   admittingBedId: null,
@@ -129,17 +136,42 @@ function resyncHospitalBedsOnConflict(error, getState, dispatch, requestSessionI
   }
 }
 
+function unpackBedsArg(arg) {
+  if (arg && typeof arg === 'object') {
+    return {
+      hospitalCode: arg.hospitalCode,
+      quiet: Boolean(arg.quiet),
+    }
+  }
+  return {
+    hospitalCode: arg,
+    quiet: false,
+  }
+}
+
 export const loadHospitalBeds = createAsyncThunk(
   'beds/loadHospitalBeds',
-  async (hospitalCode, { getState, dispatch, signal, rejectWithValue }) => {
+  async (
+    arg,
+    { getState, dispatch, requestId, signal, rejectWithValue }
+  ) => {
+    const { hospitalCode } = unpackBedsArg(arg)
     const requestSessionId = getState().auth.sessionId
+    const startedMutationEpoch = getState().beds.bedsMutationEpoch
     try {
       const data = await executeWithAuthRefresh(
         { getState, dispatch },
         (token) => fetchHospitalBeds(hospitalCode, token, signal)
       )
-      if (getState().auth.sessionId !== requestSessionId) {
+      const latest = getState()
+      if (latest.auth.sessionId !== requestSessionId) {
         return rejectWithValue({ staleSession: true })
+      }
+      if (
+        latest.beds.activeBedsRequestId !== requestId ||
+        latest.beds.bedsMutationEpoch !== startedMutationEpoch
+      ) {
+        return rejectWithValue({ staleBedsRead: true })
       }
       return data
     } catch (error) {
@@ -148,6 +180,13 @@ export const loadHospitalBeds = createAsyncThunk(
       }
       if (isStaleSessionError(error, getState, requestSessionId)) {
         return rejectWithValue({ staleSession: true })
+      }
+      const latest = getState()
+      if (
+        latest.beds.activeBedsRequestId !== requestId ||
+        latest.beds.bedsMutationEpoch !== startedMutationEpoch
+      ) {
+        return rejectWithValue({ staleBedsRead: true })
       }
       if (error instanceof ApiError) {
         return rejectWithValue(error.message)
@@ -499,7 +538,16 @@ export const togglePublicVisibilityThunk = createAsyncThunk(
 )
 
 function shouldIgnoreRejected(action) {
-  return Boolean(action.meta.aborted || action.payload?.staleSession)
+  return Boolean(
+    action.meta.aborted ||
+      action.payload?.staleSession ||
+      action.payload?.staleBedsRead
+  )
+}
+
+function invalidatePendingBedsRead(state) {
+  state.bedsMutationEpoch += 1
+  state.activeBedsRequestId = null
 }
 
 const bedsSlice = createSlice({
@@ -508,6 +556,9 @@ const bedsSlice = createSlice({
   reducers: {
     clearActionFeedback(state) {
       state.actionFeedback = null
+    },
+    markBedsMutated(state) {
+      invalidatePendingBedsRead(state)
     },
     selectCityOverviewCity(state, action) {
       const normalized = normalizeCityName(action.payload)
@@ -529,12 +580,36 @@ const bedsSlice = createSlice({
       .addCase(expireSession, () => initialState)
       .addCase(lockSession, () => initialState)
 
-      .addCase(loadHospitalBeds.pending, (state) => {
-        state.status = 'loading'
-        state.error = null
+      .addCase(loadHospitalBeds.pending, (state, action) => {
+        const { quiet } = unpackBedsArg(action.meta.arg)
+        state.activeBedsRequestId = action.meta.requestId
+        state.bedsFetchStartEpoch = state.bedsMutationEpoch
+        if (quiet && state.hospitalData) {
+          state.isQuietRefreshing = true
+        } else {
+          state.status = 'loading'
+          state.error = null
+        }
       })
       .addCase(loadHospitalBeds.fulfilled, (state, action) => {
+        const expectedHospital = state.hospitalData?.hospitalCode
+        const matchesHospital =
+          !expectedHospital ||
+          !action.payload?.hospitalCode ||
+          action.payload.hospitalCode === expectedHospital ||
+          unpackBedsArg(action.meta.arg).hospitalCode ===
+            action.payload.hospitalCode
+        if (
+          action.meta.requestId !== state.activeBedsRequestId ||
+          state.bedsFetchStartEpoch !== state.bedsMutationEpoch ||
+          !matchesHospital
+        ) {
+          return
+        }
+        state.activeBedsRequestId = null
+        state.isQuietRefreshing = false
         state.status = 'succeeded'
+        state.isStale = false
         state.hospitalData = action.payload
         state.pendingCheckCount =
           typeof action.payload.pendingCheckCount === 'number'
@@ -548,14 +623,26 @@ const bedsSlice = createSlice({
           syncCapacityFromBeds(state)
         }
         state.error = null
-        state.lastUpdated = new Date().toISOString()
+        state.lastCheckedAt = new Date().toISOString()
+        state.lastServerUpdatedAt =
+          action.payload?.updatedAt ?? action.payload?.lastUpdated ?? null
+        state.lastUpdated = state.lastServerUpdatedAt
       })
       .addCase(loadHospitalBeds.rejected, (state, action) => {
-        if (shouldIgnoreRejected(action)) {
+        if (
+          shouldIgnoreRejected(action) ||
+          action.meta.requestId !== state.activeBedsRequestId ||
+          state.bedsFetchStartEpoch !== state.bedsMutationEpoch
+        ) {
           return
         }
+        state.activeBedsRequestId = null
+        state.isQuietRefreshing = false
         state.status = 'failed'
         state.error = action.payload || 'Unable to load hospital beds.'
+        if (state.hospitalData) {
+          state.isStale = true
+        }
       })
 
       .addCase(loadCityOverviewCities.pending, (state) => {
@@ -636,6 +723,7 @@ const bedsSlice = createSlice({
       .addCase(holdBed.fulfilled, (state, action) => {
         const updated = action.payload
         state.holdingBedId = null
+        invalidatePendingBedsRead(state)
 
         if (state.hospitalData && Array.isArray(state.hospitalData.beds)) {
           const match = state.hospitalData.beds.find(
@@ -684,6 +772,7 @@ const bedsSlice = createSlice({
       .addCase(admitPatientThunk.fulfilled, (state, action) => {
         const admission = action.payload
         state.admittingBedId = null
+        invalidatePendingBedsRead(state)
 
         if (state.hospitalData && Array.isArray(state.hospitalData.beds)) {
           const match = state.hospitalData.beds.find(
@@ -738,6 +827,7 @@ const bedsSlice = createSlice({
       .addCase(releaseBedHoldThunk.fulfilled, (state, action) => {
         const updated = action.payload
         state.releasingBedId = null
+        invalidatePendingBedsRead(state)
         if (state.hospitalData && Array.isArray(state.hospitalData.beds)) {
           const match = state.hospitalData.beds.find(
             (bed) => bed.id === updated.id
@@ -779,6 +869,7 @@ const bedsSlice = createSlice({
       .addCase(dischargeBedThunk.fulfilled, (state, action) => {
         const updated = action.payload
         state.dischargingBedId = null
+        invalidatePendingBedsRead(state)
         if (state.hospitalData && Array.isArray(state.hospitalData.beds)) {
           const match = state.hospitalData.beds.find(
             (bed) => bed.id === updated.id
@@ -828,6 +919,7 @@ const bedsSlice = createSlice({
       .addCase(markBedReadyThunk.fulfilled, (state, action) => {
         const updated = action.payload
         state.markingReadyBedId = null
+        invalidatePendingBedsRead(state)
         if (state.hospitalData && Array.isArray(state.hospitalData.beds)) {
           const match = state.hospitalData.beds.find(
             (bed) => bed.id === updated.id
@@ -869,6 +961,7 @@ const bedsSlice = createSlice({
       .addCase(togglePublicVisibilityThunk.fulfilled, (state, action) => {
         const updated = action.payload
         state.isUpdatingVisibility = false
+        invalidatePendingBedsRead(state)
         if (state.hospitalData) {
           state.hospitalData.publicStatusPaused = updated.publicStatusPaused
           state.hospitalData.publicPauseReason = updated.publicPauseReason || ''
@@ -897,6 +990,9 @@ const bedsSlice = createSlice({
   },
 })
 
-export const { clearActionFeedback, selectCityOverviewCity } =
-  bedsSlice.actions
+export const {
+  clearActionFeedback,
+  markBedsMutated,
+  selectCityOverviewCity,
+} = bedsSlice.actions
 export default bedsSlice.reducer

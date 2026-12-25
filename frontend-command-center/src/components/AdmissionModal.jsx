@@ -7,7 +7,16 @@ function generateIdempotencyKey() {
   return `adm-${Date.now()}-${Math.random().toString(16).slice(2)}`
 }
 
-function AdmissionModal({ bed, isSubmitting, submitError, onConfirm, onClose }) {
+import { DIALOG_OUTDATED_WARNING } from '../utils/quietRefresh.js'
+
+function AdmissionModal({
+  bed,
+  isSubmitting,
+  isOutdated = false,
+  submitError,
+  onConfirm,
+  onClose,
+}) {
   // Generated once per modal mount so retries of the same reference reuse the key.
   // Rotated automatically if the user edits patientReference after a failed attempt.
   const [idempotencyKey, setIdempotencyKey] = useState(generateIdempotencyKey)
@@ -132,6 +141,12 @@ function AdmissionModal({ bed, isSubmitting, submitError, onConfirm, onClose }) 
                   )}
                 </div>
 
+                {isOutdated && (
+                  <div className="alert alert-warning py-2 px-3 small" role="alert">
+                    {DIALOG_OUTDATED_WARNING}
+                  </div>
+                )}
+
                 {inlineError && (
                   <div className="alert alert-danger py-2 px-3 small" role="alert">
                     {inlineError}
@@ -188,7 +203,7 @@ function AdmissionModal({ bed, isSubmitting, submitError, onConfirm, onClose }) 
                   <button
                     type="submit"
                     className="btn btn-sm btn-primary fw-semibold d-inline-flex align-items-center gap-2"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || isOutdated}
                   >
                     {isSubmitting && (
                       <span

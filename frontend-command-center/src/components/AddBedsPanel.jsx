@@ -270,6 +270,14 @@ function AddBedsPanel({ hospitalCode, wards = [], isLoadingWards = false, onBeds
               {createdBanner.bedNumbers.join(', ')}
             </code>
           </p>
+          <p className="small text-dark mb-1">
+            <strong>Next step:</strong> A nurse can now open Beds &rarr; Awaiting
+            Check &rarr; Verify Ready to complete cleaning and equipment checks.
+          </p>
+          <p className="small text-dark mb-2">
+            Public hospital counts remain unchanged until readiness checks are
+            completed.
+          </p>
           <p className="small text-secondary mb-0">
             Updated ward totals — Physical:{' '}
             <strong className="text-dark">{createdBanner.physicalCapacity}</strong>{' '}

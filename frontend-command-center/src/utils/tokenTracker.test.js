@@ -10,10 +10,12 @@ import {
   getCurrentUtcDateString,
   getTokenPositionMessage,
   getTokenStatusMeta,
+  invalidateOnInputChange,
   isPreviousDayToken,
   isTerminalTokenStatus,
   normalizeTrackingCode,
   shouldPollTokenStatus,
+  validateTrackingCode,
 } from './tokenTracker.js'
 
 const TODAY_UTC = getCurrentUtcDateString()
@@ -271,5 +273,84 @@ describe('tokenTracker pure helpers & hardening guards', () => {
     assert.equal(cleared.activeCode, '')
     assert.equal(cleared.status, 'idle')
     assert.equal(cleared.token, null)
+  })
+
+  it('normalizes pasted separators and rejects patient refs and queue numbers locally', () => {
+    assert.equal(normalizeTrackingCode('  cg-ab12-cd34  '), 'CG-AB12-CD34')
+    assert.equal(normalizeTrackingCode('CG–AB12—CD34'), 'CG-AB12-CD34')
+    assert.equal(normalizeTrackingCode('CG AB12 CD34'), 'CG-AB12-CD34')
+    assert.equal(normalizeTrackingCode('CGAB12CD34'), 'CG-AB12-CD34')
+
+    for (const validInput of [
+      '  cg-ab12-cd34  ',
+      'CG–AB12—CD34',
+      'CG AB12 CD34',
+      'CGAB12CD34',
+    ]) {
+      const check = validateTrackingCode(validInput)
+      assert.equal(check.valid, true, `Expected valid: ${validInput}`)
+      assert.equal(check.normalizedCode, 'CG-AB12-CD34')
+      assert.equal(check.error, null)
+    }
+
+    for (const rejected of ['1042', 'REF-101', 'GEN-001', 'CARD-002', '']) {
+      const check = validateTrackingCode(rejected)
+      assert.equal(check.valid, false, `Expected rejected: ${rejected}`)
+      assert.equal(
+        check.error,
+        'Use the private code on your receipt, formatted CG-XXXX-XXXX.'
+      )
+    }
+  })
+
+  it('clears displayed visit, instructions, errors, and polling immediately when input changes without submitting', () => {
+    let state = beginTokenLookup(INITIAL_TOKEN_FEED_STATE, {
+      requestId: 1,
+      trackingCode: 'CG-AAAA-1111',
+    })
+    state = applyTokenSuccess(state, {
+      requestId: 1,
+      trackingCode: 'CG-AAAA-1111',
+      payload: { ...TOKEN_A, status: 'CALLED', patientsAhead: 0 },
+      checkedAt: '2026-12-25T16:00:00Z',
+    })
+    assert.equal(
+      canShowActiveInstructions(state.token, {
+        viewStatus: state.status,
+        isPreviousDay: false,
+      }),
+      true
+    )
+
+    // Typing a different code WITHOUT submitting invalidates immediately
+    const edited = invalidateOnInputChange(state, 'CG-BBBB-2222')
+    assert.equal(edited.activeCode, '')
+    assert.equal(edited.status, 'idle')
+    assert.equal(edited.token, null)
+    assert.equal(edited.errorMessage, null)
+    assert.equal(edited.requestSeq, 2)
+    assert.equal(
+      shouldPollTokenStatus(edited.token, {
+        viewStatus: edited.status,
+        isPreviousDay: false,
+      }),
+      false
+    )
+
+    // Late response for the old code is ignored
+    const afterLateOld = applyTokenSuccess(edited, {
+      requestId: 1,
+      trackingCode: 'CG-AAAA-1111',
+      payload: { ...TOKEN_A, status: 'CALLED', patientsAhead: 0 },
+      checkedAt: '2026-12-25T16:01:00Z',
+    })
+    assert.equal(afterLateOld.token, null)
+    assert.equal(afterLateOld.status, 'idle')
+
+    // Editing to equivalent formatted text of the SAME active code keeps it intact
+    const sameCodeEdit = invalidateOnInputChange(state, '  cg ab12 cd34  ')
+    assert.equal(sameCodeEdit.token, null)
+    const untouched = invalidateOnInputChange(state, '  cg-aaaa-1111 ')
+    assert.equal(untouched, state)
   })
 })

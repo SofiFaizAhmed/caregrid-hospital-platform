@@ -3,6 +3,7 @@ import { ApiError, fetchPublicTokenStatus } from '../services/api.js'
 import {
   INITIAL_TOKEN_FEED_STATE,
   TOKEN_POLL_INTERVAL_MS,
+  TRACKING_CODE_FORMAT_ERROR,
   canShowActiveInstructions,
   formatTokenTimestamp,
   getTokenPositionMessage,
@@ -13,6 +14,7 @@ import {
   normalizeTrackingCode,
   shouldPollTokenStatus,
   tokenFeedReducer,
+  validateTrackingCode,
 } from '../utils/tokenTracker.js'
 
 const DEMO_SAMPLE_CODE = 'CG-9Z3C-7M4K'
@@ -49,15 +51,16 @@ function OpdTokenTracker() {
 
   const runLookup = useCallback(
     async (rawCode, { isBackground = false } = {}) => {
-      const normalized = normalizeTrackingCode(rawCode)
-      if (!normalized) {
+      const check = validateTrackingCode(rawCode)
+      if (!check.valid) {
         abortActiveRequest()
         activeCodeRef.current = ''
         requestSeqRef.current += 1
         dispatch({ type: 'CLEAR' })
-        setInputError('Enter an OPD tracking code before checking status.')
+        setInputError(check.error || TRACKING_CODE_FORMAT_ERROR)
         return
       }
+      const normalized = check.normalizedCode
 
       abortActiveRequest()
       const controller = new AbortController()
@@ -172,11 +175,35 @@ function OpdTokenTracker() {
 
   function handleSubmit(event) {
     event.preventDefault()
-    const normalized = normalizeTrackingCode(inputCode)
+    const check = validateTrackingCode(inputCode)
+    if (!check.valid) {
+      abortActiveRequest()
+      activeCodeRef.current = ''
+      requestSeqRef.current += 1
+      dispatch({ type: 'CLEAR' })
+      setInputError(check.error)
+      return
+    }
+    const normalized = check.normalizedCode
     setInputCode(normalized)
     runLookup(normalized, {
       isBackground: normalized === activeCodeRef.current && feed.hasLiveToken,
     })
+  }
+
+  function handleInputChange(event) {
+    const nextRaw = event.target.value
+    setInputCode(nextRaw)
+    if (inputError) {
+      setInputError('')
+    }
+    const nextNormalized = normalizeTrackingCode(nextRaw)
+    if (activeCodeRef.current && nextNormalized !== activeCodeRef.current) {
+      abortActiveRequest()
+      activeCodeRef.current = ''
+      requestSeqRef.current += 1
+    }
+    dispatch({ type: 'INPUT_CHANGED', rawInput: nextRaw })
   }
 
   function handleClear() {
@@ -247,8 +274,8 @@ function OpdTokenTracker() {
             Track Your OPD Token
           </h2>
           <p className="text-secondary small mb-0">
-            Enter your receipt tracking code for live queue status. Codes stay
-            in browser memory only and no personal details are displayed.
+            Use the private code on your receipt, formatted CG-XXXX-XXXX. Codes
+            stay in browser memory only and no personal details are shown.
           </p>
         </div>
 
@@ -265,18 +292,17 @@ function OpdTokenTracker() {
                 id="opd-tracking-code-input"
                 type="text"
                 className="form-control"
-                placeholder="e.g., CG-9Z3C-7M4K"
+                placeholder="CG-XXXX-XXXX"
                 autoComplete="off"
                 spellCheck="false"
                 value={inputCode}
-                onChange={(event) => {
-                  setInputCode(event.target.value)
-                  if (inputError) {
-                    setInputError('')
-                  }
-                }}
+                onChange={handleInputChange}
                 aria-invalid={Boolean(inputError)}
+                aria-describedby="opd-tracking-code-help"
               />
+              <div id="opd-tracking-code-help" className="form-text small mb-0">
+                Use the private code on your receipt, formatted CG-XXXX-XXXX.
+              </div>
             </div>
 
             <div className="col-12 col-sm-4 col-md-auto d-flex gap-2">
@@ -499,9 +525,10 @@ function OpdTokenTracker() {
                   </p>
                 </div>
 
-                {allowActiveInstructions && feed.token.notice && (
+                {allowActiveInstructions && (
                   <p className="text-secondary small mb-0">
-                    {feed.token.notice}
+                    {feed.token.notice ||
+                      'Your position may change if other patients need urgent care.'}
                   </p>
                 )}
               </div>
