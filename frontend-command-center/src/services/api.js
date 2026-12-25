@@ -289,12 +289,13 @@ export async function fetchPublicTokenStatus(trackingCode, { signal } = {}) {
     })
   }
 
-  const encoded = encodeURIComponent(normalized)
-  const data = await requestJson(`/api/core/public/tokens/${encoded}`, {
-    method: 'GET',
+  const data = await requestJson('/api/core/public/tokens/lookup', {
+    method: 'POST',
     headers: {
+      'Content-Type': 'application/json',
       Accept: 'application/json',
     },
+    body: JSON.stringify({ trackingCode: normalized }),
     signal,
   })
 

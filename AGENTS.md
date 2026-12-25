@@ -99,8 +99,8 @@ All data in this repository is **fictional simulation data**; the platform is no
 ```
 *Allowed `status` values:* `"NORMAL"` (<75% ICU full), `"HIGH_LOAD"` (75–85% ICU full), `"DIVERSION"` (>85% ICU full or 0 ICU beds), `"PAUSED"` (public pause switch active; bed `available`/`total` are `null` and `publicNotice` carries the safe public notice).
 
-### B. Public OPD Token Status (`GET /api/core/public/tokens/:trackingCode`)
-Rate-limited (`60/min` anon throttle), lookup strictly by CSPRNG `tracking_code` (never sequential `display_number`):
+### B. Public OPD Token Status (`POST /api/core/public/tokens/lookup`)
+Rate-limited (`60/min` anon throttle), accepts JSON body `{"trackingCode": "CG-XXXX-XXXX"}` only (never in the URL path or query string), returns `Cache-Control: no-store` and `Pragma: no-cache`, and looks up strictly by CSPRNG `tracking_code` (never sequential `display_number`):
 ```json
 {
   "trackingCode": "CG-9Z3C-7M4K",
@@ -191,7 +191,7 @@ All backend APIs run in `services/hospital-core-service/` backed by PostgreSQL 1
 | :--- | :--- |
 | **Core Models & Seed** | `Hospital` (with public pause fields), `Ward`, `Bed` (`AVAILABLE`/`HELD`/`OCCUPIED`/`CLEANING`, `version`, `held_by`, `hold_expires_at`), `StaffProfile` (hospital-scoped RBAC), `Admission` (`discharged_by`, partial unique active-admission constraint), `OpdQueue`, `OpdToken`, `AuditEvent` (append-only app-layer guards) |
 | **Bed Lifecycle APIs** | `GET /hospitals/<code>/beds` (includes `activeAdmissionId` & pause state), `POST /beds/<id>/hold`, `POST /beds/<id>/release-hold`, `POST /admissions` (`Idempotency-Key` validated across fast-path, post-lock re-check, and savepoint recovery), `POST /beds/<id>/discharge` (requires `expectedBedVersion` + `admissionId` or `noActiveAdmissionConfirmed: true`), `POST /beds/<id>/mark-ready` (requires both readiness attestation booleans) |
-| **OPD Queue APIs** | Public `GET /public/tokens/<tracking_code>` (zero-PII, `60/min` `AnonRateThrottle`, exact `patientsAhead`); Protected `GET/POST /hospitals/<code>/opd-queues`, `GET/POST /opd-queues/<id>/tokens`, `POST /opd-queues/<id>/call-next`, `PATCH /opd-tokens/<id>` (strict parent-first queue locking & role-gated consultation transitions) |
+| **OPD Queue APIs** | Public `POST /public/tokens/lookup` (`{"trackingCode": "..."}`, zero-PII, `Cache-Control: no-store`, `60/min` `AnonRateThrottle`, exact `patientsAhead`, retired `GET /public/tokens/<tracking_code>`); Protected `GET/POST /hospitals/<code>/opd-queues`, `GET/POST /opd-queues/<id>/tokens`, `POST /opd-queues/<id>/call-next`, `PATCH /opd-tokens/<id>` (strict parent-first queue locking & role-gated consultation transitions) |
 | **Public Pause Switch** | `POST /hospitals/<code>/public-visibility` (`HOSPITAL_ADMIN`/`TRIAGE_NURSE` only) — suppresses numeric bed counts and emits `status: "PAUSED"` while preserving 1-query `city-availability` |
 | **Audit Trail** | Fail-closed operational `AuditEvent` writes inside mutation transactions, resilient security logging (`LOGIN_FAILED`, `ACCESS_DENIED`), metadata allowlist (zero passwords/JWTs/`tracking_code`/`patient_reference`), read-only `AuditEventAdmin`, and `GET /hospitals/<code>/audit-events` (`HOSPITAL_ADMIN` only). App-layer guards only — not tamper-proof without DB role restrictions and external WORM log shipping. |
 | **CORS & Auth** | SimpleJWT (`15m` access / `7d` refresh) with custom role/hospital claims; `CORS_ALLOW_HEADERS` explicitly includes `idempotency-key` |

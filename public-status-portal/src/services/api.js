@@ -54,20 +54,23 @@ export async function fetchCityAvailability(signal) {
 }
 
 /**
- * Fetch live zero-PII OPD token status by tracking code.
+ * Fetch live zero-PII OPD token status by tracking code via POST body
+ * (keeps private codes out of URL paths and query strings).
  * Preserves AbortError cleanly for request cancellation.
  */
 export async function fetchPublicTokenStatus(trackingCode, signal) {
   const normalizedCode = String(trackingCode ?? '').trim().toUpperCase()
-  const url = `${API_BASE_URL}/api/core/public/tokens/${encodeURIComponent(normalizedCode)}`
+  const url = `${API_BASE_URL}/api/core/public/tokens/lookup`
 
   let response
   try {
     response = await fetch(url, {
-      method: 'GET',
+      method: 'POST',
       headers: {
+        'Content-Type': 'application/json',
         Accept: 'application/json',
       },
+      body: JSON.stringify({ trackingCode: normalizedCode }),
       signal,
     })
   } catch (error) {
@@ -82,6 +85,14 @@ export async function fetchPublicTokenStatus(trackingCode, signal) {
   }
 
   if (!response.ok) {
+    if (response.status === 400) {
+      throw new TokenApiError(
+        'invalid_format',
+        'Use the private code on your receipt, formatted CG-XXXX-XXXX.',
+        400
+      )
+    }
+
     if (response.status === 404) {
       throw new TokenApiError(
         'not_found',

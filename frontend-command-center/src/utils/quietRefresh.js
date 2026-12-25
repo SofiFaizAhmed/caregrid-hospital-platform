@@ -3,6 +3,39 @@ export const QUIET_REFRESH_INTERVAL_MS = 15_000
 export const DIALOG_OUTDATED_WARNING =
   'This bed changed in another session. Close this dialog and review the latest status before continuing.'
 
+export const DIALOG_STALE_WARNING =
+  'Bed data could not be refreshed and may be outdated. Refresh bed data before continuing.'
+
+export function getDialogBlockState({
+  snapshot,
+  currentBeds = [],
+  isStale = false,
+} = {}) {
+  const isOutdated = isDialogTargetOutdated(snapshot, currentBeds)
+  if (isOutdated) {
+    return {
+      isOutdated: true,
+      isBlocked: true,
+      reason: 'outdated',
+      message: DIALOG_OUTDATED_WARNING,
+    }
+  }
+  if (isStale) {
+    return {
+      isOutdated: false,
+      isBlocked: true,
+      reason: 'stale',
+      message: DIALOG_STALE_WARNING,
+    }
+  }
+  return {
+    isOutdated: false,
+    isBlocked: false,
+    reason: null,
+    message: null,
+  }
+}
+
 export function shouldRunQuietRefresh({
   isAuthenticated = false,
   isVisible = false,

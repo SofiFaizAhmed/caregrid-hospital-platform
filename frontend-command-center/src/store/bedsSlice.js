@@ -548,6 +548,10 @@ function shouldIgnoreRejected(action) {
 function invalidatePendingBedsRead(state) {
   state.bedsMutationEpoch += 1
   state.activeBedsRequestId = null
+  state.isQuietRefreshing = false
+  if (state.status === 'loading') {
+    state.status = state.hospitalData ? 'succeeded' : 'idle'
+  }
 }
 
 const bedsSlice = createSlice({

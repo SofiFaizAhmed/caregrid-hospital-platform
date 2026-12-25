@@ -1,3 +1,4 @@
+import re
 import uuid
 
 from django.db import DatabaseError, connection
@@ -7,6 +8,7 @@ from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
+from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from .models import AuditEvent, Hospital
@@ -79,6 +81,8 @@ from .services import (
 )
 
 ALLOWED_SIGNUP_FIELDS = frozenset({'username', 'password', 'passwordConfirm', 'city'})
+ALLOWED_TOKEN_LOOKUP_FIELDS = frozenset({'trackingCode'})
+TRACKING_CODE_FORMAT_RE = re.compile(r'^CG-[A-Z0-9]{4}-[A-Z0-9]{4}$')
 
 
 class PublicTokenLookupThrottle(AnonRateThrottle):
@@ -293,17 +297,60 @@ def city_availability(request):
     )
 
 
-@api_view(['GET'])
-@permission_classes([AllowAny])
-@throttle_classes([PublicTokenLookupThrottle])
-def public_token_status(request, tracking_code):
-    """Public zero-PII endpoint returning live OPD queue position by tracking code."""
-    try:
-        payload = get_public_token_status(tracking_code)
-    except TokenNotFoundError as exc:
-        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+class PublicTokenLookupView(APIView):
+    """Public zero-PII OPD token lookup via POST JSON body (keeps codes out of URLs)."""
 
-    return Response(payload, status=status.HTTP_200_OK)
+    permission_classes = [AllowAny]
+    throttle_classes = [PublicTokenLookupThrottle]
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response['Cache-Control'] = 'no-store'
+        response['Pragma'] = 'no-cache'
+        return response
+
+    def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response(
+                {'detail': 'Request body must be a JSON object.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        unexpected_fields = sorted(
+            set(request.data.keys()) - ALLOWED_TOKEN_LOOKUP_FIELDS
+        )
+        if unexpected_fields:
+            return Response(
+                {
+                    'detail': (
+                        'Unexpected field(s): '
+                        + ', '.join(unexpected_fields)
+                        + '.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        raw_code = request.data.get('trackingCode')
+        if not isinstance(raw_code, str):
+            return Response(
+                {'detail': 'trackingCode must be a string.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        normalized_code = raw_code.strip().upper()
+        if not TRACKING_CODE_FORMAT_RE.match(normalized_code):
+            return Response(
+                {'detail': 'trackingCode must match the format CG-XXXX-XXXX.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            payload = get_public_token_status(normalized_code)
+        except TokenNotFoundError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response(payload, status=status.HTTP_200_OK)
 
 
 @api_view(['GET'])

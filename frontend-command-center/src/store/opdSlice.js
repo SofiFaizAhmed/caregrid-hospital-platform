@@ -328,6 +328,7 @@ const opdSlice = createSlice({
         state.tokens = []
         state.tokensStatus = 'idle'
         state.tokensError = null
+        state.isQuietRefreshingTokens = false
         state.isStale = false
         state.activeTokensRequestId = null
         state.activeTokensQueueId = action.payload
@@ -339,6 +340,10 @@ const opdSlice = createSlice({
     markOpdMutated(state) {
       state.tokensMutationEpoch += 1
       state.activeTokensRequestId = null
+      state.isQuietRefreshingTokens = false
+      if (state.tokensStatus === 'loading') {
+        state.tokensStatus = state.tokens.length > 0 ? 'succeeded' : 'idle'
+      }
     },
     clearOpdFeedback(state) {
       state.actionFeedback = null
@@ -393,6 +398,11 @@ const opdSlice = createSlice({
           state.selectedQueueId = state.queues[0]?.id ?? null
           state.activeTokensRequestId = null
           state.activeTokensQueueId = state.selectedQueueId
+          state.isQuietRefreshingTokens = false
+          if (state.tokensStatus === 'loading') {
+            state.tokensStatus = 'idle'
+          }
+          state.tokens = []
           state.lastIssuedReceipt = null
         }
       })

@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import sys
 import threading
@@ -1429,67 +1430,137 @@ class PublicTokenStatusAPITests(TestCase):
         token.refresh_from_db()
         return token
 
-    def _url(self, code):
-        return reverse('public-token-status', args=[code])
+    def _lookup_url(self):
+        return reverse('public-token-status')
+
+    def _lookup(self, payload, **kwargs):
+        return self.client.post(
+            self._lookup_url(),
+            payload,
+            content_type='application/json',
+            **kwargs,
+        )
+
+    def _assert_no_store(self, response):
+        self.assertEqual(response.get('Cache-Control'), 'no-store')
+        self.assertEqual(response.get('Pragma'), 'no-cache')
+
+    def test_post_lookup_headers_and_retired_get_route(self):
+        res_ok = self._lookup({'trackingCode': self.called.tracking_code})
+        self.assertEqual(res_ok.status_code, 200)
+        self._assert_no_store(res_ok)
+
+        res_missing = self._lookup({'trackingCode': 'CG-ZZZZ-9999'})
+        self.assertEqual(res_missing.status_code, 404)
+        self.assertEqual(res_missing.json(), {'detail': 'Token not found.'})
+        self._assert_no_store(res_missing)
+
+        # Old code-bearing GET route is retired completely (404, no redirect, no fallback).
+        retired_res = self.client.get(
+            f'/api/core/public/tokens/{self.called.tracking_code}'
+        )
+        self.assertEqual(retired_res.status_code, 404)
+        self.assertIsNone(retired_res.get('Location'))
+
+        # GET against the new lookup route must also be rejected (POST only).
+        get_new_res = self.client.get(self._lookup_url())
+        self.assertEqual(get_new_res.status_code, 405)
+        self._assert_no_store(get_new_res)
+
+    def test_post_lookup_rejects_extra_fields_and_invalid_body_with_400_no_store(self):
+        bad_payloads = [
+            {},
+            {'trackingCode': ''},
+            {'trackingCode': '   '},
+            {'trackingCode': 12345},
+            {'trackingCode': None},
+            {'trackingCode': 'GEN-001'},
+            {'trackingCode': 'INVALID-SYNTHETIC-VALUE'},
+            {'trackingCode': 'CG-ZZZZ-9999', 'extra': 'not-allowed'},
+            {'trackingCode': 'CG-ZZZZ-9999', 'hospitalCode': 'hosp-001'},
+            ['CG-ZZZZ-9999'],
+        ]
+        for body in bad_payloads:
+            res = self._lookup(body)
+            self.assertEqual(res.status_code, 400, f'Expected 400 for {type(body).__name__}')
+            self._assert_no_store(res)
+            self.assertNotIn('INVALID-SYNTHETIC-VALUE', res.content.decode('utf-8'))
+
+    def test_post_lookup_does_not_emit_raw_tracking_code_in_logs(self):
+        synthetic_code = 'CG-9K8J-7H6G'
+        with self.assertLogs('core', level='INFO') as cm:
+            logging.getLogger('core').info('token-lookup-log-probe')
+            res_found = self._lookup({'trackingCode': self.called.tracking_code})
+            res_missing = self._lookup({'trackingCode': synthetic_code})
+
+        self.assertEqual(res_found.status_code, 200)
+        self.assertEqual(res_missing.status_code, 404)
+        combined = '\n'.join(cm.output)
+        self.assertNotIn(self.called.tracking_code, combined)
+        self.assertNotIn(synthetic_code, combined)
 
     def test_patients_ahead_priority_tie_breaking_and_statuses(self):
         # Active IN_CONSULTATION and CALLED tokens -> 0 ahead (1 SQL query)
         with self.assertNumQueries(1):
-            res_called = self.client.get(self._url(self.called.tracking_code))
+            res_called = self._lookup({'trackingCode': self.called.tracking_code})
         self.assertEqual(res_called.status_code, 200)
         self.assertEqual(res_called.json()['patientsAhead'], 0)
         self.assertEqual(res_called.json()['status'], 'CALLED')
+        self._assert_no_store(res_called)
 
-        res_in_consult = self.client.get(self._url(self.in_consult.tracking_code))
+        res_in_consult = self._lookup({'trackingCode': self.in_consult.tracking_code})
         self.assertEqual(res_in_consult.status_code, 200)
         self.assertEqual(res_in_consult.json()['patientsAhead'], 0)
         self.assertEqual(res_in_consult.json()['status'], 'IN_CONSULTATION')
 
         # WAITING tokens -> exactly 2 SQL queries (token fetch + COUNT)
         with self.assertNumQueries(2):
-            res_emergency = self.client.get(self._url(self.emergency.tracking_code))
+            res_emergency = self._lookup({'trackingCode': self.emergency.tracking_code})
         self.assertEqual(res_emergency.status_code, 200)
         # Behind only in_consult and called
         self.assertEqual(res_emergency.json()['patientsAhead'], 2)
         self.assertEqual(res_emergency.json()['priority'], 'EMERGENCY')
 
-        res_urgent = self.client.get(self._url(self.urgent.tracking_code))
+        res_urgent = self._lookup({'trackingCode': self.urgent.tracking_code})
         self.assertEqual(res_urgent.json()['patientsAhead'], 3)
         self.assertEqual(res_urgent.json()['priority'], 'URGENT')
 
         # Equal priority NORMAL: older created_at (seq=10) beats newer created_at (seq=3)
-        res_old = self.client.get(self._url(self.normal_older.tracking_code))
+        res_old = self._lookup({'trackingCode': self.normal_older.tracking_code})
         self.assertEqual(res_old.json()['patientsAhead'], 4)
         self.assertEqual(res_old.json()['priority'], 'NORMAL')
 
         # Same created_at: lower sequence_number (seq=3) beats higher (seq=4)
-        res_tie_low = self.client.get(self._url(self.normal_tie_low.tracking_code))
-        res_tie_high = self.client.get(self._url(self.normal_tie_high.tracking_code))
+        res_tie_low = self._lookup({'trackingCode': self.normal_tie_low.tracking_code})
+        res_tie_high = self._lookup({'trackingCode': self.normal_tie_high.tracking_code})
         self.assertEqual(res_tie_low.json()['patientsAhead'], 5)
         self.assertEqual(res_tie_high.json()['patientsAhead'], 6)
 
         # Excluded/non-waiting statuses -> None
         for token in (self.unavailable, self.completed, self.cancelled):
-            res = self.client.get(self._url(token.tracking_code))
+            res = self._lookup({'trackingCode': token.tracking_code})
             self.assertEqual(res.status_code, 200)
             self.assertIsNone(res.json()['patientsAhead'])
 
     def test_case_insensitive_tracking_code_and_rejects_display_number(self):
-        res_lower = self.client.get(self._url(self.urgent.tracking_code.lower()))
+        res_lower = self._lookup({'trackingCode': self.urgent.tracking_code.lower()})
         self.assertEqual(res_lower.status_code, 200)
         self.assertEqual(res_lower.json()['trackingCode'], self.urgent.tracking_code)
+        self._assert_no_store(res_lower)
 
-        res_display = self.client.get(self._url('GEN-001'))
-        self.assertEqual(res_display.status_code, 404)
-        self.assertEqual(res_display.json(), {'detail': 'Token not found.'})
+        res_display = self._lookup({'trackingCode': 'GEN-001'})
+        self.assertEqual(res_display.status_code, 400)
+        self._assert_no_store(res_display)
 
-        res_missing = self.client.get(self._url('CG-ZZZZ-9999'))
+        res_missing = self._lookup({'trackingCode': 'CG-ZZZZ-9999'})
         self.assertEqual(res_missing.status_code, 404)
         self.assertEqual(res_missing.json(), {'detail': 'Token not found.'})
+        self._assert_no_store(res_missing)
 
     def test_response_contract_has_zero_pii(self):
-        res = self.client.get(self._url(self.unavailable.tracking_code))
+        res = self._lookup({'trackingCode': self.unavailable.tracking_code})
         self.assertEqual(res.status_code, 200)
+        self._assert_no_store(res)
         data = res.json()
 
         expected_keys = {
@@ -1526,13 +1597,14 @@ class PublicTokenStatusAPITests(TestCase):
             PublicTokenLookupThrottle.THROTTLE_RATES,
             {'public_token_lookup': '2/min'},
         ):
-            first = self.client.get(self._url(self.called.tracking_code))
-            second = self.client.get(self._url(self.called.tracking_code))
-            third = self.client.get(self._url(self.called.tracking_code))
+            first = self._lookup({'trackingCode': self.called.tracking_code})
+            second = self._lookup({'trackingCode': self.called.tracking_code})
+            third = self._lookup({'trackingCode': self.called.tracking_code})
 
         self.assertEqual(first.status_code, 200)
         self.assertEqual(second.status_code, 200)
         self.assertEqual(third.status_code, 429)
+        self._assert_no_store(third)
 
 
 class OpdQueueAPITests(TestCase):
@@ -1681,8 +1753,15 @@ class OpdQueueAPITests(TestCase):
 
         # Public position for GEN-006 before escalation:
         # behind GEN-001 (IN_CONSULTATION), GEN-002 (CALLED), GEN-005 (EMERGENCY), GEN-004 (URGENT) = 4
-        pub_url = reverse('public-token-status', args=[new_token['trackingCode']])
-        self.assertEqual(self.client.get(pub_url).json()['patientsAhead'], 4)
+        pub_url = reverse('public-token-status')
+        self.assertEqual(
+            self.client.post(
+                pub_url,
+                {'trackingCode': new_token['trackingCode']},
+                content_type='application/json',
+            ).json()['patientsAhead'],
+            4,
+        )
 
         # Nurse escalates GEN-006 to EMERGENCY -> jumps behind GEN-005 (3 ahead)
         patch_new_url = reverse('opd-token-update', args=[new_token['id']])
@@ -1694,20 +1773,41 @@ class OpdQueueAPITests(TestCase):
         )
         self.assertEqual(esc_res.status_code, 200)
         self.assertEqual(esc_res.json()['priority'], 'EMERGENCY')
-        self.assertEqual(self.client.get(pub_url).json()['patientsAhead'], 3)
+        self.assertEqual(
+            self.client.post(
+                pub_url,
+                {'trackingCode': new_token['trackingCode']},
+                content_type='application/json',
+            ).json()['patientsAhead'],
+            3,
+        )
 
         # First call-next calls GEN-005 (older EMERGENCY), moving GEN-006 to 3 ahead still?
         # Wait: GEN-005 moves WAITING -> CALLED, so still in front of GEN-006 (3 ahead).
         call_1 = self.client.post(call_next_url, **nurse_headers)
         self.assertEqual(call_1.status_code, 200)
         self.assertEqual(call_1.json()['displayNumber'], 'GEN-005')
-        self.assertEqual(self.client.get(pub_url).json()['patientsAhead'], 3)
+        self.assertEqual(
+            self.client.post(
+                pub_url,
+                {'trackingCode': new_token['trackingCode']},
+                content_type='application/json',
+            ).json()['patientsAhead'],
+            3,
+        )
 
         # Second call-next calls GEN-006 -> patientsAhead becomes 0!
         call_2 = self.client.post(call_next_url, **nurse_headers)
         self.assertEqual(call_2.status_code, 200)
         self.assertEqual(call_2.json()['displayNumber'], 'GEN-006')
-        self.assertEqual(self.client.get(pub_url).json()['patientsAhead'], 0)
+        self.assertEqual(
+            self.client.post(
+                pub_url,
+                {'trackingCode': new_token['trackingCode']},
+                content_type='application/json',
+            ).json()['patientsAhead'],
+            0,
+        )
 
         # Nurse cannot mark IN_CONSULTATION or COMPLETED -> 403
         self.assertEqual(
@@ -1738,7 +1838,13 @@ class OpdQueueAPITests(TestCase):
         )
         self.assertEqual(miss_res.status_code, 200)
         self.assertEqual(miss_res.json()['missedCallCount'], 1)
-        self.assertIsNone(self.client.get(pub_url).json()['patientsAhead'])
+        self.assertIsNone(
+            self.client.post(
+                pub_url,
+                {'trackingCode': new_token['trackingCode']},
+                content_type='application/json',
+            ).json()['patientsAhead']
+        )
 
         # Nurse re-queues to WAITING then recalls to CALLED
         requeue_res = self.client.patch(
@@ -1982,8 +2088,10 @@ class OpdServiceDayRolloverTests(TestCase):
 
         # Day 1 waiting token sees only Day 1 called ahead (1), NOT Day 2's token.
         with self.assertNumQueries(2):
-            res_day1 = self.client.get(
-                reverse('public-token-status', args=[self.day1_waiting.tracking_code])
+            res_day1 = self.client.post(
+                reverse('public-token-status'),
+                {'trackingCode': self.day1_waiting.tracking_code},
+                content_type='application/json',
             )
         self.assertEqual(res_day1.status_code, 200)
         day1_data = res_day1.json()
@@ -1992,8 +2100,10 @@ class OpdServiceDayRolloverTests(TestCase):
 
         # Day 2 waiting token sees 0 ahead — Day 1's CALLED/WAITING tokens are excluded.
         with self.assertNumQueries(2):
-            res_day2 = self.client.get(
-                reverse('public-token-status', args=[day2_tracking])
+            res_day2 = self.client.post(
+                reverse('public-token-status'),
+                {'trackingCode': day2_tracking},
+                content_type='application/json',
             )
         self.assertEqual(res_day2.status_code, 200)
         day2_data = res_day2.json()

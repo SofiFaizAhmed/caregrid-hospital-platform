@@ -3,6 +3,7 @@ from django.urls import path
 from .views import (
     CareGridTokenObtainPairView,
     CareGridTokenRefreshView,
+    PublicTokenLookupView,
     add_ward_beds_view,
     auth_me,
     call_next_token_view,
@@ -21,7 +22,6 @@ from .views import (
     invite_verify_email_view,
     mark_bed_ready_view,
     public_cities,
-    public_token_status,
     queue_tokens_view,
     release_bed_hold_view,
     revoke_staff_invitation_view,
@@ -35,8 +35,8 @@ urlpatterns = [
     path('public/cities', public_cities, name='public-cities'),
     path('public/city-availability', city_availability, name='city-availability'),
     path(
-        'public/tokens/<str:tracking_code>',
-        public_token_status,
+        'public/tokens/lookup',
+        PublicTokenLookupView.as_view(),
         name='public-token-status',
     ),
     path('auth/signup', signup_view, name='auth-signup'),

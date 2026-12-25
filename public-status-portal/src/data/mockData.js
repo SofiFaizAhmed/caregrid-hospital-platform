@@ -80,7 +80,7 @@ export const cityAvailability = {
   ],
 }
 
-// Matches GET /api/queue/public/tokens/:tokenCode
+// Mock preview matching POST /api/core/public/tokens/lookup response contract
 export const mockTokens = [
   {
     tokenCode: 'OPD-104',

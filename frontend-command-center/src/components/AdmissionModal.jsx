@@ -7,12 +7,18 @@ function generateIdempotencyKey() {
   return `adm-${Date.now()}-${Math.random().toString(16).slice(2)}`
 }
 
-import { DIALOG_OUTDATED_WARNING } from '../utils/quietRefresh.js'
+import {
+  DIALOG_OUTDATED_WARNING,
+  DIALOG_STALE_WARNING,
+} from '../utils/quietRefresh.js'
 
 function AdmissionModal({
   bed,
   isSubmitting,
   isOutdated = false,
+  isStale = false,
+  isRefreshing = false,
+  onRefresh = null,
   submitError,
   onConfirm,
   onClose,
@@ -44,6 +50,12 @@ function AdmissionModal({
   }, [isSubmitting, onClose])
 
   const inlineError = validationError || submitError
+  const isBlocked = Boolean(isOutdated || isStale)
+  const blockWarningMessage = isOutdated
+    ? DIALOG_OUTDATED_WARNING
+    : isStale
+      ? DIALOG_STALE_WARNING
+      : null
 
   function handleReferenceChange(event) {
     const nextValue = event.target.value
@@ -65,6 +77,10 @@ function AdmissionModal({
 
   function handleSubmit(event) {
     event.preventDefault()
+
+    if (isSubmitting || isBlocked) {
+      return
+    }
 
     const trimmedRef = patientReference.trim()
     if (!trimmedRef) {
@@ -141,9 +157,24 @@ function AdmissionModal({
                   )}
                 </div>
 
-                {isOutdated && (
-                  <div className="alert alert-warning py-2 px-3 small" role="alert">
-                    {DIALOG_OUTDATED_WARNING}
+                {blockWarningMessage && (
+                  <div
+                    className="alert alert-warning py-2 px-3 small d-flex flex-column gap-2"
+                    role="alert"
+                  >
+                    <span>{blockWarningMessage}</span>
+                    {!isOutdated && isStale && onRefresh && (
+                      <div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-warning fw-semibold"
+                          onClick={onRefresh}
+                          disabled={isRefreshing || isSubmitting}
+                        >
+                          {isRefreshing ? 'Refreshing...' : 'Refresh Beds'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -203,7 +234,7 @@ function AdmissionModal({
                   <button
                     type="submit"
                     className="btn btn-sm btn-primary fw-semibold d-inline-flex align-items-center gap-2"
-                    disabled={isSubmitting || isOutdated}
+                    disabled={isSubmitting || isBlocked}
                   >
                     {isSubmitting && (
                       <span

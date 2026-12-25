@@ -164,7 +164,7 @@ function TokenTracker() {
             ? error.message
             : 'Live token lookup is currently unavailable. Please check with the hospital reception desk.'
 
-        if (errorCode === 'not_found') {
+        if (errorCode === 'not_found' || errorCode === 'invalid_format') {
           setToken(null)
           hasLiveTokenRef.current = false
           setLastLiveAt(null)
@@ -290,9 +290,22 @@ function TokenTracker() {
   }
 
   function handleInputChange(event) {
-    setTokenInput(event.target.value)
+    const nextValue = event.target.value
+    setTokenInput(nextValue)
     if (inputError) {
       setInputError('')
+    }
+    const nextNormalized = nextValue.trim().toUpperCase()
+    if (activeQueryRef.current && nextNormalized !== activeQueryRef.current) {
+      abortInFlight()
+      activeQueryRef.current = ''
+      hasLiveTokenRef.current = false
+      setActiveQuery('')
+      setToken(null)
+      setLastLiveAt(null)
+      setConnectionState('idle')
+      setErrorInfo(null)
+      setIsRefreshing(false)
     }
   }
 
@@ -430,21 +443,24 @@ function TokenTracker() {
             <p className="fw-semibold mb-1">
               {errorInfo.code === 'not_found'
                 ? 'Tracking code not found'
-                : errorInfo.code === 'rate_limited'
-                  ? 'Lookup temporarily rate-limited'
-                  : 'Live token lookup unavailable'}
+                : errorInfo.code === 'invalid_format'
+                  ? 'Invalid tracking code format'
+                  : errorInfo.code === 'rate_limited'
+                    ? 'Lookup temporarily rate-limited'
+                    : 'Live token lookup unavailable'}
             </p>
             <p className="small mb-2">{errorInfo.message}</p>
-            {errorInfo.code !== 'not_found' && (
-              <button
-                type="button"
-                className="btn btn-sm btn-warning fw-semibold"
-                onClick={handleManualRefresh}
-                disabled={isRefreshing}
-              >
-                {isRefreshing ? 'Retrying…' : 'Retry Now'}
-              </button>
-            )}
+            {errorInfo.code !== 'not_found' &&
+              errorInfo.code !== 'invalid_format' && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-warning fw-semibold"
+                  onClick={handleManualRefresh}
+                  disabled={isRefreshing}
+                >
+                  {isRefreshing ? 'Retrying…' : 'Retry Now'}
+                </button>
+              )}
           </div>
         )}
 

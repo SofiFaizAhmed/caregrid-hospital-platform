@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { fetchPublicTokenStatus } from '../services/api.js'
 import {
   INITIAL_TOKEN_FEED_STATE,
   applyTokenFailure,
@@ -352,5 +353,35 @@ describe('tokenTracker pure helpers & hardening guards', () => {
     assert.equal(sameCodeEdit.token, null)
     const untouched = invalidateOnInputChange(state, '  cg-aaaa-1111 ')
     assert.equal(untouched, state)
+  })
+
+  it('sends POST /api/core/public/tokens/lookup with JSON body and zero code in URL', async () => {
+    const originalFetch = globalThis.fetch
+    let capturedUrl = ''
+    let capturedOptions = null
+
+    globalThis.fetch = async (url, options) => {
+      capturedUrl = String(url)
+      capturedOptions = options
+      return new Response(JSON.stringify(TOKEN_A), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
+    try {
+      const result = await fetchPublicTokenStatus('  cg-aaaa-1111 ')
+      assert.equal(result.trackingCode, 'CG-AAAA-1111')
+      assert.ok(capturedUrl.endsWith('/api/core/public/tokens/lookup'))
+      assert.equal(capturedUrl.includes('AAAA'), false)
+      assert.equal(capturedUrl.includes('?'), false)
+      assert.equal(capturedOptions.method, 'POST')
+      assert.equal(capturedOptions.headers['Content-Type'], 'application/json')
+      assert.deepEqual(JSON.parse(capturedOptions.body), {
+        trackingCode: 'CG-AAAA-1111',
+      })
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 })
