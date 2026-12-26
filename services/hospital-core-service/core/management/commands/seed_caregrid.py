@@ -336,6 +336,7 @@ class Command(BaseCommand):
                     'name': entry['name'],
                     'area': entry['area'],
                     'city': entry['city'],
+                    'city_id': 'new-delhi',
                     'distance_km': entry['distance_km'],
                     'latitude': entry['latitude'],
                     'longitude': entry['longitude'],

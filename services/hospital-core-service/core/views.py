@@ -12,6 +12,7 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
+from .cities import CityAmbiguousError
 from .models import AuditEvent, Hospital
 from .permissions import (
     CanManageHospitalBeds,
@@ -59,7 +60,7 @@ from .services import (
     get_city_availability_payload,
     get_hospital_beds_payload,
     get_hospital_profile,
-    get_public_cities,
+    get_public_cities_payload,
     get_public_token_status,
     hold_bed,
     issue_opd_token,
@@ -244,6 +245,8 @@ def signup_view(request):
             city=request.data.get('city'),
             request_meta=_request_meta(request),
         )
+    except CityAmbiguousError as exc:
+        return Response(exc.to_payload(), status=status.HTTP_400_BAD_REQUEST)
     except SignupValidationError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except SignupConflictError as exc:
@@ -283,8 +286,8 @@ def healthz(request):
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def public_cities(request):
-    """Public read endpoint returning sorted, distinct cities with active hospitals."""
-    return Response({'cities': get_public_cities()}, status=status.HTTP_200_OK)
+    """Public read endpoint returning sorted, deduplicated active cities and cityOptions."""
+    return Response(get_public_cities_payload(), status=status.HTTP_200_OK)
 
 
 @api_view(['GET'])
@@ -292,10 +295,12 @@ def public_cities(request):
 def city_availability(request):
     """Public read endpoint returning aggregate bed availability across active hospitals."""
     raw_city = request.query_params.get('city')
-    return Response(
-        get_city_availability_payload(city=raw_city),
-        status=status.HTTP_200_OK,
-    )
+    raw_city_id = request.query_params.get('cityId')
+    try:
+        payload = get_city_availability_payload(city=raw_city, city_id=raw_city_id)
+    except CityAmbiguousError as exc:
+        return Response(exc.to_payload(), status=status.HTTP_400_BAD_REQUEST)
+    return Response(payload, status=status.HTTP_200_OK)
 
 
 class PublicTokenLookupView(APIView):
@@ -882,6 +887,8 @@ def hospital_profile_view(request, hospital_code):
             profile=profile,
             request_meta=_request_meta(request),
         )
+    except CityAmbiguousError as exc:
+        return Response(exc.to_payload(), status=status.HTTP_400_BAD_REQUEST)
     except BadRequestError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except BedNotFoundError as exc:

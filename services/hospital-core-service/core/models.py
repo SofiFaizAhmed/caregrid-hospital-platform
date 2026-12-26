@@ -23,6 +23,7 @@ class Hospital(models.Model):
     name = models.CharField(max_length=200)
     area = models.CharField(max_length=120)
     city = models.CharField(max_length=120, default='New Delhi')
+    city_id = models.CharField(max_length=64, blank=True, default='', db_index=True)
     distance_km = models.DecimalField(max_digits=6, decimal_places=2)
     latitude = models.DecimalField(
         max_digits=9, decimal_places=6, null=True, blank=True
@@ -48,6 +49,13 @@ class Hospital(models.Model):
 
     class Meta:
         ordering = ['distance_km', 'name']
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and not self.city_id and self.city:
+            from .cities import infer_city_id_silent
+
+            self.city_id = infer_city_id_silent(self.city)
+        return super().save(*args, **kwargs)
 
     def __str__(self):
         return f'{self.name} ({self.code})'

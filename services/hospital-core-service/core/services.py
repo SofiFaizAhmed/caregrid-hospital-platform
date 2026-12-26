@@ -18,8 +18,20 @@ from django.core.mail import send_mail
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Func, Max, OuterRef, Q, Subquery, Value
-from django.db.models.functions import Trim
+from django.db.models.functions import Lower, Trim
 from django.utils import timezone
+
+from .cities import (
+    CANONICAL_CITIES_BY_ID,
+    CityAmbiguousError,
+    infer_city_id_silent,
+    normalize_alias_key,
+    normalize_city_name,
+    resolve_city_for_storage,
+    resolve_city_query,
+    serialize_canonical_city,
+    slugify_city_id,
+)
 
 from .models import (
     Admission,
@@ -381,7 +393,10 @@ def signup_public_user(
 
     if not isinstance(city, str) or not city.strip():
         raise SignupValidationError('city is required.')
-    cleaned_city = city.strip()
+    raw_city_text = city.strip()
+    if len(raw_city_text) > 120:
+        raise SignupValidationError('city must be 120 characters or fewer.')
+    _, cleaned_city = resolve_city_for_storage(raw_city_text)
     if len(cleaned_city) > 120:
         raise SignupValidationError('city must be 120 characters or fewer.')
 
@@ -662,51 +677,104 @@ def _validate_coordinate_input(value, *, name, min_value, max_value):
         raise BadRequestError(f'{name} must be a valid decimal coordinate.') from exc
 
 
-def normalize_city_name(raw_city) -> str:
-    """Collapse leading, trailing, and repeated internal whitespace."""
-    if raw_city is None:
-        return ''
-    return ' '.join(str(raw_city).split())
+def get_public_cities_payload() -> dict:
+    """Return deduplicated active cities with backward-compatible names and cityOptions."""
+    rows = (
+        Hospital.objects.filter(is_active=True)
+        .values_list('city_id', 'city')
+        .distinct()
+    )
+    options_by_id: dict[str, dict] = {}
+    for raw_city_id, raw_city in rows:
+        cleaned_id = normalize_city_name(raw_city_id).lower()
+        normalized_name = normalize_city_name(raw_city)
+
+        canonical = CANONICAL_CITIES_BY_ID.get(cleaned_id)
+        if canonical is None and normalized_name:
+            inferred_id = infer_city_id_silent(normalized_name)
+            canonical = CANONICAL_CITIES_BY_ID.get(inferred_id)
+
+        if canonical is not None:
+            options_by_id[canonical.city_id] = serialize_canonical_city(canonical)
+            continue
+
+        if not normalized_name:
+            continue
+
+        key = cleaned_id or slugify_city_id(normalized_name)
+        existing = options_by_id.get(key)
+        # Prefer capitalized variants when case duplicates exist (e.g. "Pune" over "pune").
+        if existing is None or (
+            existing['name'] == existing['name'].lower()
+            and normalized_name != normalized_name.lower()
+        ):
+            options_by_id[key] = {
+                'cityId': key,
+                'name': normalized_name,
+                'state': '',
+            }
+
+    city_options = sorted(options_by_id.values(), key=lambda item: item['name'].lower())
+    return {
+        'cities': [item['name'] for item in city_options],
+        'cityOptions': city_options,
+    }
 
 
 def get_public_cities() -> list[str]:
     """Return sorted, distinct, normalized cities that have active hospitals."""
-    raw_cities = (
-        Hospital.objects.filter(is_active=True)
-        .values_list('city', flat=True)
-        .distinct()
-    )
-    seen = {}
-    for raw in raw_cities:
-        normalized = normalize_city_name(raw)
-        if not normalized:
-            continue
-        key = normalized.lower()
-        # Prefer capitalized variants when case duplicates exist (e.g. "Pune" over "pune").
-        if key not in seen or (
-            seen[key] == seen[key].lower() and normalized != normalized.lower()
-        ):
-            seen[key] = normalized
-    return sorted(seen.values(), key=lambda name: name.lower())
+    return get_public_cities_payload()['cities']
 
 
-def get_city_availability_payload(city=None) -> dict:
+def get_city_availability_payload(city=None, city_id=None) -> dict:
     """Fetch active hospitals with ICU/HDU/General bed totals in a single SQL query."""
-    normalized_city = normalize_city_name(city)
+    resolution = resolve_city_query(raw_city=city, raw_city_id=city_id)
     hospital_qs = Hospital.objects.filter(is_active=True)
-    if normalized_city:
-        # Normalize whitespace inside PostgreSQL so padded DB values match in 1 SQL query.
-        hospital_qs = hospital_qs.annotate(
-            _normalized_city=Trim(
+
+    if resolution.kind != 'empty':
+        # Normalize whitespace + punctuation spacing inside PostgreSQL in 1 SQL query.
+        norm_expr = Lower(
+            Trim(
                 Func(
-                    F('city'),
+                    Func(
+                        Func(
+                            Func(
+                                F('city'),
+                                Value(r'\s*,\s*'),
+                                Value(', '),
+                                Value('g'),
+                                function='REGEXP_REPLACE',
+                            ),
+                            Value(r'\s*\(\s*'),
+                            Value(' ('),
+                            Value('g'),
+                            function='REGEXP_REPLACE',
+                        ),
+                        Value(r'\s*\)\s*'),
+                        Value(') '),
+                        Value('g'),
+                        function='REGEXP_REPLACE',
+                    ),
                     Value(r'\s+'),
                     Value(' '),
                     Value('g'),
                     function='REGEXP_REPLACE',
                 )
             )
-        ).filter(_normalized_city__iexact=normalized_city)
+        )
+        if resolution.kind == 'canonical':
+            hospital_qs = hospital_qs.annotate(_norm_city_key=norm_expr).filter(
+                Q(city_id=resolution.city_id)
+                | (Q(city_id='') & Q(_norm_city_key__in=resolution.alias_keys))
+            )
+        elif resolution.kind == 'custom_id':
+            hospital_qs = hospital_qs.filter(city_id=resolution.city_id)
+        else:
+            alias_key = normalize_alias_key(resolution.normalized_input)
+            hospital_qs = hospital_qs.annotate(_norm_city_key=norm_expr).filter(
+                Q(_norm_city_key=alias_key)
+                | (Q(city_id=resolution.city_id) & ~Q(city_id=''))
+            )
 
     bed_counts = hospital_qs.annotate(
         icu_available=Count(
@@ -1016,7 +1084,11 @@ def update_hospital_profile(
             raise BadRequestError('city must be a non-empty string.')
         if len(cleaned) > 120:
             raise BadRequestError('city must be 120 characters or fewer.')
-        validated['city'] = cleaned
+        resolved_city_id, resolved_city_name = resolve_city_for_storage(cleaned)
+        if len(resolved_city_name) > 120:
+            raise BadRequestError('city must be 120 characters or fewer.')
+        validated['city'] = resolved_city_name
+        validated['city_id'] = resolved_city_id
 
     if 'emergencyPhone' in payload:
         raw = payload['emergencyPhone']
@@ -1095,7 +1167,8 @@ def update_hospital_profile(
             if getattr(hospital, model_field) != next_value:
                 setattr(hospital, model_field, next_value)
                 update_fields.append(model_field)
-                changed_api_fields.add(field_to_api_name[model_field])
+                if model_field in field_to_api_name:
+                    changed_api_fields.add(field_to_api_name[model_field])
 
         location_changed = ('city' in update_fields) or ('area' in update_fields)
         if location_changed and not has_fresh_coords:

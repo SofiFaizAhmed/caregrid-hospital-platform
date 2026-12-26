@@ -532,7 +532,16 @@ class PublicCityFilteringTests(TestCase):
         with self.assertNumQueries(1):
             res = self.client.get(self.cities_url)
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.json(), {'cities': ['Jaipur', 'New Delhi', 'Pune']})
+        data = res.json()
+        self.assertEqual(data['cities'], ['Jaipur', 'New Delhi', 'Pune'])
+        self.assertEqual(
+            data['cityOptions'],
+            [
+                {'cityId': 'jaipur', 'name': 'Jaipur', 'state': ''},
+                {'cityId': 'new-delhi', 'name': 'New Delhi', 'state': 'Delhi'},
+                {'cityId': 'pune', 'name': 'Pune', 'state': ''},
+            ],
+        )
 
     def test_city_filter_case_whitespace_paused_inactive_and_single_query(self):
         # Case-insensitive + extra whitespace matches both New Delhi rows, excludes inactive & Pune.
@@ -6298,3 +6307,369 @@ class StaffInvitationConcurrencyTests(TransactionTestCase):
         self.assertEqual(StaffProfile.objects.filter(hospital=hosp).count(), 1)
         invitation.refresh_from_db()
         self.assertIsNotNone(invitation.used_at)
+
+
+class MultiCityAndMaharashtraSeedTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        call_command('seed_caregrid')
+        call_command('seed_maharashtra_demo')
+        self.login_url = reverse('auth-login')
+        self.cities_url = reverse('public-cities')
+        self.availability_url = reverse('city-availability')
+        self.signup_url = reverse('auth-signup')
+        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+
+    def tearDown(self):
+        cache.clear()
+
+    def _auth(self, username, password=None):
+        res = self.client.post(
+            self.login_url,
+            {'username': username, 'password': password or self.demo_password},
+            content_type='application/json',
+        )
+        self.assertEqual(res.status_code, 200, res.content)
+        return {'HTTP_AUTHORIZATION': f"Bearer {res.json()['access']}"}
+
+    def test_chhatrapati_sambhajinagar_aliases_and_city_id_deduplicate_to_one_city(self):
+        # All state-qualified MH aliases & cityId resolve identically in 1 SQL query
+        queries = [
+            {'city': 'Chhatrapati Sambhajinagar'},
+            {'city': '  chhatrapati   sambhajinagar , maharashtra '},
+            {'city': 'Aurangabad, Maharashtra'},
+            {'city': '  AURANGABAD   (MH)  '},
+            {'city': 'aurangabad, mh'},
+            {'cityId': 'chhatrapati-sambhajinagar-mh'},
+        ]
+        expected_ids = ['hosp-csn-001', 'hosp-csn-002']
+        for params in queries:
+            with self.assertNumQueries(1):
+                res = self.client.get(self.availability_url, params)
+            self.assertEqual(res.status_code, 200, params)
+            payload = res.json()
+            self.assertEqual([h['id'] for h in payload['hospitals']], expected_ids)
+
+        # Public /cities returns each active city ONCE (deduplicated by city_id)
+        with self.assertNumQueries(1):
+            cities_res = self.client.get(self.cities_url)
+        self.assertEqual(cities_res.status_code, 200)
+        body = cities_res.json()
+        self.assertEqual(
+            body['cities'],
+            ['Chhatrapati Sambhajinagar (Aurangabad), Maharashtra', 'New Delhi'],
+        )
+        self.assertEqual(
+            body['cityOptions'],
+            [
+                {
+                    'cityId': 'chhatrapati-sambhajinagar-mh',
+                    'name': 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+                    'state': 'Maharashtra',
+                },
+                {
+                    'cityId': 'new-delhi',
+                    'name': 'New Delhi',
+                    'state': 'Delhi',
+                },
+            ],
+        )
+
+    def test_aurangabad_bihar_is_distinct_and_empty_never_mixes_with_maharashtra(self):
+        for params in (
+            {'city': 'Aurangabad, Bihar'},
+            {'city': '  aurangabad (BR) '},
+            {'cityId': 'aurangabad-br'},
+        ):
+            with self.assertNumQueries(1):
+                res = self.client.get(self.availability_url, params)
+            self.assertEqual(res.status_code, 200, params)
+            payload = res.json()
+            self.assertEqual(payload['hospitals'], [])
+            self.assertIsNone(payload['updatedAt'])
+
+    def test_unqualified_aurangabad_returns_explicit_ambiguous_400_across_apis(self):
+        for raw_query in ('Aurangabad', '  aurangabad  ', 'AURANGABAD'):
+            res = self.client.get(self.availability_url, {'city': raw_query})
+            self.assertEqual(res.status_code, 400)
+            data = res.json()
+            self.assertEqual(data['code'], 'CITY_AMBIGUOUS')
+            candidate_ids = [c['cityId'] for c in data['candidates']]
+            self.assertEqual(
+                candidate_ids,
+                ['chhatrapati-sambhajinagar-mh', 'aurangabad-br'],
+            )
+            self.assertIn('Maharashtra', data['detail'])
+            self.assertIn('Bihar', data['detail'])
+
+        # Signup rejects unqualified Aurangabad cleanly
+        signup_res = self.client.post(
+            self.signup_url,
+            {
+                'username': 'ambig_city_user',
+                'password': 'Strong-Password-99!',
+                'passwordConfirm': 'Strong-Password-99!',
+                'city': 'Aurangabad',
+            },
+            content_type='application/json',
+        )
+        self.assertEqual(signup_res.status_code, 400)
+        self.assertEqual(signup_res.json()['code'], 'CITY_AMBIGUOUS')
+
+        # Hospital profile PATCH rejects unqualified Aurangabad cleanly
+        admin_headers = self._auth('admin_csn001')
+        patch_res = self.client.patch(
+            reverse('hospital-profile', args=['hosp-csn-001']),
+            {'city': '  aurangabad '},
+            content_type='application/json',
+            **admin_headers,
+        )
+        self.assertEqual(patch_res.status_code, 400)
+        self.assertEqual(patch_res.json()['code'], 'CITY_AMBIGUOUS')
+
+    def test_maharashtra_pending_bed_and_verify_ready_do_not_affect_new_delhi(self):
+        nd_before = self.client.get(
+            self.availability_url, {'city': 'New Delhi'}
+        ).json()
+        mh_before = self.client.get(
+            self.availability_url, {'cityId': 'chhatrapati-sambhajinagar-mh'}
+        ).json()
+
+        csn1_before = next(h for h in mh_before['hospitals'] if h['id'] == 'hosp-csn-001')
+        csn2_before = next(h for h in mh_before['hospitals'] if h['id'] == 'hosp-csn-002')
+        ward = Ward.objects.get(hospital__code='hosp-csn-001', ward_type=Ward.WardType.ICU)
+
+        # Admin adds 2 PENDING_CHECK beds -> public operational totals stay unchanged!
+        admin_headers = self._auth('admin_csn001')
+        add_res = self.client.post(
+            reverse('ward-add-beds', args=['hosp-csn-001', ward.id]),
+            {'quantity': 2, 'dryRun': False},
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='mh-add-pending-001',
+            **admin_headers,
+        )
+        self.assertEqual(add_res.status_code, 201)
+        new_bed_id = add_res.json()['beds'][0]['id']
+
+        mh_after_add = self.client.get(
+            self.availability_url, {'cityId': 'chhatrapati-sambhajinagar-mh'}
+        ).json()
+        nd_after_add = self.client.get(
+            self.availability_url, {'city': 'New Delhi'}
+        ).json()
+        self.assertEqual(nd_after_add, nd_before)
+        csn1_after_add = next(h for h in mh_after_add['hospitals'] if h['id'] == 'hosp-csn-001')
+        self.assertEqual(csn1_after_add['beds']['icu'], csn1_before['beds']['icu'])
+
+        # Nurse verifies 1 new bed ready -> ONLY hosp-csn-001 & MH totals rise by +1
+        nurse_headers = self._auth('nurse_csn001')
+        ready_res = self.client.post(
+            reverse('bed-mark-ready', args=[new_bed_id]),
+            {'cleaningConfirmed': True, 'staffAndEquipmentReady': True},
+            content_type='application/json',
+            **nurse_headers,
+        )
+        self.assertEqual(ready_res.status_code, 200)
+
+        mh_after_ready = self.client.get(
+            self.availability_url, {'cityId': 'chhatrapati-sambhajinagar-mh'}
+        ).json()
+        nd_after_ready = self.client.get(
+            self.availability_url, {'city': 'New Delhi'}
+        ).json()
+        self.assertEqual(nd_after_ready, nd_before)
+
+        csn1_after_ready = next(h for h in mh_after_ready['hospitals'] if h['id'] == 'hosp-csn-001')
+        csn2_after_ready = next(h for h in mh_after_ready['hospitals'] if h['id'] == 'hosp-csn-002')
+        self.assertEqual(
+            csn1_after_ready['beds']['icu']['available'],
+            csn1_before['beds']['icu']['available'] + 1,
+        )
+        self.assertEqual(
+            csn1_after_ready['beds']['icu']['total'],
+            csn1_before['beds']['icu']['total'] + 1,
+        )
+        self.assertEqual(csn2_after_ready['beds']['icu'], csn2_before['beds']['icu'])
+
+    def test_single_hospital_paused_city_returns_no_numeric_availability_and_null_updated_at(self):
+        solo = Hospital.objects.create(
+            code='hosp-solo-br',
+            name='CareGrid Demo Solo Bihar Clinic',
+            area='Central Demo Area',
+            city='Aurangabad, Bihar',
+            city_id='aurangabad-br',
+            distance_km=Decimal('1.50'),
+            emergency_phone='+91-000-000-3001',
+            avg_opd_wait_mins=15,
+            is_active=True,
+            public_status_paused=True,
+            public_pause_reason='Demo pause active.',
+            public_paused_at=timezone.now(),
+        )
+        ward = Ward.objects.create(hospital=solo, name='ICU', ward_type=Ward.WardType.ICU)
+        Bed.objects.create(ward=ward, bed_number='ICU-001', status=Bed.BedStatus.AVAILABLE)
+
+        with self.assertNumQueries(1):
+            res = self.client.get(self.availability_url, {'city': 'Aurangabad, Bihar'})
+        self.assertEqual(res.status_code, 200)
+        payload = res.json()
+        self.assertIsNone(payload['updatedAt'])
+        self.assertEqual(len(payload['hospitals']), 1)
+        item = payload['hospitals'][0]
+        self.assertEqual(item['status'], 'PAUSED')
+        self.assertIsNone(item['lastUpdated'])
+        self.assertEqual(
+            item['beds'],
+            {
+                'icu': {'available': None, 'total': None},
+                'hdu': {'available': None, 'total': None},
+                'general': {'available': None, 'total': None},
+            },
+        )
+
+    def test_cross_city_and_cross_hospital_rbac_boundaries(self):
+        nd_bed = Bed.objects.filter(
+            ward__hospital__code='hosp-001', status=Bed.BedStatus.AVAILABLE
+        ).first()
+        csn1_bed = Bed.objects.filter(
+            ward__hospital__code='hosp-csn-001', status=Bed.BedStatus.AVAILABLE
+        ).first()
+        csn2_bed = Bed.objects.filter(
+            ward__hospital__code='hosp-csn-002', status=Bed.BedStatus.AVAILABLE
+        ).first()
+        nd_queue = OpdQueue.objects.get(hospital__code='hosp-001', code='GEN-OPD')
+        csn1_queue = OpdQueue.objects.get(hospital__code='hosp-csn-001', code='GEN-OPD')
+        csn2_queue = OpdQueue.objects.get(hospital__code='hosp-csn-002', code='GEN-OPD')
+
+        mh_nurse = self._auth('nurse_csn001')
+        mh_admin = self._auth('admin_csn001')
+        nd_nurse = self._auth('nurse_hosp001')
+
+        # MH staff blocked (403) on New Delhi AND other MH hospital (hosp-csn-002)
+        for headers in (mh_nurse, mh_admin):
+            for forbidden_hosp, forbidden_bed, forbidden_queue in (
+                ('hosp-001', nd_bed, nd_queue),
+                ('hosp-csn-002', csn2_bed, csn2_queue),
+            ):
+                self.assertEqual(
+                    self.client.get(reverse('hospital-beds', args=[forbidden_hosp]), **headers).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    self.client.post(reverse('bed-hold', args=[forbidden_bed.id]), **headers).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    self.client.get(reverse('hospital-opd-queues', args=[forbidden_hosp]), **headers).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    self.client.post(
+                        reverse('queue-tokens', args=[forbidden_queue.id]),
+                        {'patientReference': 'PAT-CROSS-1', 'priority': 'NORMAL'},
+                        content_type='application/json',
+                        **headers,
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    self.client.post(reverse('queue-call-next', args=[forbidden_queue.id]), **headers).status_code,
+                    403,
+                )
+
+        # New Delhi staff blocked (403) on Maharashtra hospitals
+        self.assertEqual(
+            self.client.get(reverse('hospital-beds', args=['hosp-csn-001']), **nd_nurse).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(reverse('bed-hold', args=[csn1_bed.id]), **nd_nurse).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(reverse('hospital-opd-queues', args=['hosp-csn-001']), **nd_nurse).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse('queue-tokens', args=[csn1_queue.id]),
+                {'patientReference': 'PAT-CROSS-2', 'priority': 'NORMAL'},
+                content_type='application/json',
+                **nd_nurse,
+            ).status_code,
+            403,
+        )
+
+    def test_seed_maharashtra_demo_is_strictly_additive_and_never_overwrites_or_promotes(self):
+        # Edit hosp-csn-001 profile, hold a bed, and change nurse_csn001 password
+        admin_headers = self._auth('admin_csn001')
+        patch_res = self.client.patch(
+            reverse('hospital-profile', args=['hosp-csn-001']),
+            {
+                'name': 'Custom Edited MH Demo Hospital',
+                'avgOpdWaitMins': 41,
+            },
+            content_type='application/json',
+            **admin_headers,
+        )
+        self.assertEqual(patch_res.status_code, 200)
+
+        bed = Bed.objects.filter(
+            ward__hospital__code='hosp-csn-001', status=Bed.BedStatus.AVAILABLE
+        ).first()
+        nurse_headers = self._auth('nurse_csn001')
+        hold_res = self.client.post(reverse('bed-hold', args=[bed.id]), **nurse_headers)
+        self.assertEqual(hold_res.status_code, 200)
+
+        user_model = get_user_model()
+        nurse_user = user_model.objects.get(username='nurse_csn001')
+        custom_password = 'Custom-Rotated-Password-7!'
+        nurse_user.set_password(custom_password)
+        nurse_user.save(update_fields=['password'])
+
+        # Record counts & snapshots before re-running seed
+        audit_count_before = AuditEvent.objects.count()
+        bed_before = Bed.objects.get(id=bed.id)
+        hosp_before = Hospital.objects.get(code='hosp-csn-001')
+
+        # Create a PublicUserProfile occupying a reserved demo username -> must never be promoted
+        pub_user = user_model.objects.create_user(
+            username='admin_csn001_conflict_probe',
+            password='Public-Password-99!',
+            is_staff=False,
+            is_superuser=False,
+        )
+        PublicUserProfile.objects.create(
+            user=pub_user,
+            saved_city='Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+        )
+
+        # Re-run additive seed command a SECOND time
+        call_command('seed_maharashtra_demo')
+
+        hosp_after = Hospital.objects.get(code='hosp-csn-001')
+        bed_after = Bed.objects.get(id=bed.id)
+        nurse_user.refresh_from_db()
+
+        self.assertEqual(hosp_after.name, 'Custom Edited MH Demo Hospital')
+        self.assertEqual(hosp_after.avg_opd_wait_mins, 41)
+        self.assertEqual(hosp_after.city_id, hosp_before.city_id)
+        self.assertEqual(bed_after.status, Bed.BedStatus.HELD)
+        self.assertEqual(bed_after.version, bed_before.version)
+        self.assertTrue(nurse_user.check_password(custom_password))
+        self.assertEqual(AuditEvent.objects.count(), audit_count_before)
+        self.assertFalse(StaffProfile.objects.filter(user=pub_user).exists())
+        self.assertTrue(PublicUserProfile.objects.filter(user=pub_user).exists())
+
+        # Anti-promotion guard when an actual seeded username is occupied by PublicUserProfile
+        user_model.objects.filter(username='admin_csn001').delete()
+        blocker = user_model.objects.create_user(
+            username='admin_csn001',
+            password='Public-Blocker-Password-9!',
+            is_staff=False,
+            is_superuser=False,
+        )
+        PublicUserProfile.objects.create(user=blocker, saved_city='New Delhi')
+        call_command('seed_maharashtra_demo')
+        self.assertFalse(StaffProfile.objects.filter(user=blocker).exists())
+        self.assertTrue(PublicUserProfile.objects.filter(user=blocker).exists())
