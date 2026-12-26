@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { ApiError, fetchPublicCityAvailability } from '../services/api.js'
 import {
   applyCityFeedFailure,
   applyCityFeedSuccess,
@@ -259,5 +260,135 @@ describe('cityHospitalFeed helpers', () => {
       assert.equal(meta.label, 'Status Unknown')
       assert.match(meta.badgeClass, /secondary/)
     }
+  })
+
+  it('accepts valid 200 updatedAt: null empty/paused payloads and rejects genuinely malformed ones', async () => {
+    const originalFetch = globalThis.fetch
+    try {
+      // Valid empty city payload
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ updatedAt: null, hospitals: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      const empty = await fetchPublicCityAvailability('Aurangabad, Bihar')
+      assert.equal(empty.updatedAt, null)
+      assert.deepEqual(empty.hospitals, [])
+
+      // Valid all-paused city payload
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({ updatedAt: null, hospitals: [HOSP_ND_PAUSED] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      const paused = await fetchPublicCityAvailability('New Delhi')
+      assert.equal(paused.updatedAt, null)
+      assert.equal(paused.hospitals[0].status, 'PAUSED')
+
+      // Genuinely malformed payloads still reject
+      for (const badBody of [
+        { updatedAt: null },
+        { updatedAt: 12345, hospitals: [] },
+        { hospitals: [] },
+        { updatedAt: null, hospitals: 'nope' },
+      ]) {
+        globalThis.fetch = async () =>
+          new Response(JSON.stringify(badBody), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        await assert.rejects(() => fetchPublicCityAvailability('New Delhi'))
+      }
+
+      // CITY_AMBIGUOUS preserves structured code & candidates
+      const candidates = [
+        {
+          cityId: 'chhatrapati-sambhajinagar-mh',
+          name: 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+          state: 'Maharashtra',
+        },
+        {
+          cityId: 'aurangabad-br',
+          name: 'Aurangabad, Bihar',
+          state: 'Bihar',
+        },
+      ]
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            code: 'CITY_AMBIGUOUS',
+            detail: 'Multiple cities match Aurangabad.',
+            candidates,
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        )
+      await assert.rejects(
+        () => fetchPublicCityAvailability('Aurangabad'),
+        (err) => {
+          assert.ok(err instanceof ApiError)
+          assert.equal(err.status, 400)
+          assert.equal(err.code, 'CITY_AMBIGUOUS')
+          assert.deepEqual(err.candidates, candidates)
+          return true
+        }
+      )
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('clears prior numeric counts on all-paused update and enters ambiguous state without offline fallback', () => {
+    let state = createInitialCityFeedState('New Delhi')
+    state = beginCityFeedRequest(state, { requestId: 1, city: 'New Delhi' })
+    state = applyCityFeedSuccess(state, {
+      requestId: 1,
+      city: 'New Delhi',
+      payload: {
+        updatedAt: '2026-12-26T10:00:00Z',
+        hospitals: [HOSP_ND_LIVE],
+      },
+      fetchedAt: '2026-12-26T10:00:02Z',
+    })
+    assert.deepEqual(computeCityBedTotals(state.hospitals).icu, {
+      available: 4,
+      total: 10,
+    })
+
+    // All-paused response with updatedAt: null immediately clears numeric counts
+    state = beginCityFeedRequest(state, { requestId: 2, city: 'New Delhi' })
+    state = applyCityFeedSuccess(state, {
+      requestId: 2,
+      city: 'New Delhi',
+      payload: {
+        updatedAt: null,
+        hospitals: [HOSP_ND_PAUSED],
+      },
+      fetchedAt: '2026-12-26T10:00:15Z',
+    })
+    assert.equal(state.status, 'live')
+    assert.equal(state.serverUpdatedAt, null)
+    const afterTotals = computeCityBedTotals(state.hospitals)
+    assert.equal(afterTotals.allPaused, true)
+    assert.equal(afterTotals.liveCount, 0)
+    assert.equal(afterTotals.pausedCount, 1)
+    assert.deepEqual(afterTotals.icu, { available: 0, total: 0 })
+
+    // CITY_AMBIGUOUS transitions cleanly to 'ambiguous' (not 'offline') with empty hospitals
+    const candidates = [
+      { cityId: 'chhatrapati-sambhajinagar-mh', name: 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra', state: 'Maharashtra' },
+      { cityId: 'aurangabad-br', name: 'Aurangabad, Bihar', state: 'Bihar' },
+    ]
+    let ambig = createInitialCityFeedState('Aurangabad')
+    ambig = beginCityFeedRequest(ambig, { requestId: 1, city: 'Aurangabad' })
+    ambig = applyCityFeedFailure(ambig, {
+      requestId: 1,
+      city: 'Aurangabad',
+      errorCode: 'CITY_AMBIGUOUS',
+      candidates,
+      errorMessage: 'Please specify the state.',
+    })
+    assert.equal(ambig.status, 'ambiguous')
+    assert.deepEqual(ambig.hospitals, [])
+    assert.deepEqual(ambig.ambiguousCandidates, candidates)
   })
 })

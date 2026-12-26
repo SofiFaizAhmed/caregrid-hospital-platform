@@ -212,8 +212,9 @@ export function createInitialCityFeedState(city = '') {
   const normalized = normalizeCityName(city)
   return {
     selectedCity: normalized,
-    status: normalized ? 'loading' : 'idle', // 'idle' | 'loading' | 'live' | 'stale' | 'offline'
+    status: normalized ? 'loading' : 'idle', // 'idle' | 'loading' | 'live' | 'stale' | 'offline' | 'ambiguous'
     hospitals: [],
+    ambiguousCandidates: [],
     lastFetchedAt: null,
     serverUpdatedAt: null,
     errorMessage: null,
@@ -239,6 +240,7 @@ export function beginCityFeedRequest(state, { requestId, city }) {
       selectedCity: normalized,
       status: 'loading',
       hospitals: [],
+      ambiguousCandidates: [],
       lastFetchedAt: null,
       serverUpdatedAt: null,
       errorMessage: null,
@@ -275,6 +277,7 @@ export function applyCityFeedSuccess(
     ...state,
     status: 'live',
     hospitals: Array.isArray(payload?.hospitals) ? payload.hospitals : [],
+    ambiguousCandidates: [],
     lastFetchedAt: fetchedAt,
     serverUpdatedAt: payload?.updatedAt ?? null,
     errorMessage: null,
@@ -285,7 +288,7 @@ export function applyCityFeedSuccess(
 
 export function applyCityFeedFailure(
   state,
-  { requestId, city, errorMessage }
+  { requestId, city, errorMessage, errorCode = null, candidates = null }
 ) {
   if (
     requestId !== state.requestSeq ||
@@ -296,6 +299,23 @@ export function applyCityFeedFailure(
 
   const message =
     errorMessage || 'Unable to reach the CareGrid Core API right now.'
+
+  if (
+    errorCode === 'CITY_AMBIGUOUS' &&
+    Array.isArray(candidates) &&
+    candidates.length > 0
+  ) {
+    return {
+      ...state,
+      status: 'ambiguous',
+      hospitals: [],
+      ambiguousCandidates: candidates,
+      serverUpdatedAt: null,
+      errorMessage: message,
+      isRefreshing: false,
+      hasLoadedLive: false,
+    }
+  }
 
   if (state.hasLoadedLive) {
     return {
@@ -310,6 +330,7 @@ export function applyCityFeedFailure(
     ...state,
     status: 'offline',
     hospitals: [],
+    ambiguousCandidates: [],
     errorMessage: message,
     isRefreshing: false,
   }

@@ -136,6 +136,10 @@ export function validateTrackingCode(raw) {
 
 /**
  * Returns today's date in UTC as YYYY-MM-DD (matching Django's TIME_ZONE = 'UTC').
+ *
+ * Future policy note: if CareGrid later shifts to hospital-local service days
+ * (for example, Asia/Kolkata instead of UTC), update this boundary and the
+ * Django backend's service_date calculation together as one coordinated change.
  */
 export function getCurrentUtcDateString(now = new Date()) {
   const dateObj = now instanceof Date ? now : new Date(now)
@@ -157,16 +161,33 @@ function isValidIsoDateString(value) {
 }
 
 /**
+ * Classifies a token's serviceDate strictly against today's UTC date.
+ * Returns 'today', 'previous_day', or 'unverified' (missing, invalid, or future).
+ */
+export function getServiceDateState(
+  serviceDate,
+  todayUtc = getCurrentUtcDateString()
+) {
+  if (!isValidIsoDateString(serviceDate) || !isValidIsoDateString(todayUtc)) {
+    return 'unverified'
+  }
+  if (serviceDate < todayUtc) {
+    return 'previous_day'
+  }
+  if (serviceDate === todayUtc) {
+    return 'today'
+  }
+  return 'unverified'
+}
+
+/**
  * Returns true when serviceDate is a valid YYYY-MM-DD strictly earlier than todayUtc.
  */
 export function isPreviousDayToken(
   serviceDate,
   todayUtc = getCurrentUtcDateString()
 ) {
-  if (!isValidIsoDateString(serviceDate) || !isValidIsoDateString(todayUtc)) {
-    return false
-  }
-  return serviceDate < todayUtc
+  return getServiceDateState(serviceDate, todayUtc) === 'previous_day'
 }
 
 export function isTerminalTokenStatus(status) {
@@ -176,14 +197,19 @@ export function isTerminalTokenStatus(status) {
 
 /**
  * Active consultation/action instructions may be shown ONLY when the snapshot is
- * live, from the current service day, and in a known non-terminal status.
+ * live, from the verified current UTC service day, and in a known non-terminal status.
  */
 export function canShowActiveInstructions(
   token,
-  { viewStatus = 'idle', isPreviousDay = false } = {}
+  { viewStatus = 'idle', isPreviousDay, todayUtc = getCurrentUtcDateString() } = {}
 ) {
-  if (!token || viewStatus !== 'live' || isPreviousDay) {
+  if (!token || viewStatus !== 'live' || isPreviousDay === true) {
     return false
+  }
+  if (isPreviousDay === undefined) {
+    if (getServiceDateState(token.serviceDate, todayUtc) !== 'today') {
+      return false
+    }
   }
   const normalized = String(token.status ?? '').trim().toUpperCase()
   if (isTerminalTokenStatus(normalized)) {
@@ -193,16 +219,21 @@ export function canShowActiveInstructions(
 }
 
 /**
- * Stop auto-polling on terminal statuses, previous-day tokens, 404 (not_found),
- * and 429 (rate_limited). Continue polling active current-day tokens during
- * 'live', 'stale', or 'unavailable' states.
+ * Stop auto-polling on terminal statuses, previous-day or unverified service dates,
+ * 404 (not_found), and 429 (rate_limited). Continue polling active current-day tokens
+ * during 'live', 'stale', or 'unavailable' states.
  */
 export function shouldPollTokenStatus(
   token,
-  { viewStatus = 'idle', isPreviousDay = false } = {}
+  { viewStatus = 'idle', isPreviousDay, todayUtc = getCurrentUtcDateString() } = {}
 ) {
-  if (!token || isPreviousDay) {
+  if (!token || isPreviousDay === true) {
     return false
+  }
+  if (isPreviousDay === undefined) {
+    if (getServiceDateState(token.serviceDate, todayUtc) !== 'today') {
+      return false
+    }
   }
   if (
     viewStatus !== 'live' &&
@@ -236,10 +267,23 @@ export function getTokenPriorityMeta(priority) {
 
 export function getTokenPositionMessage(
   token,
-  { isStale = false, isPreviousDay = false } = {}
+  {
+    isStale = false,
+    isPreviousDay,
+    todayUtc = getCurrentUtcDateString(),
+  } = {}
 ) {
-  if (isPreviousDay) {
+  if (isPreviousDay === true) {
     return 'Previous-day token — current queue position not shown.'
+  }
+  if (token && isPreviousDay === undefined) {
+    const dateState = getServiceDateState(token.serviceDate, todayUtc)
+    if (dateState === 'previous_day') {
+      return 'Previous-day token — current queue position not shown.'
+    }
+    if (dateState === 'unverified') {
+      return 'Service date unavailable — confirm with the hospital OPD desk.'
+    }
   }
   if (isStale) {
     return 'Status may be outdated — confirm with the hospital OPD desk.'

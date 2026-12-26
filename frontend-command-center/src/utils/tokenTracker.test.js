@@ -9,6 +9,7 @@ import {
   canShowActiveInstructions,
   clearTokenLookup,
   getCurrentUtcDateString,
+  getServiceDateState,
   getTokenPositionMessage,
   getTokenStatusMeta,
   invalidateOnInputChange,
@@ -383,5 +384,53 @@ describe('tokenTracker pure helpers & hardening guards', () => {
     } finally {
       globalThis.fetch = originalFetch
     }
+  })
+
+  it('enforces verified serviceDate parity (unverified/invalid/future/previous_day/today & UTC rollover)', () => {
+    const todayUtc = '2026-12-26'
+    const yesterdayUtc = '2026-12-25'
+    const tomorrowUtc = '2026-12-27'
+
+    // (a) Missing, invalid, or future serviceDate -> 'unverified', no live call, no polling
+    for (const badDate of [undefined, null, '', 'not-a-date', '2026-02-30', '2099-01-01']) {
+      const called = { ...TOKEN_A, status: 'CALLED', patientsAhead: 0, serviceDate: badDate }
+      assert.equal(getServiceDateState(badDate, todayUtc), 'unverified')
+      assert.equal(
+        canShowActiveInstructions(called, { viewStatus: 'live', todayUtc }),
+        false
+      )
+      assert.equal(
+        shouldPollTokenStatus(called, { viewStatus: 'live', todayUtc }),
+        false
+      )
+      const msg = getTokenPositionMessage(called, { todayUtc })
+      assert.equal(/your turn/i.test(msg), false)
+      assert.match(msg, /service date unavailable/i)
+    }
+
+    // (b) Previous-day CALLED -> 'previous_day', suppressed instructions & polling
+    const prev = { ...TOKEN_A, status: 'CALLED', patientsAhead: 0, serviceDate: yesterdayUtc }
+    assert.equal(getServiceDateState(yesterdayUtc, todayUtc), 'previous_day')
+    assert.equal(canShowActiveInstructions(prev, { viewStatus: 'live', todayUtc }), false)
+    assert.equal(shouldPollTokenStatus(prev, { viewStatus: 'live', todayUtc }), false)
+    assert.match(getTokenPositionMessage(prev, { todayUtc }), /previous-day/i)
+
+    // (c) Today verified CALLED -> live instructions & polling; UTC midnight rollover flips to previous_day
+    const liveToday = { ...TOKEN_A, status: 'CALLED', patientsAhead: 0, serviceDate: todayUtc }
+    assert.equal(getServiceDateState(todayUtc, todayUtc), 'today')
+    assert.equal(canShowActiveInstructions(liveToday, { viewStatus: 'live', todayUtc }), true)
+    assert.equal(shouldPollTokenStatus(liveToday, { viewStatus: 'live', todayUtc }), true)
+    assert.match(getTokenPositionMessage(liveToday, { todayUtc }), /your turn/i)
+
+    // Cross UTC midnight to next day -> automatically treated as previous_day
+    assert.equal(getServiceDateState(todayUtc, tomorrowUtc), 'previous_day')
+    assert.equal(
+      canShowActiveInstructions(liveToday, { viewStatus: 'live', todayUtc: tomorrowUtc }),
+      false
+    )
+    assert.equal(
+      shouldPollTokenStatus(liveToday, { viewStatus: 'live', todayUtc: tomorrowUtc }),
+      false
+    )
   })
 })

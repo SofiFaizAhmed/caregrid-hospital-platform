@@ -6,10 +6,11 @@ import {
   TRACKING_CODE_FORMAT_ERROR,
   canShowActiveInstructions,
   formatTokenTimestamp,
+  getCurrentUtcDateString,
+  getServiceDateState,
   getTokenPositionMessage,
   getTokenPriorityMeta,
   getTokenStatusMeta,
-  isPreviousDayToken,
   isTerminalTokenStatus,
   normalizeTrackingCode,
   shouldPollTokenStatus,
@@ -118,15 +119,18 @@ function OpdTokenTracker() {
     [abortActiveRequest]
   )
 
-  const isPreviousDay = feed.token
-    ? isPreviousDayToken(feed.token.serviceDate)
-    : false
+  const todayUtc = getCurrentUtcDateString()
+  const serviceDateState = feed.token
+    ? getServiceDateState(feed.token.serviceDate, todayUtc)
+    : null
+  const isPreviousDay = serviceDateState === 'previous_day'
+  const isDateUnverified = serviceDateState === 'unverified'
 
   const canPoll = Boolean(
     feed.activeCode &&
       shouldPollTokenStatus(feed.token, {
         viewStatus: feed.status,
-        isPreviousDay,
+        todayUtc,
       })
   )
 
@@ -233,7 +237,7 @@ function OpdTokenTracker() {
     : false
   const allowActiveInstructions = canShowActiveInstructions(feed.token, {
     viewStatus: feed.status,
-    isPreviousDay,
+    todayUtc,
   })
   const formattedLastChecked = formatTokenTimestamp(feed.lastCheckedAt)
   const statusMeta = feed.token ? getTokenStatusMeta(feed.token.status) : null
@@ -244,18 +248,20 @@ function OpdTokenTracker() {
 
   const liveBadgeLabel = isPreviousDay
     ? 'Previous-Day Token'
-    : isRateLimited
-      ? 'Rate Limited — Auto-refresh paused'
-      : isStale
-        ? 'Outdated / Stale Data'
-        : isTerminal
-          ? 'Live • Visit Closed'
-          : canPoll
-            ? 'Live • Auto-refreshing every 15s'
-            : 'Live'
+    : isDateUnverified
+      ? 'Service Date Unverified'
+      : isRateLimited
+        ? 'Rate Limited — Auto-refresh paused'
+        : isStale
+          ? 'Outdated / Stale Data'
+          : isTerminal
+            ? 'Live • Visit Closed'
+            : canPoll
+              ? 'Live • Auto-refreshing every 15s'
+              : 'Live'
 
   const liveBadgeClass =
-    isPreviousDay || isOutdated
+    isPreviousDay || isDateUnverified || isOutdated
       ? 'bg-warning-subtle text-warning-emphasis border border-warning-subtle'
       : isTerminal
         ? 'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle'
@@ -263,7 +269,7 @@ function OpdTokenTracker() {
 
   const positionMessage = getTokenPositionMessage(feed.token, {
     isStale: isOutdated || (!allowActiveInstructions && !isTerminal),
-    isPreviousDay,
+    todayUtc,
   })
 
   return (
@@ -416,6 +422,17 @@ function OpdTokenTracker() {
               </div>
             )}
 
+            {isDateUnverified && (
+              <div className="alert alert-warning mb-3 small" role="status">
+                <strong className="d-block">Service Date Unverified</strong>
+                <span>
+                  This token response did not include a valid current UTC
+                  service date. Live call instructions and auto-refresh are
+                  paused — confirm your status with the hospital OPD desk.
+                </span>
+              </div>
+            )}
+
             {isOutdated && (
               <div
                 className="alert alert-warning d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-3 small"
@@ -451,7 +468,7 @@ function OpdTokenTracker() {
 
             <article
               className={`card bg-light border ${
-                isPreviousDay || isOutdated
+                isPreviousDay || isDateUnverified || isOutdated
                   ? 'border-warning-subtle'
                   : 'border-primary-subtle'
               }`}

@@ -45,6 +45,11 @@ const FEED_STATUS_BADGES = {
     className:
       'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
   },
+  ambiguous: {
+    label: 'Select State',
+    className:
+      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+  },
   offline: {
     label: 'Offline — API Unavailable',
     className:
@@ -177,6 +182,8 @@ function CityHospitalBrowser({
           type: 'REQUEST_FAILURE',
           requestId,
           city: normalized,
+          errorCode: error?.code ?? null,
+          candidates: Array.isArray(error?.candidates) ? error.candidates : null,
           errorMessage:
             error instanceof Error
               ? error.message
@@ -538,6 +545,38 @@ function CityHospitalBrowser({
         </div>
       )}
 
+      {feed.status === 'ambiguous' && (
+        <div className="alert alert-warning mb-4 small" role="alert">
+          <strong className="d-block mb-1">
+            Multiple cities match &ldquo;{selectedCity}&rdquo;
+          </strong>
+          <p className="mb-2">
+            {feed.errorMessage ||
+              'Please select the state so CareGrid shows the right hospitals.'}
+          </p>
+          <div className="d-flex flex-wrap gap-2">
+            {feed.ambiguousCandidates.map((candidate) => (
+              <button
+                key={candidate.cityId}
+                type="button"
+                className="btn btn-sm btn-warning fw-semibold"
+                onClick={() => {
+                  abortActiveRequest()
+                  requestSeqRef.current += 1
+                  locationRequestSeqRef.current += 1
+                  dispatchLocation({ type: 'CANCEL_PENDING' })
+                  setSearchQuery('')
+                  selectedCityRef.current = candidate.name
+                  dispatch({ type: 'SELECT_CITY', city: candidate.name })
+                }}
+              >
+                {candidate.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {feed.status === 'offline' && (
         <div className="alert alert-danger mb-4 small" role="alert">
           <strong className="d-block">
@@ -573,7 +612,7 @@ function CityHospitalBrowser({
             Loading live hospitals for {selectedCity}…
           </p>
         </div>
-      ) : feed.status === 'offline' ? null : feed.hospitals.length === 0 ? (
+      ) : feed.status === 'offline' || feed.status === 'ambiguous' ? null : feed.hospitals.length === 0 ? (
         <div className="card border-0 shadow-sm p-4 text-center" role="status">
           <h3 className="h6 fw-semibold text-dark mb-1">
             No active hospitals registered in {selectedCity}

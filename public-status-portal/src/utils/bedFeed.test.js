@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { fetchCityAvailability } from '../services/api.js'
 import {
   INITIAL_BED_FEED_STATE,
   applyBedFeedFailure,
@@ -268,5 +269,34 @@ describe('bedFeed state transitions & pause-safe totals', () => {
     assert.equal(state.serverUpdatedAt, '2026-12-20T13:55:00Z')
     assert.equal(state.lastFetchedAt, '2026-12-20T14:00:12Z')
     assert.notEqual(state.serverUpdatedAt, state.lastFetchedAt)
+  })
+
+  it('accepts valid 200 updatedAt: null empty/paused payloads and rejects malformed ones', async () => {
+    const originalFetch = globalThis.fetch
+    try {
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ updatedAt: null, hospitals: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      const empty = await fetchCityAvailability()
+      assert.equal(empty.updatedAt, null)
+      assert.deepEqual(empty.hospitals, [])
+
+      for (const badBody of [
+        { updatedAt: null },
+        { updatedAt: 42, hospitals: [] },
+        { hospitals: [] },
+      ]) {
+        globalThis.fetch = async () =>
+          new Response(JSON.stringify(badBody), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        await assert.rejects(() => fetchCityAvailability())
+      }
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 })

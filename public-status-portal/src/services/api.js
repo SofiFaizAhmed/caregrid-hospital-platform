@@ -47,7 +47,7 @@ export async function fetchCityAvailability(signal) {
   if (
     !data ||
     typeof data !== 'object' ||
-    typeof data.updatedAt !== 'string' ||
+    (data.updatedAt !== null && typeof data.updatedAt !== 'string') ||
     !Array.isArray(data.hospitals)
   ) {
     throw new Error(

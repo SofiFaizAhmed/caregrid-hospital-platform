@@ -14,6 +14,7 @@ function CityOverview({
   hospitals = [],
   status = 'idle', // 'idle' | 'loading' | 'loaded' | 'error'
   error = null,
+  ambiguousCandidates = [],
   lastFetchedAt = null,
   updatedAt = null,
   onSelectCity,
@@ -118,23 +119,45 @@ function CityOverview({
 
       {status === 'error' && error && (
         <div
-          className="alert alert-danger d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-4"
+          className={`alert ${
+            ambiguousCandidates.length > 0 ? 'alert-warning' : 'alert-danger'
+          } d-flex flex-column gap-2 mb-4`}
           role="alert"
         >
-          <div>
-            <strong className="d-block">
-              Unable to load availability for {selectedCity}
-            </strong>
-            <span className="small">{error}</span>
+          <div className="d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2">
+            <div>
+              <strong className="d-block">
+                {ambiguousCandidates.length > 0
+                  ? `Multiple cities match "${selectedCity}"`
+                  : `Unable to load availability for ${selectedCity}`}
+              </strong>
+              <span className="small">{error}</span>
+            </div>
+            {ambiguousCandidates.length === 0 && (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger fw-semibold flex-shrink-0"
+                onClick={onRefresh}
+                disabled={!hasSelectedCity}
+              >
+                Retry
+              </button>
+            )}
           </div>
-          <button
-            type="button"
-            className="btn btn-sm btn-danger fw-semibold flex-shrink-0"
-            onClick={onRefresh}
-            disabled={!hasSelectedCity}
-          >
-            Retry
-          </button>
+          {ambiguousCandidates.length > 0 && (
+            <div className="d-flex flex-wrap gap-2">
+              {ambiguousCandidates.map((candidate) => (
+                <button
+                  key={candidate.cityId}
+                  type="button"
+                  className="btn btn-sm btn-warning fw-semibold"
+                  onClick={() => onSelectCity(candidate.name)}
+                >
+                  {candidate.name}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

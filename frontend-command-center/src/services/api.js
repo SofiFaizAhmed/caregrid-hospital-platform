@@ -11,11 +11,16 @@ const RAW_API_BASE_URL =
 export const API_BASE_URL = RAW_API_BASE_URL.replace(/\/+$/, '')
 
 export class ApiError extends Error {
-  constructor(message, { status = 0, type = 'server' } = {}) {
+  constructor(
+    message,
+    { status = 0, type = 'server', code = null, candidates = null } = {}
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.type = type
+    this.code = code
+    this.candidates = candidates
   }
 }
 
@@ -52,7 +57,13 @@ async function requestJsonWithMeta(path, options = {}) {
     if (response.status === 400) {
       throw new ApiError(
         detail || 'Please check the submitted details and try again.',
-        { status: 400, type: 'validation' }
+        {
+          status: 400,
+          type: 'validation',
+          code: data && typeof data.code === 'string' ? data.code : null,
+          candidates:
+            data && Array.isArray(data.candidates) ? data.candidates : null,
+        }
       )
     }
 
@@ -264,7 +275,8 @@ export async function fetchPublicCityAvailability(city, { signal } = {}) {
 
   if (
     !data ||
-    typeof data.updatedAt !== 'string' ||
+    typeof data !== 'object' ||
+    (data.updatedAt !== null && typeof data.updatedAt !== 'string') ||
     !Array.isArray(data.hospitals)
   ) {
     throw new ApiError(
@@ -329,7 +341,8 @@ export async function fetchCityAvailability(signal) {
 
   if (
     !data ||
-    typeof data.updatedAt !== 'string' ||
+    typeof data !== 'object' ||
+    (data.updatedAt !== null && typeof data.updatedAt !== 'string') ||
     !Array.isArray(data.hospitals)
   ) {
     throw new ApiError(
