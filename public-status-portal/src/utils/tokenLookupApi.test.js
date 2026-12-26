@@ -80,4 +80,30 @@ describe('public-status-portal token lookup API client', () => {
       globalThis.fetch = originalFetch
     }
   })
+
+  it('rejects patient refs and queue numbers locally without calling fetch()', async () => {
+    const originalFetch = globalThis.fetch
+    let fetchCalled = false
+    globalThis.fetch = async () => {
+      fetchCalled = true
+      throw new Error('fetch should not be called for invalid formats')
+    }
+
+    try {
+      for (const bad of ['1042', 'REF-101', 'GEN-001', '']) {
+        await assert.rejects(
+          () => fetchPublicTokenStatus(bad),
+          (error) => {
+            assert.ok(error instanceof TokenApiError)
+            assert.equal(error.code, 'invalid_format')
+            assert.equal(error.status, 400)
+            return true
+          }
+        )
+      }
+      assert.equal(fetchCalled, false)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
 })

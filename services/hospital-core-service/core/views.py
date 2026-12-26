@@ -5,6 +5,7 @@ from django.db import DatabaseError, connection
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
@@ -301,6 +302,7 @@ class PublicTokenLookupView(APIView):
     """Public zero-PII OPD token lookup via POST JSON body (keeps codes out of URLs)."""
 
     permission_classes = [AllowAny]
+    parser_classes = [JSONParser]
     throttle_classes = [PublicTokenLookupThrottle]
 
     def finalize_response(self, request, response, *args, **kwargs):

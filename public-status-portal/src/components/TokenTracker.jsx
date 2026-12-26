@@ -1,9 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchPublicTokenStatus, TokenApiError } from '../services/api.js'
+import {
+  TRACKING_CODE_FORMAT_ERROR,
+  canShowActiveInstructions,
+  getPositionMessage,
+  getServiceDateState,
+  isTerminalStatus,
+  shouldInvalidateOnInputChange,
+  shouldPollToken,
+  validateTrackingCode,
+} from '../utils/tokenTrackerRules.js'
 
 const POLL_INTERVAL_MS = 15_000
-const ACTIVE_POLL_STATUSES = new Set(['WAITING', 'CALLED', 'IN_CONSULTATION'])
-const TERMINAL_STATUSES = new Set(['COMPLETED', 'CANCELLED'])
 
 const DEMO_TRACKING_CODES = [
   'CG-9Z3C-7M4K',
@@ -54,34 +62,6 @@ const STATUS_META = {
     label: 'Cancelled',
     badgeClass: 'bg-danger-subtle text-danger-emphasis border-danger-subtle',
   },
-}
-
-function getPositionMessage(token) {
-  if (token.status === 'WAITING') {
-    const count = Number(token.patientsAhead ?? 0)
-    if (count === 0) {
-      return '0 patients ahead — you are next in line'
-    }
-    return `${count} ${count === 1 ? 'patient' : 'patients'} ahead`
-  }
-
-  if (token.status === 'CALLED' || token.status === 'IN_CONSULTATION') {
-    return "It's your turn — please proceed to the consultation desk"
-  }
-
-  if (token.status === 'TEMPORARILY_UNAVAILABLE') {
-    return 'Temporarily unavailable — please check with the reception desk'
-  }
-
-  if (token.status === 'COMPLETED') {
-    return 'Visit completed'
-  }
-
-  if (token.status === 'CANCELLED') {
-    return 'Visit cancelled'
-  }
-
-  return 'Status unavailable — please check with the reception desk'
 }
 
 function formatLocalTime(isoTimestamp) {
@@ -199,12 +179,10 @@ function TokenTracker() {
     }
   }, [abortInFlight])
 
-  const shouldPoll = Boolean(
-    activeQuery &&
-      token &&
-      ACTIVE_POLL_STATUSES.has(token.status) &&
-      connectionState !== 'error'
-  )
+  const shouldPoll = shouldPollToken(token, {
+    activeQuery,
+    connectionState,
+  })
 
   useEffect(() => {
     if (!shouldPoll) {
@@ -248,9 +226,9 @@ function TokenTracker() {
   }, [shouldPoll, activeQuery, fetchToken])
 
   function startLookup(rawCode) {
-    const normalizedCode = rawCode.trim().toUpperCase()
+    const check = validateTrackingCode(rawCode)
 
-    if (!normalizedCode) {
+    if (!check.valid) {
       abortInFlight()
       activeQueryRef.current = ''
       hasLiveTokenRef.current = false
@@ -259,12 +237,12 @@ function TokenTracker() {
       setLastLiveAt(null)
       setConnectionState('idle')
       setErrorInfo(null)
-      setInputError(
-        'Please enter a tracking code (for example, CG-9Z3C-7M4K) before checking status.'
-      )
+      setIsRefreshing(false)
+      setInputError(check.error || TRACKING_CODE_FORMAT_ERROR)
       return
     }
 
+    const normalizedCode = check.normalizedCode
     const isSameQuery = normalizedCode === activeQueryRef.current
     setInputError('')
     setTokenInput(normalizedCode)
@@ -295,8 +273,10 @@ function TokenTracker() {
     if (inputError) {
       setInputError('')
     }
-    const nextNormalized = nextValue.trim().toUpperCase()
-    if (activeQueryRef.current && nextNormalized !== activeQueryRef.current) {
+    if (
+      shouldInvalidateOnInputChange(activeQueryRef.current, nextValue) ||
+      (!activeQueryRef.current && (token || errorInfo))
+    ) {
       abortInFlight()
       activeQueryRef.current = ''
       hasLiveTokenRef.current = false
@@ -365,8 +345,13 @@ function TokenTracker() {
                 onChange={handleInputChange}
                 autoComplete="off"
                 aria-invalid={Boolean(inputError)}
-                aria-describedby={inputError ? 'token-input-error' : undefined}
+                aria-describedby={
+                  inputError ? 'token-input-error token-input-help' : 'token-input-help'
+                }
               />
+              <div id="token-input-help" className="form-text small mb-0">
+                Use the private code on your receipt, formatted CG-XXXX-XXXX.
+              </div>
             </div>
 
             <div className="col-12 col-sm-4 col-md-auto d-flex gap-2">
@@ -496,6 +481,7 @@ function TokenTracker() {
             <TokenResultCard
               token={token}
               lastLiveAt={lastLiveAt}
+              connectionState={connectionState}
               isStale={isStale}
               isRefreshing={isRefreshing}
               onRefresh={handleManualRefresh}
@@ -510,6 +496,7 @@ function TokenTracker() {
 function TokenResultCard({
   token,
   lastLiveAt,
+  connectionState,
   isStale,
   isRefreshing,
   onRefresh,
@@ -525,39 +512,78 @@ function TokenResultCard({
       'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle',
   }
 
-  const isTerminal = TERMINAL_STATUSES.has(token.status)
-  const isActivePolling = ACTIVE_POLL_STATUSES.has(token.status)
-  const positionText = getPositionMessage(token)
+  const serviceDateState = getServiceDateState(token.serviceDate)
+  const isPreviousDay = serviceDateState === 'previous_day'
+  const isDateUnverified = serviceDateState === 'unverified'
+  const isTerminal = isTerminalStatus(token.status)
+  const allowActiveInstructions = canShowActiveInstructions(token, {
+    connectionState,
+  })
+  const isActivePolling = shouldPollToken(token, {
+    activeQuery: token.trackingCode,
+    connectionState,
+  })
+  const positionText = getPositionMessage(token, { connectionState })
 
-  const liveBadgeText = isStale
-    ? 'Stale Data'
-    : isTerminal
-      ? 'Live • Visit Closed'
-      : isActivePolling
-        ? 'Live • Auto-refreshing every 15s'
-        : 'Live • Check reception'
+  const liveBadgeText = isPreviousDay
+    ? 'Previous-Day Token'
+    : isDateUnverified
+      ? 'Service Date Unverified'
+      : isStale
+        ? 'Stale Data'
+        : isTerminal
+          ? 'Live • Visit Closed'
+          : isActivePolling
+            ? 'Live • Auto-refreshing every 15s'
+            : 'Live • Check reception'
 
-  const liveBadgeClass = isStale
-    ? 'bg-warning-subtle text-warning-emphasis border-warning-subtle'
-    : isTerminal
-      ? 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle'
-      : 'bg-success-subtle text-success-emphasis border-success-subtle'
+  const liveBadgeClass =
+    isPreviousDay || isDateUnverified || isStale
+      ? 'bg-warning-subtle text-warning-emphasis border-warning-subtle'
+      : isTerminal
+        ? 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle'
+        : 'bg-success-subtle text-success-emphasis border-success-subtle'
 
   return (
     <article
       className={`card bg-light border ${
-        isStale ? 'border-warning-subtle' : 'border-primary-subtle'
+        isPreviousDay || isDateUnverified || isStale
+          ? 'border-warning-subtle'
+          : 'border-primary-subtle'
       }`}
       aria-label={`Queue status for token ${token.displayNumber}`}
     >
       <div className="card-body d-flex flex-column gap-3">
+        {isPreviousDay && (
+          <div className="alert alert-warning mb-0 py-2 px-3 small" role="status">
+            <strong className="d-block">Previous-Day Token</strong>
+            <span>
+              This token is from <strong>{token.serviceDate}</strong> (an
+              earlier UTC service day). Current queue position and live
+              auto-refresh are disabled — check with the hospital OPD desk for
+              today&rsquo;s visit.
+            </span>
+          </div>
+        )}
+
+        {isDateUnverified && (
+          <div className="alert alert-warning mb-0 py-2 px-3 small" role="status">
+            <strong className="d-block">Service Date Unverified</strong>
+            <span>
+              This token response did not include a valid current UTC service
+              date. Live call instructions and auto-refresh are paused — confirm
+              your status with the hospital OPD desk.
+            </span>
+          </div>
+        )}
+
         <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 pb-2 border-bottom">
           <div className="d-flex flex-wrap align-items-center gap-2">
             <span className={`badge rounded-pill border ${liveBadgeClass}`}>
               {liveBadgeText}
             </span>
             <span className="small text-secondary">
-              Last updated:{' '}
+              Last checked:{' '}
               <strong className="text-dark">
                 {formatLocalTime(lastLiveAt)}
               </strong>
@@ -586,6 +612,12 @@ function TokenResultCard({
             <p className="text-secondary small mb-0">
               {token.hospitalName} &middot; {token.department}
             </p>
+            {token.serviceDate && (
+              <p className="text-secondary small mb-0">
+                Service date:{' '}
+                <strong className="text-dark">{token.serviceDate}</strong>
+              </p>
+            )}
           </div>
 
           <div className="d-flex flex-wrap gap-2">
@@ -607,7 +639,7 @@ function TokenResultCard({
           <p className="fs-6 fw-bold text-dark mb-0">{positionText}</p>
         </div>
 
-        {token.notice && (
+        {allowActiveInstructions && token.notice && (
           <p className="text-secondary small mb-0">{token.notice}</p>
         )}
       </div>

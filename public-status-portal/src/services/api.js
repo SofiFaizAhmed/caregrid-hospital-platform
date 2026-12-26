@@ -1,3 +1,8 @@
+import {
+  TRACKING_CODE_FORMAT_ERROR,
+  validateTrackingCode,
+} from '../utils/tokenTrackerRules.js'
+
 const RAW_API_BASE_URL =
   import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8000'
 
@@ -59,7 +64,15 @@ export async function fetchCityAvailability(signal) {
  * Preserves AbortError cleanly for request cancellation.
  */
 export async function fetchPublicTokenStatus(trackingCode, signal) {
-  const normalizedCode = String(trackingCode ?? '').trim().toUpperCase()
+  const check = validateTrackingCode(trackingCode)
+  if (!check.valid) {
+    throw new TokenApiError(
+      'invalid_format',
+      check.error || TRACKING_CODE_FORMAT_ERROR,
+      400
+    )
+  }
+  const normalizedCode = check.normalizedCode
   const url = `${API_BASE_URL}/api/core/public/tokens/lookup`
 
   let response

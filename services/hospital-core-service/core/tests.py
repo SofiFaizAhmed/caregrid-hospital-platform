@@ -1467,6 +1467,33 @@ class PublicTokenStatusAPITests(TestCase):
         self.assertEqual(get_new_res.status_code, 405)
         self._assert_no_store(get_new_res)
 
+    def test_post_lookup_rejects_non_json_content_types_with_415_no_store(self):
+        synthetic_code = 'CG-9K8J-7H6G'
+        form_res = self.client.post(
+            self._lookup_url(),
+            data=f'trackingCode={synthetic_code}',
+            content_type='application/x-www-form-urlencoded',
+        )
+        self.assertEqual(form_res.status_code, 415)
+        self._assert_no_store(form_res)
+        self.assertNotIn(synthetic_code, form_res.content.decode('utf-8'))
+
+        multipart_res = self.client.post(
+            self._lookup_url(),
+            data={'trackingCode': synthetic_code},
+        )
+        self.assertEqual(multipart_res.status_code, 415)
+        self._assert_no_store(multipart_res)
+        self.assertNotIn(synthetic_code, multipart_res.content.decode('utf-8'))
+
+        malformed_json_res = self.client.post(
+            self._lookup_url(),
+            data='{not valid json',
+            content_type='application/json',
+        )
+        self.assertEqual(malformed_json_res.status_code, 400)
+        self._assert_no_store(malformed_json_res)
+
     def test_post_lookup_rejects_extra_fields_and_invalid_body_with_400_no_store(self):
         bad_payloads = [
             {},
