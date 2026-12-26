@@ -11,6 +11,7 @@ import {
   clearUserLocation,
   createInitialLocationState,
   formatStraightLineDistance,
+  getSampleLocationForCity,
   hasValidCoordinates,
   isLowAccuracyLocation,
   locationReducer,
@@ -269,5 +270,49 @@ describe('nearbyDistance pure helpers', () => {
       errorMessage: 'Timeout',
     })
     assert.equal(lateError.locationError, '')
+  })
+
+  it('returns city-specific sample locations and null for unsupported cities', () => {
+    const delhi = getSampleLocationForCity('New Delhi')
+    assert.ok(delhi)
+    const delhiDist = calculateHaversineKm(delhi, {
+      latitude: 28.613939,
+      longitude: 77.209021,
+    })
+    assert.ok(delhiDist < 5, `Expected Delhi sample < 5 km, got ${delhiDist}`)
+
+    const mhByName = getSampleLocationForCity(
+      'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra'
+    )
+    const mhById = getSampleLocationForCity('chhatrapati-sambhajinagar-mh')
+    const mhByAlias = getSampleLocationForCity('  aurangabad, mh ')
+    assert.ok(mhByName)
+    assert.deepEqual(mhById, mhByName)
+    assert.deepEqual(mhByAlias, mhByName)
+
+    const mhDist = calculateHaversineKm(mhByName, {
+      latitude: 19.876165,
+      longitude: 75.343314,
+    })
+    assert.ok(mhDist < 5, `Expected MH sample < 5 km, got ${mhDist}`)
+
+    // Unsupported / ambiguous cities return null (never fall back to Delhi)
+    assert.equal(getSampleLocationForCity('Aurangabad, Bihar'), null)
+    assert.equal(getSampleLocationForCity('Aurangabad'), null)
+    assert.equal(getSampleLocationForCity('Pune'), null)
+    assert.equal(getSampleLocationForCity(''), null)
+    assert.equal(getSampleLocationForCity(null), null)
+
+    // selectSampleDemoLocation with explicit null leaves location cleared (never substitutes Delhi)
+    const s = locationReducer(createInitialLocationState(), {
+      type: 'SELECT_SAMPLE',
+      location: mhByName,
+    })
+    assert.deepEqual(s.userLocation, mhByName)
+    const sNull = locationReducer(s, {
+      type: 'SELECT_SAMPLE',
+      location: null,
+    })
+    assert.equal(sNull.userLocation, null)
   })
 })

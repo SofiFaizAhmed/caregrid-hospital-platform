@@ -9,6 +9,7 @@ import {
   computeCityBedTotals,
   createInitialCityFeedState,
   filterHospitalsByQuery,
+  getCityFeedBadge,
   getHospitalStatusMeta,
   groupAndSummarizeByCity,
   normalizeCityName,
@@ -390,5 +391,35 @@ describe('cityHospitalFeed helpers', () => {
     assert.equal(ambig.status, 'ambiguous')
     assert.deepEqual(ambig.hospitals, [])
     assert.deepEqual(ambig.ambiguousCandidates, candidates)
+  })
+
+  it('never shows a green Live badge for empty, all-paused, or ambiguous cities', () => {
+    const emptyBadge = getCityFeedBadge({
+      status: 'live',
+      totals: computeCityBedTotals([]),
+    })
+    assert.equal(/live/i.test(emptyBadge.label), false)
+    assert.equal(/success/.test(emptyBadge.className), false)
+
+    const pausedBadge = getCityFeedBadge({
+      status: 'live',
+      totals: computeCityBedTotals([HOSP_ND_PAUSED]),
+    })
+    assert.equal(/live/i.test(pausedBadge.label), false)
+    assert.equal(/success/.test(pausedBadge.className), false)
+
+    const ambigBadge = getCityFeedBadge({
+      status: 'ambiguous',
+      totals: computeCityBedTotals([]),
+    })
+    assert.match(ambigBadge.label, /choose a state/i)
+    assert.equal(/live/i.test(ambigBadge.label), false)
+
+    const liveBadge = getCityFeedBadge({
+      status: 'live',
+      totals: computeCityBedTotals([HOSP_ND_LIVE]),
+    })
+    assert.match(liveBadge.label, /live/i)
+    assert.match(liveBadge.className, /success/)
   })
 })

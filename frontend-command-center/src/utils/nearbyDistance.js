@@ -6,6 +6,54 @@ export const SAMPLE_DEMO_LOCATION = {
   accuracyMeters: null,
   label: 'Sample Demo Location (Central New Delhi)',
   source: 'sample',
+  cityId: 'new-delhi',
+}
+
+export const SAMPLE_DEMO_LOCATION_CSN_MH = {
+  latitude: 19.8762,
+  longitude: 75.3433,
+  accuracyMeters: null,
+  label: 'Sample Demo Location (Central Chhatrapati Sambhajinagar)',
+  source: 'sample',
+  cityId: 'chhatrapati-sambhajinagar-mh',
+}
+
+const SAMPLE_LOCATION_BY_KEY = new Map([
+  ['new-delhi', SAMPLE_DEMO_LOCATION],
+  ['new delhi', SAMPLE_DEMO_LOCATION],
+  ['new delhi, delhi', SAMPLE_DEMO_LOCATION],
+  ['chhatrapati-sambhajinagar-mh', SAMPLE_DEMO_LOCATION_CSN_MH],
+  ['chhatrapati sambhajinagar', SAMPLE_DEMO_LOCATION_CSN_MH],
+  [
+    'chhatrapati sambhajinagar (aurangabad), maharashtra',
+    SAMPLE_DEMO_LOCATION_CSN_MH,
+  ],
+  ['chhatrapati sambhajinagar, maharashtra', SAMPLE_DEMO_LOCATION_CSN_MH],
+  ['aurangabad, maharashtra', SAMPLE_DEMO_LOCATION_CSN_MH],
+  ['aurangabad (mh)', SAMPLE_DEMO_LOCATION_CSN_MH],
+  ['aurangabad, mh', SAMPLE_DEMO_LOCATION_CSN_MH],
+])
+
+/**
+ * Return a fictional sample demo point strictly matching the selected city,
+ * or null when no sample location exists for that city.
+ */
+export function getSampleLocationForCity(cityOrCityId) {
+  if (typeof cityOrCityId !== 'string') {
+    return null
+  }
+  const normalized = cityOrCityId
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\(\s*/g, ' (')
+    .replace(/\s*\)\s*/g, ') ')
+    .replace(/\s*,\s*/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!normalized) {
+    return null
+  }
+  return SAMPLE_LOCATION_BY_KEY.get(normalized) ?? null
 }
 
 /**
@@ -195,10 +243,12 @@ export function applyDeviceLocationError(state, { requestId, errorMessage }) {
   }
 }
 
-export function selectSampleDemoLocation(state) {
+export function selectSampleDemoLocation(state, sampleLocation) {
+  const resolved =
+    sampleLocation === undefined ? SAMPLE_DEMO_LOCATION : sampleLocation
   return {
     ...state,
-    userLocation: SAMPLE_DEMO_LOCATION,
+    userLocation: resolved,
     isLocating: false,
     locationError: '',
     requestSeq: state.requestSeq + 1,
@@ -233,7 +283,7 @@ export function locationReducer(state, action) {
     case 'DEVICE_ERROR':
       return applyDeviceLocationError(state, action)
     case 'SELECT_SAMPLE':
-      return selectSampleDemoLocation(state)
+      return selectSampleDemoLocation(state, action.location)
     case 'CANCEL_PENDING':
       return cancelPendingLocationRequest(state)
     case 'CLEAR':

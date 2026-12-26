@@ -433,4 +433,34 @@ describe('tokenTracker pure helpers & hardening guards', () => {
       false
     )
   })
+
+  it('separates CALLED, IN_CONSULTATION, and COMPLETED messages cleanly', () => {
+    const todayUtc = '2026-12-26'
+    const called = { ...TOKEN_A, status: 'CALLED', patientsAhead: 0, serviceDate: todayUtc }
+    const inConsult = { ...TOKEN_A, status: 'IN_CONSULTATION', patientsAhead: 0, serviceDate: todayUtc }
+    const completed = { ...TOKEN_A, status: 'COMPLETED', patientsAhead: null, serviceDate: todayUtc }
+
+    assert.equal(
+      getTokenPositionMessage(called, { todayUtc }),
+      "It's your turn — please proceed to the consultation desk."
+    )
+    assert.equal(
+      getTokenPositionMessage(inConsult, { todayUtc }),
+      'Your consultation is in progress.'
+    )
+    assert.equal(
+      /your turn/i.test(getTokenPositionMessage(inConsult, { todayUtc })),
+      false
+    )
+    assert.equal(
+      getTokenPositionMessage(completed, { todayUtc }),
+      'Visit completed.'
+    )
+
+    // Previous-day / unverified still suppress IN_CONSULTATION message
+    const prevConsult = { ...inConsult, serviceDate: '2026-12-25' }
+    assert.match(getTokenPositionMessage(prevConsult, { todayUtc }), /previous-day/i)
+    const badConsult = { ...inConsult, serviceDate: '2099-01-01' }
+    assert.match(getTokenPositionMessage(badConsult, { todayUtc }), /service date unavailable/i)
+  })
 })

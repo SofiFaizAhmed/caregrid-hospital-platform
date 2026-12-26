@@ -351,6 +351,63 @@ export function cityFeedReducer(state, action) {
   }
 }
 
+export function getCityFeedBadge({ status, totals } = {}) {
+  if (status === 'idle') {
+    return {
+      label: 'Select a city',
+      className:
+        'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
+    }
+  }
+  if (status === 'loading') {
+    return {
+      label: 'Loading...',
+      className:
+        'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
+    }
+  }
+  if (status === 'ambiguous') {
+    return {
+      label: 'Choose a state',
+      className:
+        'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+    }
+  }
+  if (status === 'stale') {
+    return {
+      label: 'Stale Data — Retrying',
+      className:
+        'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+    }
+  }
+  if (status === 'offline') {
+    return {
+      label: 'Offline — API Unavailable',
+      className:
+        'bg-danger-subtle text-danger-emphasis border border-danger-subtle',
+    }
+  }
+  if (totals?.allPaused) {
+    return {
+      label: 'All hospitals paused',
+      className:
+        'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+    }
+  }
+  if (totals?.isEmpty) {
+    return {
+      label: 'No hospitals reporting',
+      className:
+        'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
+    }
+  }
+  return {
+    label: 'Live • Auto-refreshing every 15s',
+    className:
+      'bg-success-subtle text-success-emphasis border border-success-subtle',
+  }
+}
+
 export function formatFeedTimestamp(isoString) {
   if (!isoString) {
     return null

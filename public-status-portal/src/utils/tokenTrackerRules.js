@@ -188,8 +188,12 @@ export function getPositionMessage(
     return `${count} ${count === 1 ? 'patient' : 'patients'} ahead.`
   }
 
-  if (token.status === 'CALLED' || token.status === 'IN_CONSULTATION') {
+  if (token.status === 'CALLED') {
     return "It's your turn — please proceed to the consultation desk."
+  }
+
+  if (token.status === 'IN_CONSULTATION') {
+    return 'Your consultation is in progress.'
   }
 
   if (token.status === 'TEMPORARILY_UNAVAILABLE') {

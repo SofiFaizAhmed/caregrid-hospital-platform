@@ -108,6 +108,7 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
   const [priority, setPriority] = useState('NORMAL')
   const [formError, setFormError] = useState('')
   const [receiptCopyState, setReceiptCopyState] = useState('') // '' | 'copied' | 'failed'
+  const [statusViewFilter, setStatusViewFilter] = useState('ALL') // 'ALL' | 'CALLED'
   const selectedQueueIdRef = useRef(selectedQueueId)
 
   useEffect(() => {
@@ -220,6 +221,15 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
 
   const selectedQueue =
     queues.find((queue) => queue.id === selectedQueueId) ?? null
+  const activeCalledInList = tokens.filter((t) => t.status === 'CALLED').length
+  const selectedCalledCount =
+    tokensStatus === 'succeeded'
+      ? activeCalledInList
+      : Number(selectedQueue?.calledCount ?? 0)
+  const visibleTokens =
+    statusViewFilter === 'CALLED'
+      ? tokens.filter((t) => t.status === 'CALLED')
+      : tokens
   const isRefreshing =
     queuesStatus === 'loading' || tokensStatus === 'loading'
   const { lastCheckedLabel, lastUpdatedLabel } = formatRefreshTimestamps({
@@ -252,6 +262,7 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
     setPriority('NORMAL')
     setFormError('')
     setReceiptCopyState('')
+    setStatusViewFilter('ALL')
     dispatch(selectQueue(nextQueueId))
   }
 
@@ -585,9 +596,15 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
                   </div>
                   <div className="d-flex flex-wrap gap-3 small text-secondary w-100">
                     <span>
-                      Called:{' '}
+                      Latest Called:{' '}
                       <strong className="text-dark">
                         {queue.currentCalledDisplayNumber || 'None'}
+                      </strong>
+                    </span>
+                    <span>
+                      Active Calls:{' '}
+                      <strong className="text-dark">
+                        {queue.calledCount ?? 0}
                       </strong>
                     </span>
                     <span>
@@ -622,7 +639,12 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
                   Active Queue: {selectedQueue.name} ({selectedQueue.code})
                 </h2>
                 <p className="small text-secondary mb-0">
-                  {selectedQueue.waitingCount} waiting &middot; Now calling:{' '}
+                  {selectedQueue.waitingCount} waiting &middot;{' '}
+                  <strong className="text-dark">
+                    {selectedCalledCount}{' '}
+                    {selectedCalledCount === 1 ? 'active call' : 'active calls'}
+                  </strong>{' '}
+                  &middot; Latest Called:{' '}
                   <strong className="text-dark">
                     {selectedQueue.currentCalledDisplayNumber || 'None'}
                   </strong>
@@ -813,13 +835,45 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
 
           {/* Token table */}
           <div className="card border-0 shadow-sm">
-            <div className="card-header bg-white py-3 d-flex justify-content-between align-items-center">
-              <h2 className="h6 fw-bold mb-0">
-                Today&apos;s Tokens ({tokens.length})
-              </h2>
-              <span className="small text-secondary">
-                Ordered by priority, arrival time, sequence
-              </span>
+            <div className="card-header bg-white py-3 d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-2">
+              <div>
+                <h2 className="h6 fw-bold mb-0">
+                  Today&apos;s Tokens ({tokens.length})
+                </h2>
+                <span className="small text-secondary">
+                  Ordered by priority, arrival time, sequence
+                </span>
+              </div>
+              <div
+                className="btn-group btn-group-sm"
+                role="group"
+                aria-label="Filter tokens"
+              >
+                <button
+                  type="button"
+                  className={`btn ${
+                    statusViewFilter === 'ALL'
+                      ? 'btn-primary'
+                      : 'btn-outline-secondary'
+                  }`}
+                  aria-pressed={statusViewFilter === 'ALL'}
+                  onClick={() => setStatusViewFilter('ALL')}
+                >
+                  All ({tokens.length})
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${
+                    statusViewFilter === 'CALLED'
+                      ? 'btn-primary'
+                      : 'btn-outline-secondary'
+                  }`}
+                  aria-pressed={statusViewFilter === 'CALLED'}
+                  onClick={() => setStatusViewFilter('CALLED')}
+                >
+                  Called Only ({activeCalledInList})
+                </button>
+              </div>
             </div>
 
             {tokensError && (
@@ -836,11 +890,15 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
               <div className="p-4 text-center small text-secondary" role="status">
                 No tokens issued for this queue today.
               </div>
+            ) : visibleTokens.length === 0 ? (
+              <div className="p-4 text-center small text-secondary" role="status">
+                No active called tokens right now.
+              </div>
             ) : (
               <>
                 {/* 375px-friendly stacked mobile cards */}
                 <div className="d-md-none p-2 d-flex flex-column gap-2">
-                  {tokens.map((token) => {
+                  {visibleTokens.map((token) => {
                     const priorityMeta = PRIORITY_META[token.priority] ?? {
                       label: token.priority,
                       badgeClass:
@@ -919,7 +977,7 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
                       </tr>
                     </thead>
                     <tbody>
-                      {tokens.map((token) => {
+                      {visibleTokens.map((token) => {
                         const priorityMeta = PRIORITY_META[token.priority] ?? {
                           label: token.priority,
                           badgeClass:

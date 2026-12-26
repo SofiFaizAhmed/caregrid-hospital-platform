@@ -71,6 +71,7 @@ function LoginPage() {
     createInitialPortalFormState({ portal: activePortal, mode: activeMode })
   )
   const [isSigningUp, setIsSigningUp] = useState(false)
+  const [signupCityCandidates, setSignupCityCandidates] = useState([])
   const [isSubmittingInvite, setIsSubmittingInvite] = useState(false)
 
   // Guarantee clean reset on URL-driven switches (tabs, mode toggles, Back/Forward).
@@ -155,6 +156,7 @@ function LoginPage() {
     }
     cancelActiveLogin()
     setIsSigningUp(false)
+    setSignupCityCandidates([])
     setIsSubmittingInvite(false)
     setFormState((prev) =>
       resetFormForContextChange(prev, {
@@ -181,6 +183,7 @@ function LoginPage() {
     }
     cancelActiveLogin()
     setIsSigningUp(false)
+    setSignupCityCandidates([])
     setIsSubmittingInvite(false)
     setFormState((prev) =>
       resetFormForContextChange(prev, {
@@ -297,6 +300,7 @@ function LoginPage() {
 
     const attemptId = ++attemptRef.current
     setIsSigningUp(true)
+    setSignupCityCandidates([])
     setFormState((prev) => ({ ...syncFormContext(prev), signupError: null }))
 
     try {
@@ -360,6 +364,20 @@ function LoginPage() {
         return
       }
       if (signupErr instanceof ApiError) {
+        if (
+          signupErr.code === 'CITY_AMBIGUOUS' &&
+          Array.isArray(signupErr.candidates) &&
+          signupErr.candidates.length > 0
+        ) {
+          setSignupCityCandidates(signupErr.candidates)
+          setFormState((prev) => ({
+            ...syncFormContext(prev),
+            signupErrorKind: 'warning',
+            signupError: signupErr.message,
+          }))
+          return
+        }
+        setSignupCityCandidates([])
         setFormState((prev) => ({
           ...syncFormContext(prev),
           signupErrorKind:
@@ -367,6 +385,7 @@ function LoginPage() {
           signupError: signupErr.message,
         }))
       } else {
+        setSignupCityCandidates([])
         setFormState((prev) => ({
           ...syncFormContext(prev),
           signupErrorKind: 'error',
@@ -813,12 +832,47 @@ function LoginPage() {
                           placeholder="e.g., New Delhi"
                           maxLength={120}
                           value={signupCity}
-                          onChange={updateFormField('signupCity', {
-                            clearSignupErrors: true,
-                          })}
+                          onChange={(event) => {
+                            if (signupCityCandidates.length > 0) {
+                              setSignupCityCandidates([])
+                            }
+                            updateFormField('signupCity', {
+                              clearSignupErrors: true,
+                            })(event)
+                          }}
                           disabled={isSigningUp}
                           required
                         />
+                        {signupCityCandidates.length > 0 && (
+                          <div
+                            className="mt-2 p-2 rounded border border-warning-subtle bg-warning-subtle"
+                            role="group"
+                            aria-label="Choose city state"
+                          >
+                            <div className="small fw-semibold text-warning-emphasis mb-2">
+                              Select which city and state you meant:
+                            </div>
+                            <div className="d-flex flex-wrap gap-2">
+                              {signupCityCandidates.map((candidate) => (
+                                <button
+                                  key={candidate.cityId}
+                                  type="button"
+                                  className="btn btn-sm btn-warning fw-semibold text-start"
+                                  onClick={() => {
+                                    setSignupCityCandidates([])
+                                    setFormState((prev) => ({
+                                      ...syncFormContext(prev),
+                                      signupCity: candidate.name,
+                                      signupError: null,
+                                    }))
+                                  }}
+                                >
+                                  {candidate.name}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       <PasswordField

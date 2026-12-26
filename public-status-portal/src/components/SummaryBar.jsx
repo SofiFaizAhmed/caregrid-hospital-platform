@@ -43,7 +43,7 @@ function SummaryBar({ hospitals = [], isStale = false }) {
       <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-3">
         <div className="d-flex align-items-center gap-2">
           <h2 id="summary-heading" className="h5 fw-bold mb-0">
-            City-Wide Bed Summary
+            All Demo Cities — Bed Summary
           </h2>
           {isStale && (
             <span className="badge rounded-pill border bg-warning-subtle text-warning-emphasis border-warning-subtle">

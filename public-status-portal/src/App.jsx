@@ -233,7 +233,7 @@ function App() {
         <div className="d-flex flex-column flex-lg-row align-items-lg-end justify-content-between gap-3 mb-4">
           <div>
             <h1 className="h3 fw-bold text-dark mb-1">
-              Live City Hospital Availability
+              Live Demo Hospital Availability (All Cities)
             </h1>
             <p className="text-secondary small mb-0">
               Anonymous bed availability and live OPD queue tracking across

@@ -162,4 +162,36 @@ describe('public-status-portal tokenTrackerRules parity', () => {
     assert.equal(shouldInvalidateOnInputChange('CG-AB12-CD34', 'cg\u2014ab12\u2013cd34'), false)
     assert.equal(shouldInvalidateOnInputChange('', 'CG-AB12-CD34'), false)
   })
+
+  it('separates CALLED, IN_CONSULTATION, and COMPLETED messages cleanly', () => {
+    const called = {
+      trackingCode: 'CG-9K8J-7H6G',
+      displayNumber: 'GEN-002',
+      status: 'CALLED',
+      priority: 'NORMAL',
+      serviceDate: TODAY_UTC,
+      patientsAhead: 0,
+    }
+    const inConsult = { ...called, status: 'IN_CONSULTATION' }
+    const completed = { ...called, status: 'COMPLETED', patientsAhead: null }
+
+    assert.equal(
+      getPositionMessage(called, { connectionState: 'live', todayUtc: TODAY_UTC }),
+      "It's your turn — please proceed to the consultation desk."
+    )
+    assert.equal(
+      getPositionMessage(inConsult, { connectionState: 'live', todayUtc: TODAY_UTC }),
+      'Your consultation is in progress.'
+    )
+    assert.equal(
+      /your turn/i.test(
+        getPositionMessage(inConsult, { connectionState: 'live', todayUtc: TODAY_UTC })
+      ),
+      false
+    )
+    assert.equal(
+      getPositionMessage(completed, { connectionState: 'live', todayUtc: TODAY_UTC }),
+      'Visit completed.'
+    )
+  })
 })

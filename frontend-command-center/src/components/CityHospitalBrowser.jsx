@@ -11,6 +11,7 @@ import {
   createInitialCityFeedState,
   filterHospitalsByQuery,
   formatFeedTimestamp,
+  getCityFeedBadge,
   getHospitalStatusMeta,
   isHospitalPaused,
   normalizeCityName,
@@ -19,43 +20,11 @@ import {
   annotateAndSortHospitalsByDistance,
   createInitialLocationState,
   formatStraightLineDistance,
+  getSampleLocationForCity,
   isLowAccuracyLocation,
   locationReducer,
   mapGeolocationError,
 } from '../utils/nearbyDistance.js'
-
-const FEED_STATUS_BADGES = {
-  idle: {
-    label: 'Select a city',
-    className:
-      'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
-  },
-  loading: {
-    label: 'Loading...',
-    className:
-      'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle',
-  },
-  live: {
-    label: 'Live • Auto-refreshing every 15s',
-    className:
-      'bg-success-subtle text-success-emphasis border border-success-subtle',
-  },
-  stale: {
-    label: 'Stale Data — Retrying',
-    className:
-      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
-  },
-  ambiguous: {
-    label: 'Select State',
-    className:
-      'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
-  },
-  offline: {
-    label: 'Offline — API Unavailable',
-    className:
-      'bg-danger-subtle text-danger-emphasis border border-danger-subtle',
-  },
-}
 
 function CityHospitalBrowser({
   initialCity = '',
@@ -257,9 +226,13 @@ function CityHospitalBrowser({
   function handleCityChange(event) {
     abortActiveRequest()
     requestSeqRef.current += 1
-    // Invalidate any pending device geolocation request from before the city switch.
+    // Reset sample location and cancel any pending device geolocation request on city change.
     locationRequestSeqRef.current += 1
-    dispatchLocation({ type: 'CANCEL_PENDING' })
+    if (userLocation?.source === 'sample') {
+      dispatchLocation({ type: 'CLEAR' })
+    } else {
+      dispatchLocation({ type: 'CANCEL_PENDING' })
+    }
     setSearchQuery('')
     const nextCity = normalizeCityName(event.target.value)
     selectedCityRef.current = nextCity
@@ -322,8 +295,12 @@ function CityHospitalBrowser({
   }
 
   function handleUseSampleLocation() {
+    const sample = getSampleLocationForCity(selectedCityRef.current)
+    if (!sample) {
+      return
+    }
     locationRequestSeqRef.current += 1
-    dispatchLocation({ type: 'SELECT_SAMPLE' })
+    dispatchLocation({ type: 'SELECT_SAMPLE', location: sample })
   }
 
   function handleClearLocation() {
@@ -335,8 +312,9 @@ function CityHospitalBrowser({
   const selectedInList =
     selectedCity &&
     cities.some((c) => c.toLowerCase() === selectedCity.toLowerCase())
-  const feedBadge = FEED_STATUS_BADGES[feed.status] || FEED_STATUS_BADGES.idle
   const totals = computeCityBedTotals(feed.hospitals)
+  const feedBadge = getCityFeedBadge({ status: feed.status, totals })
+  const citySampleLocation = getSampleLocationForCity(selectedCity)
   const filteredHospitals = filterHospitalsByQuery(feed.hospitals, searchQuery)
   const visibleHospitals = annotateAndSortHospitalsByDistance(
     filteredHospitals,
@@ -406,7 +384,9 @@ function CityHospitalBrowser({
               </option>
               {selectedCity && !citiesLoading && !selectedInList && (
                 <option value={selectedCity}>
-                  {selectedCity} (no active hospitals)
+                  {feed.status === 'ambiguous'
+                    ? `${selectedCity} (Choose a state)`
+                    : `${selectedCity} (no active hospitals)`}
                 </option>
               )}
               {cities.map((cityName) => (
@@ -415,6 +395,11 @@ function CityHospitalBrowser({
                 </option>
               ))}
             </select>
+            {selectedCity && (
+              <div className="form-text text-dark small text-break">
+                Selected: <strong>{selectedCity}</strong>
+              </div>
+            )}
             {citiesError && (
               <div className="form-text text-danger">{citiesError}</div>
             )}
@@ -458,6 +443,7 @@ function CityHospitalBrowser({
                 type="button"
                 className="btn btn-sm btn-outline-secondary fw-semibold"
                 onClick={handleUseSampleLocation}
+                disabled={!citySampleLocation}
               >
                 Try Sample Location
               </button>
@@ -481,11 +467,18 @@ function CityHospitalBrowser({
                 }`}
               >
                 {userLocation.source === 'sample'
-                  ? 'Sample Demo Location'
+                  ? userLocation.label || 'Sample Demo Location'
                   : 'Sorted by your device location'}
               </span>
             )}
           </div>
+
+          {selectedCity && !citySampleLocation && !isLocationActive && (
+            <div className="small text-secondary mt-2" role="status">
+              No sample location is available for this city yet. You can still
+              browse hospitals manually or use your device location.
+            </div>
+          )}
 
           {locationError && (
             <div className="alert alert-warning small mt-2 mb-0 py-2 px-3" role="status">
@@ -564,7 +557,7 @@ function CityHospitalBrowser({
                   abortActiveRequest()
                   requestSeqRef.current += 1
                   locationRequestSeqRef.current += 1
-                  dispatchLocation({ type: 'CANCEL_PENDING' })
+                  dispatchLocation({ type: 'CLEAR' })
                   setSearchQuery('')
                   selectedCityRef.current = candidate.name
                   dispatch({ type: 'SELECT_CITY', city: candidate.name })
