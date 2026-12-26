@@ -53,6 +53,56 @@ CANONICAL_CITIES: tuple[CanonicalCity, ...] = (
             'aurangabad, br',
         ),
     ),
+    CanonicalCity(
+        city_id='srinagar-jk',
+        name='Srinagar, Jammu and Kashmir',
+        state='Jammu and Kashmir',
+        aliases=(
+            'srinagar',
+            'srinagar, jammu and kashmir',
+            'srinagar, j&k',
+            'srinagar, jk',
+            'srinagar (jk)',
+        ),
+    ),
+    CanonicalCity(
+        city_id='jammu-jk',
+        name='Jammu, Jammu and Kashmir',
+        state='Jammu and Kashmir',
+        aliases=(
+            'jammu',
+            'jammu, jammu and kashmir',
+            'jammu, j&k',
+            'jammu, jk',
+            'jammu (jk)',
+        ),
+    ),
+    CanonicalCity(
+        city_id='mumbai-mh',
+        name='Mumbai, Maharashtra',
+        state='Maharashtra',
+        aliases=(
+            'mumbai',
+            'mumbai, maharashtra',
+            'mumbai, mh',
+            'mumbai (mh)',
+        ),
+    ),
+    CanonicalCity(
+        city_id='bengaluru-ka',
+        name='Bengaluru, Karnataka',
+        state='Karnataka',
+        aliases=(
+            'bengaluru',
+            'bengaluru, karnataka',
+            'bengaluru, ka',
+            'bengaluru (ka)',
+            'bangalore',
+            'bangalore, karnataka',
+            'bangalore, ka',
+            'bangalore (ka)',
+        ),
+    ),
 )
 
 CANONICAL_CITIES_BY_ID: dict[str, CanonicalCity] = {

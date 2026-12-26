@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { useSelector } from 'react-redux'
 import {
   fetchPublicCities,
   fetchPublicCityAvailability,
@@ -16,6 +17,7 @@ import {
   isHospitalPaused,
   normalizeCityName,
 } from '../utils/cityHospitalFeed.js'
+import { suggestCityFromLocation } from '../utils/citySuggestion.js'
 import {
   annotateAndSortHospitalsByDistance,
   createInitialLocationState,
@@ -31,10 +33,21 @@ function CityHospitalBrowser({
   focusCitySelector = false,
 }) {
   const normalizedInitial = normalizeCityName(initialCity)
+  const sessionId = useSelector((state) => state.auth.sessionId)
+  const authUsername = useSelector((state) => state.auth.user?.username ?? null)
+  const isAuthenticated = useSelector((state) =>
+    Boolean(state.auth.accessToken && state.auth.user)
+  )
+  const authEpochKey = `${sessionId}:${authUsername || ''}:${isAuthenticated ? '1' : '0'}`
+  const prevAuthEpochRef = useRef(authEpochKey)
+
   const [cities, setCities] = useState([])
+  const [cityOptions, setCityOptions] = useState([])
   const [citiesLoading, setCitiesLoading] = useState(true)
   const [citiesError, setCitiesError] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
+  const [citySuggestion, setCitySuggestion] = useState(null) // { city, message } | null
+  const [suggestionNotice, setSuggestionNotice] = useState('')
   const [locationState, dispatchLocation] = useReducer(
     locationReducer,
     undefined,
@@ -51,6 +64,7 @@ function CityHospitalBrowser({
   const locationRequestSeqRef = useRef(0)
   const activeControllerRef = useRef(null)
   const selectedCityRef = useRef(feed.selectedCity)
+  const cityOptionsRef = useRef(cityOptions)
   const isMountedRef = useRef(true)
   const citySelectRef = useRef(null)
   const hasFocusedCityRef = useRef(false)
@@ -70,8 +84,25 @@ function CityHospitalBrowser({
     isMountedRef.current = true
     return () => {
       isMountedRef.current = false
+      locationRequestSeqRef.current += 1
     }
   }, [])
+
+  useEffect(() => {
+    cityOptionsRef.current = cityOptions
+  }, [cityOptions])
+
+  // Invalidate pending geolocation callbacks and clear suggestion/location on auth change.
+  useEffect(() => {
+    if (prevAuthEpochRef.current === authEpochKey) {
+      return
+    }
+    prevAuthEpochRef.current = authEpochKey
+    locationRequestSeqRef.current += 1
+    setCitySuggestion(null)
+    setSuggestionNotice('')
+    dispatchLocation({ type: 'CLEAR' })
+  }, [authEpochKey])
 
   useEffect(() => {
     selectedCityRef.current = feed.selectedCity
@@ -94,6 +125,7 @@ function CityHospitalBrowser({
         const data = await fetchPublicCities({ signal: controller.signal })
         if (!controller.signal.aborted) {
           setCities(data.cities)
+          setCityOptions(Array.isArray(data.cityOptions) ? data.cityOptions : [])
         }
       } catch (error) {
         if (error?.name === 'AbortError' || controller.signal.aborted) {
@@ -223,11 +255,26 @@ function CityHospitalBrowser({
     }
   }, [feed.selectedCity, fetchSelectedCity, abortActiveRequest])
 
+  function resolveCityId(cityName) {
+    const trimmed = normalizeCityName(cityName).toLowerCase()
+    if (!trimmed) {
+      return ''
+    }
+    const found = cityOptionsRef.current.find(
+      (item) =>
+        item.cityId.toLowerCase() === trimmed ||
+        item.name.trim().toLowerCase() === trimmed
+    )
+    return found ? found.cityId : ''
+  }
+
   function handleCityChange(event) {
     abortActiveRequest()
     requestSeqRef.current += 1
-    // Reset sample location and cancel any pending device geolocation request on city change.
+    // Reset sample location, clear city suggestion, and cancel any pending GPS lookup.
     locationRequestSeqRef.current += 1
+    setCitySuggestion(null)
+    setSuggestionNotice('')
     if (userLocation?.source === 'sample') {
       dispatchLocation({ type: 'CLEAR' })
     } else {
@@ -241,6 +288,8 @@ function CityHospitalBrowser({
 
   function handleUseMyLocation() {
     const requestId = ++locationRequestSeqRef.current
+    setCitySuggestion(null)
+    setSuggestionNotice('')
     dispatchLocation({ type: 'BEGIN_DEVICE' })
 
     if (
@@ -261,25 +310,41 @@ function CityHospitalBrowser({
         if (!isMountedRef.current || requestId !== locationRequestSeqRef.current) {
           return
         }
+        const nextLocation = {
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+          accuracyMeters:
+            typeof position.coords.accuracy === 'number'
+              ? position.coords.accuracy
+              : null,
+          label: 'Your current location (in-memory only)',
+          source: 'device',
+        }
         dispatchLocation({
           type: 'DEVICE_SUCCESS',
           requestId,
-          location: {
-            latitude: position.coords.latitude,
-            longitude: position.coords.longitude,
-            accuracyMeters:
-              typeof position.coords.accuracy === 'number'
-                ? position.coords.accuracy
-                : null,
-            label: 'Your current location (in-memory only)',
-            source: 'device',
-          },
+          location: nextLocation,
         })
+
+        const match = suggestCityFromLocation({
+          location: nextLocation,
+          cityOptions: cityOptionsRef.current,
+          currentCityId: resolveCityId(selectedCityRef.current),
+        })
+        if (match.status === 'suggested' && match.city) {
+          setCitySuggestion({ city: match.city, message: match.message })
+          setSuggestionNotice('')
+        } else if (match.status !== 'same_city' && match.message) {
+          setCitySuggestion(null)
+          setSuggestionNotice(match.message)
+        }
       },
       (geoError) => {
         if (!isMountedRef.current || requestId !== locationRequestSeqRef.current) {
           return
         }
+        setCitySuggestion(null)
+        setSuggestionNotice('')
         dispatchLocation({
           type: 'DEVICE_ERROR',
           requestId,
@@ -294,17 +359,46 @@ function CityHospitalBrowser({
     )
   }
 
+  function handleConfirmSuggestedCity() {
+    if (!citySuggestion?.city?.name) {
+      return
+    }
+    const targetName = citySuggestion.city.name
+    abortActiveRequest()
+    requestSeqRef.current += 1
+    locationRequestSeqRef.current += 1
+    setCitySuggestion(null)
+    setSuggestionNotice('')
+    setSearchQuery('')
+    selectedCityRef.current = targetName
+    // Never modifies user.savedCity — updates only in-memory browsing selection.
+    dispatch({ type: 'SELECT_CITY', city: targetName })
+  }
+
+  function handleKeepCurrentCity() {
+    locationRequestSeqRef.current += 1
+    setCitySuggestion(null)
+    setSuggestionNotice('')
+  }
+
   function handleUseSampleLocation() {
-    const sample = getSampleLocationForCity(selectedCityRef.current)
+    const sample = getSampleLocationForCity(
+      selectedCityRef.current,
+      cityOptionsRef.current
+    )
     if (!sample) {
       return
     }
     locationRequestSeqRef.current += 1
+    setCitySuggestion(null)
+    setSuggestionNotice('')
     dispatchLocation({ type: 'SELECT_SAMPLE', location: sample })
   }
 
   function handleClearLocation() {
     locationRequestSeqRef.current += 1
+    setCitySuggestion(null)
+    setSuggestionNotice('')
     dispatchLocation({ type: 'CLEAR' })
   }
 
@@ -314,7 +408,7 @@ function CityHospitalBrowser({
     cities.some((c) => c.toLowerCase() === selectedCity.toLowerCase())
   const totals = computeCityBedTotals(feed.hospitals)
   const feedBadge = getCityFeedBadge({ status: feed.status, totals })
-  const citySampleLocation = getSampleLocationForCity(selectedCity)
+  const citySampleLocation = getSampleLocationForCity(selectedCity, cityOptions)
   const filteredHospitals = filterHospitalsByQuery(feed.hospitals, searchQuery)
   const visibleHospitals = annotateAndSortHospitalsByDistance(
     filteredHospitals,
@@ -460,7 +554,7 @@ function CityHospitalBrowser({
 
             {isLocationActive && (
               <span
-                className={`badge rounded-pill px-3 py-2 small fw-semibold border ${
+                className={`badge rounded-pill px-3 py-2 small fw-semibold border text-wrap text-break mw-100 lh-sm ${
                   userLocation.source === 'sample'
                     ? 'bg-info-subtle text-info-emphasis border-info-subtle'
                     : 'bg-primary-subtle text-primary-emphasis border-primary-subtle'
@@ -472,6 +566,38 @@ function CityHospitalBrowser({
               </span>
             )}
           </div>
+
+          {citySuggestion && (
+            <div
+              className="alert alert-info small mt-2 mb-0 py-2 px-3 d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2"
+              role="status"
+              aria-live="polite"
+            >
+              <span>{citySuggestion.message}</span>
+              <div className="d-flex flex-wrap gap-2 flex-shrink-0">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary fw-semibold"
+                  onClick={handleConfirmSuggestedCity}
+                >
+                  Switch
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary fw-semibold"
+                  onClick={handleKeepCurrentCity}
+                >
+                  Keep Current City
+                </button>
+              </div>
+            </div>
+          )}
+
+          {suggestionNotice && !citySuggestion && (
+            <div className="alert alert-warning small mt-2 mb-0 py-2 px-3" role="status">
+              {suggestionNotice}
+            </div>
+          )}
 
           {selectedCity && !citySampleLocation && !isLocationActive && (
             <div className="small text-secondary mt-2" role="status">

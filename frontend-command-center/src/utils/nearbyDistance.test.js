@@ -272,24 +272,33 @@ describe('nearbyDistance pure helpers', () => {
     assert.equal(lateError.locationError, '')
   })
 
-  it('returns city-specific sample locations and null for unsupported cities', () => {
-    const delhi = getSampleLocationForCity('New Delhi')
-    assert.ok(delhi)
-    const delhiDist = calculateHaversineKm(delhi, {
-      latitude: 28.613939,
-      longitude: 77.209021,
-    })
-    assert.ok(delhiDist < 5, `Expected Delhi sample < 5 km, got ${delhiDist}`)
+  it('returns city-specific sample locations keyed by canonical cityId for all 6 cities and null for unsupported', () => {
+    const cityOptions = [
+      { cityId: 'new-delhi', name: 'New Delhi', state: 'Delhi' },
+      {
+        cityId: 'chhatrapati-sambhajinagar-mh',
+        name: 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+        state: 'Maharashtra',
+      },
+      { cityId: 'srinagar-jk', name: 'Srinagar, Jammu and Kashmir', state: 'Jammu and Kashmir' },
+      { cityId: 'jammu-jk', name: 'Jammu, Jammu and Kashmir', state: 'Jammu and Kashmir' },
+      { cityId: 'mumbai-mh', name: 'Mumbai, Maharashtra', state: 'Maharashtra' },
+      { cityId: 'bengaluru-ka', name: 'Bengaluru, Karnataka', state: 'Karnataka' },
+    ]
+
+    for (const opt of cityOptions) {
+      const byId = getSampleLocationForCity(opt.cityId, cityOptions)
+      const byName = getSampleLocationForCity(opt.name, cityOptions)
+      assert.ok(byId, `Expected sample for ${opt.cityId}`)
+      assert.deepEqual(byId, byName)
+      assert.equal(byId.cityId, opt.cityId)
+      assert.equal(byId.source, 'sample')
+    }
 
     const mhByName = getSampleLocationForCity(
-      'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra'
+      'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+      cityOptions
     )
-    const mhById = getSampleLocationForCity('chhatrapati-sambhajinagar-mh')
-    const mhByAlias = getSampleLocationForCity('  aurangabad, mh ')
-    assert.ok(mhByName)
-    assert.deepEqual(mhById, mhByName)
-    assert.deepEqual(mhByAlias, mhByName)
-
     const mhDist = calculateHaversineKm(mhByName, {
       latitude: 19.876165,
       longitude: 75.343314,
@@ -297,11 +306,12 @@ describe('nearbyDistance pure helpers', () => {
     assert.ok(mhDist < 5, `Expected MH sample < 5 km, got ${mhDist}`)
 
     // Unsupported / ambiguous cities return null (never fall back to Delhi)
-    assert.equal(getSampleLocationForCity('Aurangabad, Bihar'), null)
-    assert.equal(getSampleLocationForCity('Aurangabad'), null)
-    assert.equal(getSampleLocationForCity('Pune'), null)
-    assert.equal(getSampleLocationForCity(''), null)
-    assert.equal(getSampleLocationForCity(null), null)
+    assert.equal(getSampleLocationForCity('aurangabad-br', cityOptions), null)
+    assert.equal(getSampleLocationForCity('Aurangabad, Bihar', cityOptions), null)
+    assert.equal(getSampleLocationForCity('Aurangabad', cityOptions), null)
+    assert.equal(getSampleLocationForCity('Pune', cityOptions), null)
+    assert.equal(getSampleLocationForCity('', cityOptions), null)
+    assert.equal(getSampleLocationForCity(null, cityOptions), null)
 
     // selectSampleDemoLocation with explicit null leaves location cleared (never substitutes Delhi)
     const s = locationReducer(createInitialLocationState(), {

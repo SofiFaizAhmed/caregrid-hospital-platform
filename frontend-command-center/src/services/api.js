@@ -227,7 +227,7 @@ export async function fetchHospitalBeds(hospitalCode, accessToken, signal) {
 
 /**
  * Fetch sorted, distinct cities that currently have active hospitals.
- * Returns { cities: string[] }.
+ * Returns { cities: string[], cityOptions: Array<{ cityId, name, state }> }.
  */
 export async function fetchPublicCities({ signal } = {}) {
   const data = await requestJson('/api/core/public/cities', {
@@ -245,7 +245,27 @@ export async function fetchPublicCities({ signal } = {}) {
     )
   }
 
-  return data
+  const cityOptions = Array.isArray(data.cityOptions)
+    ? data.cityOptions
+        .filter(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            typeof item.cityId === 'string' &&
+            typeof item.name === 'string'
+        )
+        .map((item) => ({
+          cityId: item.cityId,
+          name: item.name,
+          state: typeof item.state === 'string' ? item.state : '',
+        }))
+    : []
+
+  return {
+    ...data,
+    cities: data.cities,
+    cityOptions,
+  }
 }
 
 /**

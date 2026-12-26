@@ -1006,6 +1006,7 @@ def _serialize_hospital_profile(hospital):
         'name': hospital.name,
         'area': hospital.area,
         'city': hospital.city,
+        'cityId': hospital.city_id,
         'emergencyPhone': hospital.emergency_phone,
         'avgOpdWaitMins': hospital.avg_opd_wait_mins,
         'distanceKm': float(hospital.distance_km),

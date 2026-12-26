@@ -18,42 +18,92 @@ export const SAMPLE_DEMO_LOCATION_CSN_MH = {
   cityId: 'chhatrapati-sambhajinagar-mh',
 }
 
-const SAMPLE_LOCATION_BY_KEY = new Map([
-  ['new-delhi', SAMPLE_DEMO_LOCATION],
-  ['new delhi', SAMPLE_DEMO_LOCATION],
-  ['new delhi, delhi', SAMPLE_DEMO_LOCATION],
-  ['chhatrapati-sambhajinagar-mh', SAMPLE_DEMO_LOCATION_CSN_MH],
-  ['chhatrapati sambhajinagar', SAMPLE_DEMO_LOCATION_CSN_MH],
-  [
-    'chhatrapati sambhajinagar (aurangabad), maharashtra',
-    SAMPLE_DEMO_LOCATION_CSN_MH,
-  ],
-  ['chhatrapati sambhajinagar, maharashtra', SAMPLE_DEMO_LOCATION_CSN_MH],
-  ['aurangabad, maharashtra', SAMPLE_DEMO_LOCATION_CSN_MH],
-  ['aurangabad (mh)', SAMPLE_DEMO_LOCATION_CSN_MH],
-  ['aurangabad, mh', SAMPLE_DEMO_LOCATION_CSN_MH],
-])
+/**
+ * Fictional sample demo points keyed strictly by canonical backend cityId
+ * (no duplicated alias tables in React).
+ */
+export const SAMPLE_DEMO_LOCATIONS_BY_CITY_ID = Object.freeze({
+  'new-delhi': SAMPLE_DEMO_LOCATION,
+  'chhatrapati-sambhajinagar-mh': SAMPLE_DEMO_LOCATION_CSN_MH,
+  'srinagar-jk': {
+    latitude: 34.0837,
+    longitude: 74.7974,
+    accuracyMeters: null,
+    label: 'Sample Demo Location (Central Srinagar)',
+    source: 'sample',
+    cityId: 'srinagar-jk',
+  },
+  'jammu-jk': {
+    latitude: 32.7266,
+    longitude: 74.857,
+    accuracyMeters: null,
+    label: 'Sample Demo Location (Central Jammu)',
+    source: 'sample',
+    cityId: 'jammu-jk',
+  },
+  'mumbai-mh': {
+    latitude: 19.076,
+    longitude: 72.8777,
+    accuracyMeters: null,
+    label: 'Sample Demo Location (Central Mumbai)',
+    source: 'sample',
+    cityId: 'mumbai-mh',
+  },
+  'bengaluru-ka': {
+    latitude: 12.9716,
+    longitude: 77.5946,
+    accuracyMeters: null,
+    label: 'Sample Demo Location (Central Bengaluru)',
+    source: 'sample',
+    cityId: 'bengaluru-ka',
+  },
+})
+
+export function getSampleLocationForCityId(cityId) {
+  if (typeof cityId !== 'string') {
+    return null
+  }
+  const key = cityId.trim().toLowerCase()
+  if (!key) {
+    return null
+  }
+  return SAMPLE_DEMO_LOCATIONS_BY_CITY_ID[key] ?? null
+}
 
 /**
- * Return a fictional sample demo point strictly matching the selected city,
- * or null when no sample location exists for that city.
+ * Look up a fictional sample demo point by canonical cityId, or by matching
+ * an exact canonical display name from the backend's `cityOptions` array.
+ * Returns null for unsupported or unknown cities (never falls back to Delhi).
  */
-export function getSampleLocationForCity(cityOrCityId) {
+export function getSampleLocationForCity(cityOrCityId, cityOptions = []) {
   if (typeof cityOrCityId !== 'string') {
     return null
   }
-  const normalized = cityOrCityId
-    .trim()
-    .toLowerCase()
-    .replace(/\s*\(\s*/g, ' (')
-    .replace(/\s*\)\s*/g, ') ')
-    .replace(/\s*,\s*/g, ', ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!normalized) {
+  const trimmed = cityOrCityId.trim()
+  if (!trimmed) {
     return null
   }
-  return SAMPLE_LOCATION_BY_KEY.get(normalized) ?? null
+
+  const direct = getSampleLocationForCityId(trimmed)
+  if (direct) {
+    return direct
+  }
+
+  const lower = trimmed.toLowerCase()
+  if (Array.isArray(cityOptions)) {
+    const matchedOption = cityOptions.find(
+      (item) =>
+        item &&
+        typeof item.cityId === 'string' &&
+        typeof item.name === 'string' &&
+        item.name.trim().toLowerCase() === lower
+    )
+    if (matchedOption) {
+      return getSampleLocationForCityId(matchedOption.cityId)
+    }
+  }
+
+  return null
 }
 
 /**

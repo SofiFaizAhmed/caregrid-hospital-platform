@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { ApiError, fetchPublicCityAvailability } from '../services/api.js'
+import {
+  ApiError,
+  fetchPublicCities,
+  fetchPublicCityAvailability,
+} from '../services/api.js'
 import {
   applyCityFeedFailure,
   applyCityFeedSuccess,
@@ -421,5 +425,39 @@ describe('cityHospitalFeed helpers', () => {
     })
     assert.match(liveBadge.label, /live/i)
     assert.match(liveBadge.className, /success/)
+  })
+
+  it('fetchPublicCities preserves cities and safely normalizes cityOptions', async () => {
+    const originalFetch = globalThis.fetch
+    try {
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            cities: ['New Delhi'],
+            cityOptions: [
+              { cityId: 'new-delhi', name: 'New Delhi', state: 'Delhi' },
+              { broken: true },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      const withOpts = await fetchPublicCities()
+      assert.deepEqual(withOpts.cities, ['New Delhi'])
+      assert.deepEqual(withOpts.cityOptions, [
+        { cityId: 'new-delhi', name: 'New Delhi', state: 'Delhi' },
+      ])
+
+      // Legacy backend response without cityOptions stays backward-compatible
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ cities: ['New Delhi'] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      const legacy = await fetchPublicCities()
+      assert.deepEqual(legacy.cities, ['New Delhi'])
+      assert.deepEqual(legacy.cityOptions, [])
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 })
