@@ -402,7 +402,7 @@ export function getCityFeedBadge({ status, totals } = {}) {
     }
   }
   return {
-    label: 'Live • Auto-refreshing every 15s',
+    label: 'Demo · Updates every 15s',
     className:
       'bg-success-subtle text-success-emphasis border border-success-subtle',
   }

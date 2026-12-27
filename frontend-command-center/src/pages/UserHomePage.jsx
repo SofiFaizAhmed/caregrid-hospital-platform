@@ -65,17 +65,22 @@ function UserHomePage() {
       <CareGridHeader showTrackOpd onTrackOpdClick={handleOpenTracker} />
 
       <main className="container caregrid-public-container px-3 py-3 py-md-4 flex-grow-1">
-        <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2 mb-md-3">
-          <h1
-            id="public-home-heading"
-            className="h4 fw-bold caregrid-navy mb-0 caregrid-page-title"
-          >
-            Find a hospital
-          </h1>
-          <p className="text-secondary small mb-0 text-break caregrid-lead-copy">
-            Hi, <strong className="caregrid-navy">{displayName}</strong>
-            {' · '}Saved city:{' '}
-            <strong className="caregrid-navy">{savedCity || 'Not set'}</strong>
+        <div className="mb-2 mb-md-3">
+          <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2">
+            <h1
+              id="public-home-heading"
+              className="h4 fw-bold caregrid-navy mb-0 caregrid-page-title"
+            >
+              Find a hospital
+            </h1>
+            <p className="text-secondary small mb-0 text-break caregrid-lead-copy">
+              Hi, <strong className="caregrid-navy">{displayName}</strong>
+              {' · '}Saved city:{' '}
+              <strong className="caregrid-navy">{savedCity || 'Not set'}</strong>
+            </p>
+          </div>
+          <p className="text-warning-emphasis fw-semibold small mb-0 mt-1 caregrid-lead-copy" role="note">
+            Fictional demo · Simulated bed counts and waits
           </p>
         </div>
 

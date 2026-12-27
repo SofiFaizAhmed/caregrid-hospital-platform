@@ -62,6 +62,38 @@ body {
   border: 1px solid var(--cg-border);
 }
 
+.caregrid-auth-shell {
+  padding: 1rem;
+}
+
+.caregrid-auth-card-body {
+  padding: 1rem;
+}
+
+.caregrid-auth-tablist,
+.caregrid-auth-intro {
+  margin-bottom: 1rem;
+}
+
+.caregrid-auth-field {
+  margin-bottom: 1rem;
+}
+
+.caregrid-auth-actions {
+  margin-top: 1rem;
+}
+
+.caregrid-auth-guest {
+  margin-top: 1rem;
+  padding-top: 1rem;
+}
+
+.caregrid-auth-demo-note {
+  margin-top: 1rem;
+  margin-bottom: 0;
+  padding: 0.5rem 0.75rem;
+}
+
 .caregrid-portal-tab {
   border: 1px solid var(--cg-border);
   background-color: #f8fafd;
@@ -102,6 +134,10 @@ body {
   .caregrid-header-secondary {
     width: auto;
   }
+
+  .caregrid-auth-card-body {
+    padding: 1.5rem;
+  }
 }
 
 @media (min-width: 768px) {
@@ -114,8 +150,29 @@ body {
     padding: 0.42rem 0.9rem;
   }
 
+  .caregrid-auth-shell {
+    padding: 2.5rem 1rem;
+  }
+
   .caregrid-auth-card {
     max-width: 34rem;
+  }
+
+  .caregrid-auth-card-body {
+    padding: 2.5rem;
+  }
+
+  .caregrid-auth-tablist,
+  .caregrid-auth-intro {
+    margin-bottom: 1.5rem;
+  }
+
+  .caregrid-auth-guest {
+    margin-top: 1.5rem;
+  }
+
+  .caregrid-auth-demo-note {
+    margin-top: 1.5rem;
   }
 
   .caregrid-auth-card .caregrid-auth-heading {
@@ -167,6 +224,39 @@ body {
   .caregrid-bed-grid {
     width: 20rem;
     flex-shrink: 0;
+  }
+}
+
+@media (min-width: 768px) and (max-height: 820px) {
+  .caregrid-auth-shell {
+    padding: 1rem;
+  }
+
+  .caregrid-auth-card-body {
+    padding: 1.25rem 2rem;
+  }
+
+  .caregrid-auth-tablist,
+  .caregrid-auth-intro {
+    margin-bottom: 0.75rem;
+  }
+
+  .caregrid-auth-field {
+    margin-bottom: 0.75rem;
+  }
+
+  .caregrid-auth-actions {
+    margin-top: 0.625rem;
+  }
+
+  .caregrid-auth-guest {
+    margin-top: 0.75rem;
+    padding-top: 0.625rem;
+  }
+
+  .caregrid-auth-demo-note {
+    margin-top: 0.75rem;
+    padding: 0.5rem 0.75rem;
   }
 }
 

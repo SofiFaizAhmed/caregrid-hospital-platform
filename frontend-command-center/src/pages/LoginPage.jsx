@@ -565,11 +565,11 @@ function LoginPage() {
     <div className="min-vh-100 d-flex flex-column">
       <CareGridHeader showTrackOpd />
 
-      <main className="flex-grow-1 d-flex flex-column justify-content-center align-items-center px-3 py-3 py-md-5">
-        <div className="card shadow-sm bg-white p-3 p-sm-4 p-md-5 caregrid-auth-card">
+      <main className="flex-grow-1 d-flex flex-column justify-content-center align-items-center caregrid-auth-shell">
+        <div className="card shadow-sm bg-white caregrid-auth-card caregrid-auth-card-body">
           {/* Three Portal Tabs */}
           <div
-            className="row g-2 mb-3 mb-md-4"
+            className="row g-2 caregrid-auth-tablist"
             role="tablist"
             aria-label="Choose CareGrid portal"
           >
@@ -608,7 +608,7 @@ function LoginPage() {
             role="tabpanel"
             aria-labelledby={`portal-tab-${activePortal}`}
           >
-            <div className="mb-3 mb-md-4">
+            <div className="caregrid-auth-intro">
               <h1 className="h4 fw-bold caregrid-navy mb-1 caregrid-auth-heading">
                 {portalMeta.heading}
               </h1>
@@ -639,7 +639,7 @@ function LoginPage() {
                 )}
 
                 <form onSubmit={handleSignInSubmit} noValidate>
-                  <div className="mb-3">
+                  <div className="caregrid-auth-field">
                     <label
                       htmlFor="login-username"
                       className="form-label fw-medium small caregrid-navy mb-1"
@@ -690,7 +690,7 @@ function LoginPage() {
                   </button>
                 </form>
 
-                <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3 caregrid-auth-hint">
+                <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 caregrid-auth-actions caregrid-auth-hint">
                   <button
                     type="button"
                     className="btn btn-link btn-sm p-0 fw-semibold text-decoration-none caregrid-teal-link caregrid-auth-hint"
@@ -1094,7 +1094,7 @@ function LoginPage() {
 
             {/* Direct No-Login Guest Actions (User portal) */}
             {activePortal === 'user' && (
-              <div className="mt-3 mt-md-4 pt-3 border-top d-flex flex-wrap align-items-center justify-content-between gap-2 small caregrid-auth-hint">
+              <div className="caregrid-auth-guest border-top d-flex flex-wrap align-items-center justify-content-between gap-2 small caregrid-auth-hint">
                 <span className="text-secondary">Continue as guest:</span>
                 <div className="d-flex flex-wrap gap-3">
                   <Link
@@ -1115,7 +1115,7 @@ function LoginPage() {
           </div>
 
           <div
-            className="alert alert-warning mt-3 mt-md-4 mb-0 py-2 px-3 small caregrid-auth-demo-note"
+            className="alert alert-warning small caregrid-auth-demo-note"
             role="note"
           >
             <strong className="caregrid-navy">Fictional demo data only.</strong>{' '}

@@ -80,11 +80,16 @@ function GuestHospitalsPage() {
 
       <main className="container caregrid-public-container px-3 py-3 py-md-4 flex-grow-1">
         <div className="mb-2 mb-md-3">
-          <h1 className="h4 fw-bold caregrid-navy mb-1 caregrid-page-title">
-            Find a hospital
-          </h1>
-          <p className="text-secondary small mb-0 caregrid-lead-copy">
-            Live fictional bed availability by city. No account required.
+          <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2">
+            <h1 className="h4 fw-bold caregrid-navy mb-0 caregrid-page-title">
+              Find a hospital
+            </h1>
+            <span className="small text-secondary caregrid-lead-copy">
+              No account required
+            </span>
+          </div>
+          <p className="text-warning-emphasis fw-semibold small mb-0 mt-1 caregrid-lead-copy" role="note">
+            Fictional demo · Simulated bed counts and waits
           </p>
         </div>
 

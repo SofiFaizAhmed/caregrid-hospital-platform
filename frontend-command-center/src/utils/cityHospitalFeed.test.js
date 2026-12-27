@@ -397,19 +397,28 @@ describe('cityHospitalFeed helpers', () => {
     assert.deepEqual(ambig.ambiguousCandidates, candidates)
   })
 
-  it('never shows a green Live badge for empty, all-paused, or ambiguous cities', () => {
+  it('shows Demo · Updates every 15s only for active demo data and never implies real-time reporting for other states', () => {
+    for (const status of ['idle', 'loading', 'ambiguous', 'stale', 'offline']) {
+      const badge = getCityFeedBadge({
+        status,
+        totals: computeCityBedTotals([HOSP_ND_LIVE]),
+      })
+      assert.equal(badge.label.includes('Updates every 15s'), false, status)
+      assert.equal(/live/i.test(badge.label), false, status)
+    }
+
     const emptyBadge = getCityFeedBadge({
       status: 'live',
       totals: computeCityBedTotals([]),
     })
-    assert.equal(/live/i.test(emptyBadge.label), false)
+    assert.equal(/live|updates every 15s/i.test(emptyBadge.label), false)
     assert.equal(/success/.test(emptyBadge.className), false)
 
     const pausedBadge = getCityFeedBadge({
       status: 'live',
       totals: computeCityBedTotals([HOSP_ND_PAUSED]),
     })
-    assert.equal(/live/i.test(pausedBadge.label), false)
+    assert.equal(/live|updates every 15s/i.test(pausedBadge.label), false)
     assert.equal(/success/.test(pausedBadge.className), false)
 
     const ambigBadge = getCityFeedBadge({
@@ -417,14 +426,15 @@ describe('cityHospitalFeed helpers', () => {
       totals: computeCityBedTotals([]),
     })
     assert.match(ambigBadge.label, /choose a state/i)
-    assert.equal(/live/i.test(ambigBadge.label), false)
+    assert.equal(/live|updates every 15s/i.test(ambigBadge.label), false)
 
-    const liveBadge = getCityFeedBadge({
+    const activeDemoBadge = getCityFeedBadge({
       status: 'live',
       totals: computeCityBedTotals([HOSP_ND_LIVE]),
     })
-    assert.match(liveBadge.label, /live/i)
-    assert.match(liveBadge.className, /success/)
+    assert.equal(activeDemoBadge.label, 'Demo · Updates every 15s')
+    assert.equal(/live/i.test(activeDemoBadge.label), false)
+    assert.match(activeDemoBadge.className, /success/)
   })
 
   it('fetchPublicCities preserves cities and safely normalizes cityOptions', async () => {

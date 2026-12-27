@@ -73,6 +73,8 @@ function CityHospitalBrowser({
   const isMountedRef = useRef(true)
   const citySelectRef = useRef(null)
   const hasFocusedCityRef = useRef(false)
+  const locationToggleBtnRef = useRef(null)
+  const focusLocationToggleRef = useRef(false)
 
   useEffect(() => {
     if (!focusCitySelector) {
@@ -412,6 +414,7 @@ function CityHospitalBrowser({
 
   function handleClearLocation() {
     const requestId = nextLocationRequestId()
+    focusLocationToggleRef.current = !showLocationControls
     setCitySuggestion(null)
     setSuggestionNotice('')
     dispatchLocation({ type: 'CLEAR', requestId })
@@ -449,6 +452,13 @@ function CityHospitalBrowser({
     Boolean(suggestionNotice) ||
     Boolean(locationError)
   const locationPanelExpanded = showLocationControls || hasForcedLocationOpen
+
+  useEffect(() => {
+    if (!hasForcedLocationOpen && focusLocationToggleRef.current) {
+      focusLocationToggleRef.current = false
+      locationToggleBtnRef.current?.focus({ preventScroll: true })
+    }
+  }, [hasForcedLocationOpen])
 
   return (
     <section aria-labelledby="city-browser-heading">
@@ -522,27 +532,25 @@ function CityHospitalBrowser({
         )}
 
         <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-2 pt-2 border-top">
-          <button
-            type="button"
-            className="btn btn-sm btn-link px-0 py-0 text-decoration-none fw-semibold caregrid-teal-link"
-            aria-expanded={locationPanelExpanded}
-            aria-controls="city-location-controls"
-            onClick={() => {
-              if (!hasForcedLocationOpen) {
-                setShowLocationControls((prev) => !prev)
-              }
-            }}
-          >
-            {hasForcedLocationOpen
-              ? isLocating
-                ? 'Location options (requesting...)'
-                : isLocationActive
-                  ? 'Location options (active)'
-                  : 'Location options (attention)'
-              : showLocationControls
-                ? 'Hide location options'
-                : 'Location options'}
-          </button>
+          {hasForcedLocationOpen ? (
+            <span
+              className="badge rounded-pill bg-info-subtle text-info-emphasis border border-info-subtle small fw-semibold px-2 py-1"
+              role="status"
+            >
+              {isLocating ? 'Location request active' : 'Location options active'}
+            </span>
+          ) : (
+            <button
+              ref={locationToggleBtnRef}
+              type="button"
+              className="btn btn-sm btn-link px-0 py-0 text-decoration-none fw-semibold caregrid-teal-link"
+              aria-expanded={locationPanelExpanded}
+              aria-controls="city-location-controls"
+              onClick={() => setShowLocationControls((prev) => !prev)}
+            >
+              {showLocationControls ? 'Hide location options' : 'Location options'}
+            </button>
+          )}
 
           <div className="d-flex flex-wrap align-items-center gap-2">
             <span
@@ -758,7 +766,7 @@ function CityHospitalBrowser({
       {feed.status === 'offline' && (
         <div className="alert alert-danger mb-3 small" role="alert">
           <strong className="d-block">
-            Live bed availability is currently unavailable
+            Demo bed availability is currently unavailable
           </strong>
           <span>
             Could not load hospitals for <strong>{selectedCity}</strong>. No
@@ -772,7 +780,7 @@ function CityHospitalBrowser({
       {feed.status === 'idle' ? (
         <div className="card border-0 shadow-sm p-3 text-center">
           <p className="fw-semibold caregrid-navy small mb-1">
-            Select a city to view live bed availability
+            Select a city to view simulated bed availability
           </p>
           <p className="text-secondary small mb-0">
             Location is optional — open Location options above only if you want
@@ -787,7 +795,7 @@ function CityHospitalBrowser({
         >
           <div className="spinner-border text-primary mb-2" aria-hidden="true" />
           <p className="text-secondary small mb-0">
-            Loading live hospitals for {selectedCity}…
+            Loading demo hospitals for {selectedCity}…
           </p>
         </div>
       ) : feed.status === 'offline' || feed.status === 'ambiguous' ? null : feed.hospitals.length === 0 ? (
@@ -814,7 +822,7 @@ function CityHospitalBrowser({
                 {totals.pausedCount === 1 ? 'hospital' : 'hospitals'} in{' '}
                 <strong>{selectedCity}</strong>{' '}
                 {totals.pausedCount === 1 ? 'is' : 'are'} currently paused.
-                Numeric bed totals are hidden until live reporting resumes.
+                Numeric bed totals are hidden until demo reporting resumes.
               </span>
             </div>
           ) : (
@@ -829,10 +837,10 @@ function CityHospitalBrowser({
                   <strong className="caregrid-navy">{selectedCity}</strong>
                   {' · '}
                   {totals.pausedCount > 0
-                    ? `${totals.liveCount} reporting live · ${totals.pausedCount} paused (excluded)`
+                    ? `${totals.liveCount} active in demo · ${totals.pausedCount} paused (excluded)`
                     : `${totals.liveCount} ${
                         totals.liveCount === 1 ? 'hospital' : 'hospitals'
-                      } reporting live`}
+                      } active in demo`}
                 </div>
 
                 <div className="d-flex flex-wrap align-items-center gap-3 small">
@@ -931,12 +939,8 @@ function CityHospitalBrowser({
                                 ? 'Paused feed'
                                 : `Avg OPD wait: ${hospital.avgOpdWaitMins} mins`}
                             </span>
-                            {hospital.emergencyPhone && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>{hospital.emergencyPhone}</span>
-                              </>
-                            )}
+                            <span aria-hidden="true">·</span>
+                            <span>Demo contact unavailable</span>
                           </div>
 
                           {isLocationActive && (

@@ -105,4 +105,49 @@ describe('public UI simplification layout invariants', () => {
     assert.ok(/min-height:\s*4[678]px/.test(desktopSlice))
     assert.ok(/font-size:\s*1rem/.test(desktopSlice))
   })
+
+  it('fits default /login inside shorter laptop viewports without !important Bootstrap blockers', () => {
+    const loginSource = read('../pages/LoginPage.jsx')
+    assert.ok(loginSource.includes('caregrid-auth-shell'))
+    assert.ok(loginSource.includes('caregrid-auth-card-body'))
+    assert.ok(loginSource.includes('caregrid-auth-tablist'))
+    assert.ok(loginSource.includes('caregrid-auth-intro'))
+    assert.ok(loginSource.includes('caregrid-auth-guest'))
+    assert.ok(loginSource.includes('caregrid-auth-demo-note'))
+    for (const blocked of ['py-md-5', 'p-md-5', 'mb-md-4', 'mt-md-4']) {
+      assert.equal(loginSource.includes(blocked), false, `Remove Bootstrap !important ${blocked} from LoginPage`)
+    }
+
+    const css = read('../index.css')
+    const shortMatch = css.match(
+      /@media\s*\(min-width:\s*768px\)\s*and\s*\(max-height:\s*820px\)\s*\{([\s\S]*?)\n\}/
+    )
+    assert.ok(shortMatch, 'Expected short-laptop @media (min-width: 768px) and (max-height: 820px) block')
+    const shortSlice = shortMatch[1]
+    assert.ok(/\.caregrid-auth-shell\s*\{[^}]*padding:\s*1rem/.test(shortSlice))
+    assert.ok(/\.caregrid-auth-card-body\s*\{[^}]*padding:\s*1\.25rem/.test(shortSlice))
+    assert.equal(/\boverflow\s*:\s*hidden/i.test(css), false)
+    assert.equal(/\boverflow-x-hidden\b/i.test(loginSource), false)
+    assert.equal(/(^|\s)(max-)?height\s*:/im.test(shortSlice), false, 'Must not clamp card height')
+  })
+
+  it('shows clear demo notice before hospital counts, hides raw phone-like strings, and avoids a dead location toggle', () => {
+    const notice = 'Fictional demo · Simulated bed counts and waits'
+    for (const rel of ['../pages/GuestHospitalsPage.jsx', '../pages/UserHomePage.jsx']) {
+      const page = read(rel)
+      const noticeIdx = page.indexOf(notice)
+      const browserIdx = page.indexOf('<CityHospitalBrowser')
+      assert.ok(noticeIdx !== -1 && browserIdx !== -1 && noticeIdx < browserIdx, rel)
+    }
+
+    const browser = read('../components/CityHospitalBrowser.jsx')
+    assert.ok(browser.includes('Demo contact unavailable'))
+    assert.equal(browser.includes('hospital.emergencyPhone'), false)
+    assert.equal(browser.includes('reporting live'), false)
+    assert.ok(browser.includes('Location options active'))
+    assert.ok(browser.includes('Location request active'))
+    assert.ok(browser.includes('hasForcedLocationOpen ? ('))
+    assert.ok(browser.includes('locationToggleBtnRef'))
+    assert.ok(browser.includes('focusLocationToggleRef'))
+  })
 })
