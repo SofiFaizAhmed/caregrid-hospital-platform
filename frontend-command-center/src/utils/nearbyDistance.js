@@ -261,12 +261,26 @@ export function createInitialLocationState() {
   }
 }
 
-export function beginDeviceLocationRequest(state) {
+function resolveNextRequestSeq(state, actionRequestId) {
+  if (typeof actionRequestId === 'number' && Number.isFinite(actionRequestId)) {
+    if (actionRequestId <= state.requestSeq) {
+      return null
+    }
+    return actionRequestId
+  }
+  return state.requestSeq + 1
+}
+
+export function beginDeviceLocationRequest(state, requestId) {
+  const nextSeq = resolveNextRequestSeq(state, requestId)
+  if (nextSeq === null) {
+    return state
+  }
   return {
     ...state,
     isLocating: true,
     locationError: '',
-    requestSeq: state.requestSeq + 1,
+    requestSeq: nextSeq,
   }
 }
 
@@ -288,12 +302,17 @@ export function applyDeviceLocationError(state, { requestId, errorMessage }) {
   }
   return {
     ...state,
+    userLocation: null,
     isLocating: false,
     locationError: errorMessage,
   }
 }
 
-export function selectSampleDemoLocation(state, sampleLocation) {
+export function selectSampleDemoLocation(state, sampleLocation, requestId) {
+  const nextSeq = resolveNextRequestSeq(state, requestId)
+  if (nextSeq === null) {
+    return state
+  }
   const resolved =
     sampleLocation === undefined ? SAMPLE_DEMO_LOCATION : sampleLocation
   return {
@@ -301,43 +320,51 @@ export function selectSampleDemoLocation(state, sampleLocation) {
     userLocation: resolved,
     isLocating: false,
     locationError: '',
-    requestSeq: state.requestSeq + 1,
+    requestSeq: nextSeq,
   }
 }
 
-export function clearUserLocation(state) {
+export function clearUserLocation(state, requestId) {
+  const nextSeq = resolveNextRequestSeq(state, requestId)
+  if (nextSeq === null) {
+    return state
+  }
   return {
     ...state,
     userLocation: null,
     isLocating: false,
     locationError: '',
-    requestSeq: state.requestSeq + 1,
+    requestSeq: nextSeq,
   }
 }
 
-export function cancelPendingLocationRequest(state) {
+export function cancelPendingLocationRequest(state, requestId) {
+  const nextSeq = resolveNextRequestSeq(state, requestId)
+  if (nextSeq === null) {
+    return state
+  }
   return {
     ...state,
     isLocating: false,
     locationError: '',
-    requestSeq: state.requestSeq + 1,
+    requestSeq: nextSeq,
   }
 }
 
 export function locationReducer(state, action) {
   switch (action.type) {
     case 'BEGIN_DEVICE':
-      return beginDeviceLocationRequest(state)
+      return beginDeviceLocationRequest(state, action.requestId)
     case 'DEVICE_SUCCESS':
       return applyDeviceLocationSuccess(state, action)
     case 'DEVICE_ERROR':
       return applyDeviceLocationError(state, action)
     case 'SELECT_SAMPLE':
-      return selectSampleDemoLocation(state, action.location)
+      return selectSampleDemoLocation(state, action.location, action.requestId)
     case 'CANCEL_PENDING':
-      return cancelPendingLocationRequest(state)
+      return cancelPendingLocationRequest(state, action.requestId)
     case 'CLEAR':
-      return clearUserLocation(state)
+      return clearUserLocation(state, action.requestId)
     default:
       return state
   }

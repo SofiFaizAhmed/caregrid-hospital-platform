@@ -46,6 +46,11 @@ describe('citySuggestion local in-memory matcher & rules', () => {
       assert.equal(suggested.city.name, option.name)
       assert.ok(suggested.message.includes(option.name))
       assert.ok(suggested.message.includes(option.state))
+      assert.equal(
+        suggested.message.includes(`(${option.state})`),
+        false,
+        `Should not duplicate state label in "${suggested.message}"`
+      )
 
       // When already viewing the matched city, no prompt is shown
       const same = suggestCityFromLocation({

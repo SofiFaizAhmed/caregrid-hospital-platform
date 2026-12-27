@@ -129,6 +129,52 @@ describe('nearbyDistance pure helpers', () => {
     assert.equal(isLowAccuracyLocation(NaN), false)
   })
 
+  it('clears previous device userLocation on matching DEVICE_ERROR while ignoring stale errors', () => {
+    const req1 = beginDeviceLocationRequest(createInitialLocationState(), 1)
+    const srinagarLoc = {
+      latitude: 34.0837,
+      longitude: 74.7974,
+      accuracyMeters: 500,
+      label: 'Your current location (in-memory only)',
+      source: 'device',
+    }
+    const withSrinagar = applyDeviceLocationSuccess(req1, {
+      requestId: 1,
+      location: srinagarLoc,
+    })
+    assert.deepEqual(withSrinagar.userLocation, srinagarLoc)
+
+    // Matching failure on retry must wipe the older Srinagar reading
+    const req2 = beginDeviceLocationRequest(withSrinagar, 2)
+    const afterTimeout = applyDeviceLocationError(req2, {
+      requestId: 2,
+      errorMessage: 'Location request timed out.',
+    })
+    assert.equal(afterTimeout.userLocation, null)
+    assert.equal(afterTimeout.isLocating, false)
+    assert.equal(afterTimeout.locationError, 'Location request timed out.')
+
+    // Stale error from an earlier request must NOT wipe a newer accepted fix
+    const req3 = beginDeviceLocationRequest(afterTimeout, 3)
+    const bengaluruLoc = {
+      latitude: 12.9716,
+      longitude: 77.5946,
+      accuracyMeters: 500,
+      label: 'Your current location (in-memory only)',
+      source: 'device',
+    }
+    const withBengaluru = applyDeviceLocationSuccess(req3, {
+      requestId: 3,
+      location: bengaluruLoc,
+    })
+    const afterStaleErr = applyDeviceLocationError(withBengaluru, {
+      requestId: 2,
+      errorMessage: 'Late permission denied.',
+    })
+    assert.deepEqual(afterStaleErr.userLocation, bengaluruLoc)
+    assert.equal(afterStaleErr.locationError, '')
+  })
+
   it('ignores delayed device location success after Clear Location', () => {
     const s0 = createInitialLocationState()
     const s1 = beginDeviceLocationRequest(s0)

@@ -15,6 +15,49 @@ export const MAX_CITY_MATCH_RADIUS_KM = 60
 export const MAX_CITY_ACCURACY_METERS = 25_000
 export const MIN_BOUNDARY_GAP_KM = 15
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export function formatSuggestedCityLabel(city) {
+  const name = typeof city?.name === 'string' ? city.name.trim() : ''
+  const state = typeof city?.state === 'string' ? city.state.trim() : ''
+  if (!state) {
+    return name
+  }
+  const statePattern = new RegExp(`(^|[\\s,(])${escapeRegExp(state)}($|[\\s,)])`, 'i')
+  if (statePattern.test(name)) {
+    return name
+  }
+  return `${name} (${state})`
+}
+
+export function getCitySuggestionDismissLabel(selectedCity) {
+  return typeof selectedCity === 'string' && selectedCity.trim()
+    ? 'Keep Current City'
+    : 'Choose manually'
+}
+
+export function shouldShowLocationBadge({
+  userLocation,
+  feedStatus,
+  visibleHospitalCount,
+} = {}) {
+  if (!userLocation) {
+    return false
+  }
+  if (userLocation.source === 'sample') {
+    return true
+  }
+  return (
+    feedStatus !== 'idle' &&
+    feedStatus !== 'loading' &&
+    feedStatus !== 'offline' &&
+    feedStatus !== 'ambiguous' &&
+    visibleHospitalCount > 0
+  )
+}
+
 /**
  * Match coordinates strictly in browser memory against supported canonical cities
  * returned by the backend (`cityOptions`). Never defaults to New Delhi.
@@ -123,8 +166,8 @@ export function suggestCityFromLocation({
   return {
     status: 'suggested',
     city: closest,
-    message: `Your browser location looks closest to ${closest.name}${
-      closest.state ? ` (${closest.state})` : ''
-    }. Switch to this city?`,
+    message: `Your browser location looks closest to ${formatSuggestedCityLabel(
+      closest
+    )}. Switch to this city?`,
   }
 }
