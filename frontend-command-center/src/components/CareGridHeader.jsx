@@ -44,7 +44,7 @@ function CareGridHeader({
     <>
       <header className="bg-white border-bottom shadow-sm">
         <nav
-          className="navbar container px-3 py-2"
+          className="navbar container caregrid-public-container px-3 py-2"
           aria-label="CareGrid navigation"
         >
           <div className="d-flex flex-wrap align-items-center justify-content-between w-100 gap-2">
@@ -65,7 +65,7 @@ function CareGridHeader({
                   <button
                     id={HEADER_TRACK_OPD_BUTTON_ID}
                     type="button"
-                    className="btn btn-sm fw-semibold text-nowrap px-2 caregrid-nav-quiet"
+                    className="btn btn-sm fw-semibold text-nowrap px-2 caregrid-nav-quiet caregrid-header-btn"
                     onClick={onTrackOpdClick}
                   >
                     Track OPD
@@ -74,7 +74,7 @@ function CareGridHeader({
                   <Link
                     id={HEADER_TRACK_OPD_BUTTON_ID}
                     to={`/hospitals${OPD_TRACKER_HASH}`}
-                    className="btn btn-sm fw-semibold text-nowrap px-2 caregrid-nav-quiet"
+                    className="btn btn-sm fw-semibold text-nowrap px-2 caregrid-nav-quiet caregrid-header-btn"
                   >
                     Track OPD
                   </Link>
@@ -82,7 +82,7 @@ function CareGridHeader({
 
               <button
                 type="button"
-                className="btn btn-sm btn-outline-danger fw-semibold text-nowrap px-2 px-sm-3"
+                className="btn btn-sm btn-outline-danger fw-semibold text-nowrap px-2 px-sm-3 caregrid-header-btn"
                 onClick={() => setShowAmbulanceModal(true)}
               >
                 Ambulance (Demo)
@@ -116,7 +116,7 @@ function CareGridHeader({
             {!isAuthenticated && showGuestAuthLinks && (
               <Link
                 to="/login"
-                className="btn btn-sm btn-primary fw-semibold text-nowrap px-3 order-2 order-sm-3"
+                className="btn btn-sm btn-primary fw-semibold text-nowrap px-3 order-2 order-sm-3 caregrid-header-btn"
               >
                 Sign in
               </Link>
@@ -125,7 +125,7 @@ function CareGridHeader({
             {isAuthenticated && (
               <button
                 type="button"
-                className="btn btn-sm btn-outline-secondary fw-semibold text-nowrap px-2 px-sm-3 order-2 order-sm-3"
+                className="btn btn-sm btn-outline-secondary fw-semibold text-nowrap px-2 px-sm-3 order-2 order-sm-3 caregrid-header-btn"
                 onClick={handleSignOut}
               >
                 Sign Out

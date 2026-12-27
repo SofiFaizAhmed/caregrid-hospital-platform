@@ -71,17 +71,19 @@ function GuestHospitalsPage() {
   }
 
   return (
-    <div className="d-flex flex-column min-vh-100">
+    <div className="d-flex flex-column min-vh-100 caregrid-public-page">
       <CareGridHeader
         showGuestAuthLinks
         showTrackOpd
         onTrackOpdClick={handleOpenTracker}
       />
 
-      <main className="container px-3 py-3 py-md-4 flex-grow-1">
-        <div className="mb-2">
-          <h1 className="h4 fw-bold caregrid-navy mb-1">Find a hospital</h1>
-          <p className="text-secondary small mb-0">
+      <main className="container caregrid-public-container px-3 py-3 py-md-4 flex-grow-1">
+        <div className="mb-2 mb-md-3">
+          <h1 className="h4 fw-bold caregrid-navy mb-1 caregrid-page-title">
+            Find a hospital
+          </h1>
+          <p className="text-secondary small mb-0 caregrid-lead-copy">
             Live fictional bed availability by city. No account required.
           </p>
         </div>
@@ -94,7 +96,7 @@ function GuestHospitalsPage() {
       </main>
 
       <footer className="bg-white border-top py-3 mt-auto">
-        <div className="container px-3 d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
+        <div className="container caregrid-public-container px-3 d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
           <span>CareGrid Public Directory</span>
           <span>Fictional simulation data · Confirm directly with hospitals</span>
         </div>

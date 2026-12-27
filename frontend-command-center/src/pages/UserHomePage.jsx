@@ -61,15 +61,18 @@ function UserHomePage() {
   }
 
   return (
-    <div className="d-flex flex-column min-vh-100">
+    <div className="d-flex flex-column min-vh-100 caregrid-public-page">
       <CareGridHeader showTrackOpd onTrackOpdClick={handleOpenTracker} />
 
-      <main className="container px-3 py-3 py-md-4 flex-grow-1">
-        <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
-          <h1 id="public-home-heading" className="h4 fw-bold caregrid-navy mb-0">
+      <main className="container caregrid-public-container px-3 py-3 py-md-4 flex-grow-1">
+        <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2 mb-md-3">
+          <h1
+            id="public-home-heading"
+            className="h4 fw-bold caregrid-navy mb-0 caregrid-page-title"
+          >
             Find a hospital
           </h1>
-          <p className="text-secondary small mb-0 text-break">
+          <p className="text-secondary small mb-0 text-break caregrid-lead-copy">
             Hi, <strong className="caregrid-navy">{displayName}</strong>
             {' · '}Saved city:{' '}
             <strong className="caregrid-navy">{savedCity || 'Not set'}</strong>
@@ -87,7 +90,7 @@ function UserHomePage() {
       </main>
 
       <footer className="bg-white border-top py-3 mt-auto">
-        <div className="container px-3 d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
+        <div className="container caregrid-public-container px-3 d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
           <span>CareGrid Public Account</span>
           <span>Fictional simulation data · No medical records stored</span>
         </div>

@@ -565,11 +565,11 @@ function LoginPage() {
     <div className="min-vh-100 d-flex flex-column">
       <CareGridHeader showTrackOpd />
 
-      <main className="flex-grow-1 d-flex flex-column justify-content-center align-items-center px-3 py-3 py-md-4">
-        <div className="card shadow-sm bg-white p-3 p-sm-4 caregrid-auth-card">
+      <main className="flex-grow-1 d-flex flex-column justify-content-center align-items-center px-3 py-3 py-md-5">
+        <div className="card shadow-sm bg-white p-3 p-sm-4 p-md-5 caregrid-auth-card">
           {/* Three Portal Tabs */}
           <div
-            className="row g-2 mb-3"
+            className="row g-2 mb-3 mb-md-4"
             role="tablist"
             aria-label="Choose CareGrid portal"
           >
@@ -608,11 +608,11 @@ function LoginPage() {
             role="tabpanel"
             aria-labelledby={`portal-tab-${activePortal}`}
           >
-            <div className="mb-3">
-              <h1 className="h4 fw-bold caregrid-navy mb-1">
+            <div className="mb-3 mb-md-4">
+              <h1 className="h4 fw-bold caregrid-navy mb-1 caregrid-auth-heading">
                 {portalMeta.heading}
               </h1>
-              <p className="text-secondary small mb-0">
+              <p className="text-secondary small mb-0 caregrid-auth-copy">
                 {portalMeta.description}
               </p>
             </div>
@@ -690,15 +690,15 @@ function LoginPage() {
                   </button>
                 </form>
 
-                <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3">
+                <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3 caregrid-auth-hint">
                   <button
                     type="button"
-                    className="btn btn-link btn-sm p-0 fw-semibold text-decoration-none caregrid-teal-link"
+                    className="btn btn-link btn-sm p-0 fw-semibold text-decoration-none caregrid-teal-link caregrid-auth-hint"
                     onClick={() => handleSelectMode(portalMeta.secondaryMode)}
                   >
                     {portalMeta.secondaryToggleLabel}
                   </button>
-                  <span className="text-secondary small">
+                  <span className="text-secondary small caregrid-auth-hint">
                     Workspace follows your account
                   </span>
                 </div>
@@ -1094,7 +1094,7 @@ function LoginPage() {
 
             {/* Direct No-Login Guest Actions (User portal) */}
             {activePortal === 'user' && (
-              <div className="mt-3 pt-3 border-top d-flex flex-wrap align-items-center justify-content-between gap-2 small">
+              <div className="mt-3 mt-md-4 pt-3 border-top d-flex flex-wrap align-items-center justify-content-between gap-2 small caregrid-auth-hint">
                 <span className="text-secondary">Continue as guest:</span>
                 <div className="d-flex flex-wrap gap-3">
                   <Link
@@ -1115,7 +1115,7 @@ function LoginPage() {
           </div>
 
           <div
-            className="alert alert-warning mt-3 mb-0 py-2 px-3 small"
+            className="alert alert-warning mt-3 mt-md-4 mb-0 py-2 px-3 small caregrid-auth-demo-note"
             role="note"
           >
             <strong className="caregrid-navy">Fictional demo data only.</strong>{' '}

@@ -20,6 +20,10 @@ body {
   color: var(--cg-navy);
 }
 
+.caregrid-public-container {
+  max-width: 78rem;
+}
+
 .caregrid-header-logo {
   height: 26px;
   width: auto;
@@ -92,7 +96,7 @@ body {
 
 @media (min-width: 576px) {
   .caregrid-header-logo {
-    height: 30px;
+    height: 28px;
   }
 
   .caregrid-header-secondary {
@@ -101,9 +105,74 @@ body {
 }
 
 @media (min-width: 768px) {
+  .caregrid-header-logo {
+    height: 34px;
+  }
+
+  .caregrid-header-btn {
+    font-size: 0.9375rem;
+    padding: 0.42rem 0.9rem;
+  }
+
+  .caregrid-auth-card {
+    max-width: 34rem;
+  }
+
+  .caregrid-auth-card .caregrid-auth-heading {
+    font-size: 1.75rem;
+  }
+
+  .caregrid-auth-card .caregrid-auth-copy,
+  .caregrid-auth-card .form-label,
+  .caregrid-auth-card .form-control,
+  .caregrid-auth-card .input-group .btn,
+  .caregrid-auth-card .caregrid-portal-tab,
+  .caregrid-auth-card .btn-primary,
+  .caregrid-auth-card .caregrid-auth-hint,
+  .caregrid-auth-card .caregrid-auth-demo-note,
+  .caregrid-auth-card .form-text {
+    font-size: 1rem;
+  }
+
+  .caregrid-auth-card .form-label {
+    color: var(--cg-navy) !important;
+  }
+
+  .caregrid-auth-card .form-control,
+  .caregrid-auth-card .input-group .btn,
+  .caregrid-auth-card button[type='submit'] {
+    min-height: 48px;
+  }
+
+  .caregrid-auth-card .caregrid-portal-tab {
+    min-height: 46px;
+  }
+
+  .caregrid-public-page .caregrid-page-title {
+    font-size: 1.625rem;
+  }
+
+  .caregrid-public-page .caregrid-lead-copy,
+  .caregrid-public-page .form-label,
+  .caregrid-public-page .form-control,
+  .caregrid-public-page .form-select {
+    font-size: 1rem;
+  }
+
+  .caregrid-public-page .form-select,
+  .caregrid-public-page .form-control {
+    min-height: 46px;
+  }
+
   .caregrid-bed-grid {
-    width: 18rem;
+    width: 20rem;
     flex-shrink: 0;
+  }
+}
+
+@media (min-width: 1200px) {
+  .caregrid-bed-grid {
+    width: 23rem;
   }
 }
 

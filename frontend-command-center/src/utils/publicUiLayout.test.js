@@ -78,4 +78,31 @@ describe('public UI simplification layout invariants', () => {
     const signupPage = read('../pages/SignupPage.jsx')
     assert.ok(signupPage.includes('/login?portal=user&mode=signup'))
   })
+
+  it('scales desktop typography and auth card cleanly without CSS zoom or transform scale', () => {
+    const css = read('../index.css')
+    assert.equal(/\bzoom\s*:/i.test(css), false, 'Must not use artificial CSS zoom')
+    assert.equal(
+      /transform\s*:\s*scale/i.test(css),
+      false,
+      'Must not use artificial transform: scale(...)'
+    )
+
+    const desktopMediaStart = css.indexOf('@media (min-width: 768px)')
+    assert.ok(desktopMediaStart !== -1, 'Expected @media (min-width: 768px) block')
+    const desktopSlice = css.slice(desktopMediaStart)
+
+    const maxWidthMatch = desktopSlice.match(
+      /\.caregrid-auth-card\s*\{[^}]*max-width\s*:\s*([0-9.]+)(rem|px)/
+    )
+    assert.ok(maxWidthMatch, 'Expected desktop .caregrid-auth-card max-width')
+    const numeric = Number(maxWidthMatch[1])
+    const px = maxWidthMatch[2] === 'rem' ? numeric * 16 : numeric
+    assert.ok(px >= 520 && px <= 560, `Expected 520–560px desktop auth card, got ${px}px`)
+
+    assert.ok(/\.caregrid-header-logo\s*\{[^}]*height:\s*3[234]px/.test(desktopSlice))
+    assert.ok(/\.caregrid-header-logo\s*\{[^}]*height:\s*26px/.test(css.slice(0, desktopMediaStart)))
+    assert.ok(/min-height:\s*4[678]px/.test(desktopSlice))
+    assert.ok(/font-size:\s*1rem/.test(desktopSlice))
+  })
 })
