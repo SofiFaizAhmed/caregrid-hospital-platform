@@ -3,10 +3,18 @@ import { useDispatch, useSelector } from 'react-redux'
 import { Link, useNavigate } from 'react-router-dom'
 import { logout } from '../store/authSlice.js'
 import { formatRoleLabel } from '../utils/healthcareLabels.js'
+import {
+  HEADER_TRACK_OPD_BUTTON_ID,
+  OPD_TRACKER_HASH,
+} from '../utils/opdTrackerToggle.js'
 import { getDefaultRouteForRole, PUBLIC_ROLE } from '../utils/roleRouting.js'
 import AmbulanceDemoModal from './AmbulanceDemoModal.jsx'
 
-function CareGridHeader({ showGuestAuthLinks = false }) {
+function CareGridHeader({
+  showGuestAuthLinks = false,
+  showTrackOpd = false,
+  onTrackOpdClick = null,
+}) {
   const dispatch = useDispatch()
   const navigate = useNavigate()
   const { accessToken, user } = useSelector((state) => state.auth)
@@ -20,9 +28,7 @@ function CareGridHeader({ showGuestAuthLinks = false }) {
     : '/login'
 
   const scopeLabel = isPublicUser
-    ? user?.savedCity
-      ? `City: ${user.savedCity}`
-      : 'No saved city'
+    ? ''
     : user?.hospitalCode
       ? user.hospitalCode
       : isCityAuthority
@@ -38,85 +44,93 @@ function CareGridHeader({ showGuestAuthLinks = false }) {
     <>
       <header className="bg-white border-bottom shadow-sm">
         <nav
-          className="navbar container py-3"
+          className="navbar container px-3 py-2"
           aria-label="CareGrid navigation"
         >
           <div className="d-flex flex-wrap align-items-center justify-content-between w-100 gap-2">
             <Link
               to={homeTarget}
-              className="navbar-brand d-flex align-items-center gap-2 m-0 text-decoration-none"
+              className="navbar-brand d-inline-flex align-items-center m-0 p-0 text-decoration-none order-1"
             >
               <img
                 src="/brand/caregrid.svg"
                 alt="CareGrid"
-                height="34"
-                className="d-none d-sm-inline-block"
-              />
-              <img
-                src="/brand/caregrid-icon.svg"
-                alt="CareGrid"
-                width="32"
-                height="32"
-                className="d-inline-block d-sm-none"
+                className="caregrid-header-logo"
               />
             </Link>
 
-            <div className="d-flex flex-wrap align-items-center gap-2">
+            <div className="d-flex flex-wrap align-items-center justify-content-between justify-content-sm-end gap-2 order-3 order-sm-2 caregrid-header-secondary">
+              {showTrackOpd &&
+                (typeof onTrackOpdClick === 'function' ? (
+                  <button
+                    id={HEADER_TRACK_OPD_BUTTON_ID}
+                    type="button"
+                    className="btn btn-sm fw-semibold text-nowrap px-2 caregrid-nav-quiet"
+                    onClick={onTrackOpdClick}
+                  >
+                    Track OPD
+                  </button>
+                ) : (
+                  <Link
+                    id={HEADER_TRACK_OPD_BUTTON_ID}
+                    to={`/hospitals${OPD_TRACKER_HASH}`}
+                    className="btn btn-sm fw-semibold text-nowrap px-2 caregrid-nav-quiet"
+                  >
+                    Track OPD
+                  </Link>
+                ))}
+
               <button
                 type="button"
-                className="btn btn-sm btn-outline-danger fw-semibold"
+                className="btn btn-sm btn-outline-danger fw-semibold text-nowrap px-2 px-sm-3"
                 onClick={() => setShowAmbulanceModal(true)}
               >
-                Call ambulance · Demo
+                Ambulance (Demo)
               </button>
 
-              {!isAuthenticated && showGuestAuthLinks && (
-                <>
-                  <Link
-                    to="/login"
-                    className="btn btn-sm btn-outline-primary fw-semibold"
-                  >
-                    Sign in
-                  </Link>
-                  <Link
-                    to="/signup"
-                    className="btn btn-sm btn-primary fw-semibold"
-                  >
-                    Create account
-                  </Link>
-                </>
-              )}
-
               {isAuthenticated && (
-                <>
-                  <div className="d-flex flex-wrap align-items-center gap-2 px-3 py-1 rounded-pill bg-light border small">
-                    <span className="fw-semibold text-dark">
-                      {user?.username}
-                    </span>
-                    <span
-                      className={`badge rounded-pill ${
-                        isPublicUser
-                          ? 'bg-success-subtle text-success-emphasis border border-success-subtle'
-                          : isCityAuthority
-                            ? 'bg-primary-subtle text-primary-emphasis border border-primary-subtle'
-                            : 'bg-info-subtle text-info-emphasis border border-info-subtle'
-                      }`}
-                    >
-                      {formatRoleLabel(user?.role)}
-                    </span>
-                    <span className="text-secondary">{scopeLabel}</span>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline-secondary fw-semibold"
-                    onClick={handleSignOut}
+                <div className="d-flex align-items-center gap-2 px-2 py-1 rounded-pill bg-light border small">
+                  <span className="fw-semibold caregrid-navy">
+                    {user?.username}
+                  </span>
+                  <span
+                    className={`badge rounded-pill ${
+                      isPublicUser
+                        ? 'bg-success-subtle text-success-emphasis border border-success-subtle'
+                        : isCityAuthority
+                          ? 'bg-primary-subtle text-primary-emphasis border border-primary-subtle'
+                          : 'bg-info-subtle text-info-emphasis border border-info-subtle'
+                    }`}
                   >
-                    Sign Out
-                  </button>
-                </>
+                    {formatRoleLabel(user?.role)}
+                  </span>
+                  {scopeLabel && (
+                    <span className="text-secondary d-none d-sm-inline">
+                      {scopeLabel}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
+
+            {!isAuthenticated && showGuestAuthLinks && (
+              <Link
+                to="/login"
+                className="btn btn-sm btn-primary fw-semibold text-nowrap px-3 order-2 order-sm-3"
+              >
+                Sign in
+              </Link>
+            )}
+
+            {isAuthenticated && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary fw-semibold text-nowrap px-2 px-sm-3 order-2 order-sm-3"
+                onClick={handleSignOut}
+              >
+                Sign Out
+              </button>
+            )}
           </div>
         </nav>
       </header>

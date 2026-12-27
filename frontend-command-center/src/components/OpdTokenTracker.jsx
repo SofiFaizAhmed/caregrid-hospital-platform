@@ -20,7 +20,7 @@ import {
 
 const DEMO_SAMPLE_CODE = 'CG-9Z3C-7M4K'
 
-function OpdTokenTracker() {
+function OpdTokenTracker({ onClose = null }) {
   // Strictly in-memory React state — never stored in browser storage, Redux, or URLs.
   const [inputCode, setInputCode] = useState('')
   const [inputError, setInputError] = useState('')
@@ -273,62 +273,67 @@ function OpdTokenTracker() {
   })
 
   return (
-    <section className="mb-4" aria-labelledby="opd-tracker-heading">
+    <section className="mb-3" aria-labelledby="opd-tracker-heading">
       <div className="card border-0 shadow-sm p-3 p-md-4">
-        <div className="mb-3">
-          <h2 id="opd-tracker-heading" className="h5 fw-bold text-dark mb-1">
+        <div className="d-flex align-items-center justify-content-between gap-2 mb-3">
+          <h2
+            id="opd-tracker-heading"
+            tabIndex={-1}
+            className="h5 fw-bold caregrid-navy mb-0"
+          >
             Track Your OPD Token
           </h2>
-          <p className="text-secondary small mb-0">
-            Use the private code on your receipt, formatted CG-XXXX-XXXX. Codes
-            stay in browser memory only and no personal details are shown.
-          </p>
+          {onClose && (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary fw-semibold flex-shrink-0"
+              onClick={onClose}
+            >
+              Close
+            </button>
+          )}
         </div>
 
         <form onSubmit={handleSubmit} noValidate>
-          <div className="row g-2 align-items-end">
-            <div className="col-12 col-sm-8 col-md-6 col-lg-5">
-              <label
-                htmlFor="opd-tracking-code-input"
-                className="form-label small fw-semibold text-dark mb-1"
-              >
-                OPD Tracking Code
-              </label>
-              <input
-                id="opd-tracking-code-input"
-                type="text"
-                className="form-control"
-                placeholder="CG-XXXX-XXXX"
-                autoComplete="off"
-                spellCheck="false"
-                value={inputCode}
-                onChange={handleInputChange}
-                aria-invalid={Boolean(inputError)}
-                aria-describedby="opd-tracking-code-help"
-              />
-              <div id="opd-tracking-code-help" className="form-text small mb-0">
-                Use the private code on your receipt, formatted CG-XXXX-XXXX.
-              </div>
-            </div>
-
-            <div className="col-12 col-sm-4 col-md-auto d-flex gap-2">
+          <label
+            htmlFor="opd-tracking-code-input"
+            className="form-label small fw-semibold caregrid-navy mb-1"
+          >
+            OPD Tracking Code
+          </label>
+          <div className="d-flex flex-column flex-sm-row align-items-stretch gap-2">
+            <input
+              id="opd-tracking-code-input"
+              type="text"
+              className="form-control flex-grow-1"
+              placeholder="CG-XXXX-XXXX"
+              autoComplete="off"
+              spellCheck="false"
+              value={inputCode}
+              onChange={handleInputChange}
+              aria-invalid={Boolean(inputError)}
+              aria-describedby="opd-tracking-code-help"
+            />
+            <button
+              type="submit"
+              className="btn btn-primary fw-semibold text-nowrap px-4 flex-shrink-0"
+              disabled={isLoading}
+            >
+              {isLoading ? 'Checking...' : 'Track Token'}
+            </button>
+            {showClear && (
               <button
-                type="submit"
-                className="btn btn-primary fw-semibold flex-grow-1 flex-md-grow-0 px-4"
-                disabled={isLoading}
+                type="button"
+                className="btn btn-outline-secondary text-nowrap flex-shrink-0"
+                onClick={handleClear}
               >
-                {isLoading ? 'Checking...' : 'Track Token'}
+                Clear
               </button>
-              {showClear && (
-                <button
-                  type="button"
-                  className="btn btn-outline-secondary"
-                  onClick={handleClear}
-                >
-                  Clear
-                </button>
-              )}
-            </div>
+            )}
+          </div>
+          <div id="opd-tracking-code-help" className="form-text small mt-1 mb-0">
+            Enter the private code on your receipt (CG-XXXX-XXXX). Codes stay in
+            browser memory only and no personal details are shown.
           </div>
         </form>
 

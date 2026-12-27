@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useDispatch, useSelector, useStore } from 'react-redux'
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import CareGridHeader from '../components/CareGridHeader.jsx'
-import CareNetworkIllustration from '../components/CareNetworkIllustration.jsx'
 import PasswordField from '../components/PasswordField.jsx'
 import {
   ApiError,
@@ -564,218 +563,147 @@ function LoginPage() {
 
   return (
     <div className="min-vh-100 d-flex flex-column">
-      <CareGridHeader />
+      <CareGridHeader showTrackOpd />
 
-      <main className="flex-grow-1 d-flex flex-column justify-content-center align-items-center px-3 py-3 py-lg-5">
-        <div className="card border-0 shadow-sm overflow-hidden caregrid-auth-shell">
-          <div className="row g-0">
-            {/* Left Healthcare Identity Column (appears below form on mobile) */}
-            <div className="col-12 col-lg-5 order-2 order-lg-1 caregrid-hero-panel p-4 p-lg-5 d-flex flex-column justify-content-between gap-4">
-              <div>
-                <div className="bg-white rounded-3 d-inline-flex align-items-center px-3 py-2 shadow-sm mb-3">
-                  <img
-                    src="/brand/caregrid.svg"
-                    alt="CareGrid"
-                    height="30"
-                  />
+      <main className="flex-grow-1 d-flex flex-column justify-content-center align-items-center px-3 py-3 py-md-4">
+        <div className="card shadow-sm bg-white p-3 p-sm-4 caregrid-auth-card">
+          {/* Three Portal Tabs */}
+          <div
+            className="row g-2 mb-3"
+            role="tablist"
+            aria-label="Choose CareGrid portal"
+          >
+            {PORTAL_IDS.map((portalId) => {
+              const meta = getPortalMeta(portalId)
+              const selected = activePortal === portalId
+              return (
+                <div key={portalId} className="col-4">
+                  <button
+                    ref={(element) => {
+                      tabRefs.current[portalId] = element
+                    }}
+                    type="button"
+                    role="tab"
+                    id={`portal-tab-${portalId}`}
+                    aria-selected={selected}
+                    aria-controls={`portal-panel-${portalId}`}
+                    tabIndex={selected ? 0 : -1}
+                    className={`btn w-100 py-2 px-2 fw-semibold small caregrid-portal-tab ${
+                      selected ? 'active' : ''
+                    }`}
+                    onClick={() => handleSelectPortal(portalId)}
+                    onKeyDown={(event) =>
+                      handlePortalTabKeyDown(event, portalId)
+                    }
+                  >
+                    {meta.label}
+                  </button>
                 </div>
-                <h1 className="h3 fw-bold mb-2">
-                  Real-Time Hospital Capacity &amp; OPD Access
-                </h1>
-                <p className="small mb-0 text-white-50">
-                  A unified portal for public visitors, hospital care teams,
-                  administrators, and city health authorities.
-                </p>
-              </div>
+              )
+            })}
+          </div>
 
-              <div className="my-1">
-                <CareNetworkIllustration />
-              </div>
-
-              <div className="rounded-3 p-3 small" style={{ backgroundColor: 'rgba(255, 255, 255, 0.12)' }}>
-                <strong className="d-block text-white mb-1">
-                  Fictional Demonstration Data
-                </strong>
-                <span className="text-white-50">
-                  CareGrid displays fictional demonstration hospital data and is
-                  not for real medical emergencies or clinical decisions.
-                </span>
-              </div>
+          <div
+            id={`portal-panel-${activePortal}`}
+            role="tabpanel"
+            aria-labelledby={`portal-tab-${activePortal}`}
+          >
+            <div className="mb-3">
+              <h1 className="h4 fw-bold caregrid-navy mb-1">
+                {portalMeta.heading}
+              </h1>
+              <p className="text-secondary small mb-0">
+                {portalMeta.description}
+              </p>
             </div>
 
-            {/* Right Interactive Portal Column (appears first on mobile) */}
-            <div className="col-12 col-lg-7 order-1 order-lg-2 bg-white p-4 p-sm-5 d-flex flex-column justify-content-center">
-              {/* Mobile-first compact logo & demo notice */}
-              <div className="d-lg-none mb-3 pb-3 border-bottom d-flex flex-wrap align-items-center justify-content-between gap-2">
-                <img src="/brand/caregrid.svg" alt="CareGrid" height="28" />
-                <span className="badge rounded-pill bg-warning-subtle text-warning-emphasis border border-warning-subtle">
-                  Fictional Demo Data
-                </span>
-              </div>
-
-              {/* Three Portal Tabs */}
-              <div
-                className="row g-2 mb-4"
-                role="tablist"
-                aria-label="Choose CareGrid portal"
-              >
-                {PORTAL_IDS.map((portalId) => {
-                  const meta = getPortalMeta(portalId)
-                  const selected = activePortal === portalId
-                  return (
-                    <div key={portalId} className="col-4">
-                      <button
-                        ref={(element) => {
-                          tabRefs.current[portalId] = element
-                        }}
-                        type="button"
-                        role="tab"
-                        id={`portal-tab-${portalId}`}
-                        aria-selected={selected}
-                        aria-controls={`portal-panel-${portalId}`}
-                        tabIndex={selected ? 0 : -1}
-                        className={`btn w-100 py-2 px-2 fw-semibold small caregrid-portal-tab ${
-                          selected ? 'active' : ''
-                        }`}
-                        onClick={() => handleSelectPortal(portalId)}
-                        onKeyDown={(event) =>
-                          handlePortalTabKeyDown(event, portalId)
-                        }
-                      >
-                        {meta.label}
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
-
-              <div
-                id={`portal-panel-${activePortal}`}
-                role="tabpanel"
-                aria-labelledby={`portal-tab-${activePortal}`}
-              >
-                <div className="mb-3">
-                  <span className={`badge rounded-pill mb-2 ${portalMeta.badgeClass}`}>
-                    {portalMeta.badge}
-                  </span>
-                  <h2 className="h4 fw-bold text-dark mb-1">
-                    {portalMeta.heading}
-                  </h2>
-                  <p className="text-secondary small mb-0">
-                    {portalMeta.description}
-                  </p>
-                </div>
-
-                {/* Secondary mode toggle (Sign In / Create Account or Invitation Info) */}
-                <div
-                  className="btn-group w-100 mb-3"
-                  role="group"
-                  aria-label={`${portalMeta.label} portal options`}
-                >
-                  <button
-                    type="button"
-                    className={`btn btn-sm fw-semibold ${
-                      activeMode === 'signin'
-                        ? 'btn-primary'
-                        : 'btn-outline-primary'
-                    }`}
-                    aria-pressed={activeMode === 'signin'}
-                    onClick={() => handleSelectMode('signin')}
+            {/* SIGN IN MODE (shared sign-in for all 3 portals) */}
+            {activeMode === 'signin' && (
+              <>
+                {loginAlertMessage && (
+                  <div
+                    className={`alert ${
+                      isInfoNotice
+                        ? 'alert-info'
+                        : errorType === 'network' ||
+                            errorType === 'expired' ||
+                            errorType === 'locked'
+                          ? 'alert-warning'
+                          : 'alert-danger'
+                    } py-2 px-3 small`}
+                    role={isInfoNotice ? 'status' : 'alert'}
                   >
-                    Sign In
+                    <strong className="d-block">{loginAlertTitle}</strong>
+                    <span>{loginAlertMessage}</span>
+                  </div>
+                )}
+
+                <form onSubmit={handleSignInSubmit} noValidate>
+                  <div className="mb-3">
+                    <label
+                      htmlFor="login-username"
+                      className="form-label fw-medium small caregrid-navy mb-1"
+                    >
+                      Username
+                    </label>
+                    <input
+                      id="login-username"
+                      name="username"
+                      type="text"
+                      className="form-control"
+                      autoComplete="username"
+                      value={loginUsername}
+                      onChange={updateFormField('loginUsername', {
+                        clearLoginErrors: true,
+                      })}
+                      disabled={isLoading}
+                      required
+                    />
+                  </div>
+
+                  <PasswordField
+                    key={`${activeContextKey}-${resetSeq}-login-password`}
+                    id="login-password"
+                    name="password"
+                    label="Password"
+                    autoComplete="current-password"
+                    value={loginPassword}
+                    onChange={updateFormField('loginPassword', {
+                      clearLoginErrors: true,
+                    })}
+                    disabled={isLoading}
+                    required
+                  />
+
+                  <button
+                    type="submit"
+                    className="btn btn-primary w-100 fw-semibold d-flex align-items-center justify-content-center gap-2 mt-2"
+                    disabled={isLoading}
+                  >
+                    {isLoading && (
+                      <span
+                        className="spinner-border spinner-border-sm"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{isLoading ? 'Signing in...' : 'Sign In'}</span>
                   </button>
+                </form>
+
+                <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3">
                   <button
                     type="button"
-                    className={`btn btn-sm fw-semibold ${
-                      activeMode === portalMeta.secondaryMode
-                        ? 'btn-primary'
-                        : 'btn-outline-primary'
-                    }`}
-                    aria-pressed={activeMode === portalMeta.secondaryMode}
+                    className="btn btn-link btn-sm p-0 fw-semibold text-decoration-none caregrid-teal-link"
                     onClick={() => handleSelectMode(portalMeta.secondaryMode)}
                   >
                     {portalMeta.secondaryToggleLabel}
                   </button>
+                  <span className="text-secondary small">
+                    Workspace follows your account
+                  </span>
                 </div>
-
-                {/* SIGN IN MODE (shared sign-in for all 3 portals) */}
-                {activeMode === 'signin' && (
-                  <>
-                    {loginAlertMessage && (
-                      <div
-                        className={`alert ${
-                          isInfoNotice
-                            ? 'alert-info'
-                            : errorType === 'network' ||
-                                errorType === 'expired' ||
-                                errorType === 'locked'
-                              ? 'alert-warning'
-                              : 'alert-danger'
-                        } py-2 px-3 small`}
-                        role={isInfoNotice ? 'status' : 'alert'}
-                      >
-                        <strong className="d-block">{loginAlertTitle}</strong>
-                        <span>{loginAlertMessage}</span>
-                      </div>
-                    )}
-
-                    <form onSubmit={handleSignInSubmit} noValidate>
-                      <div className="mb-3">
-                        <label
-                          htmlFor="login-username"
-                          className="form-label fw-medium small text-dark mb-1"
-                        >
-                          Username
-                        </label>
-                        <input
-                          id="login-username"
-                          name="username"
-                          type="text"
-                          className="form-control"
-                          autoComplete="username"
-                          value={loginUsername}
-                          onChange={updateFormField('loginUsername', {
-                            clearLoginErrors: true,
-                          })}
-                          disabled={isLoading}
-                          required
-                        />
-                      </div>
-
-                      <PasswordField
-                        key={`${activeContextKey}-${resetSeq}-login-password`}
-                        id="login-password"
-                        name="password"
-                        label="Password"
-                        autoComplete="current-password"
-                        value={loginPassword}
-                        onChange={updateFormField('loginPassword', {
-                          clearLoginErrors: true,
-                        })}
-                        disabled={isLoading}
-                        required
-                      />
-
-                      <button
-                        type="submit"
-                        className="btn btn-primary w-100 fw-semibold d-flex align-items-center justify-content-center gap-2 mt-2"
-                        disabled={isLoading}
-                      >
-                        {isLoading && (
-                          <span
-                            className="spinner-border spinner-border-sm"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span>{isLoading ? 'Signing in...' : 'Sign In'}</span>
-                      </button>
-                    </form>
-
-                    <p className="text-secondary small mt-2 mb-0">
-                      Your account determines your workspace after you sign in.
-                    </p>
-                  </>
-                )}
+              </>
+            )}
 
                 {/* USER -> CREATE ACCOUNT MODE */}
                 {activePortal === 'user' && activeMode === 'signup' && (
@@ -922,10 +850,18 @@ function LoginPage() {
                       </button>
                     </form>
 
-                    <p className="text-secondary small mt-2 mb-0">
-                      Public accounts are for finding hospitals and tracking OPD
-                      tokens. No email or medical records are needed.
-                    </p>
+                    <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3">
+                      <button
+                        type="button"
+                        className="btn btn-link btn-sm p-0 fw-semibold text-decoration-none caregrid-teal-link"
+                        onClick={() => handleSelectMode('signin')}
+                      >
+                        Back to Sign In
+                      </button>
+                      <span className="text-secondary small">
+                        No email or medical records needed
+                      </span>
+                    </div>
                   </>
                 )}
 
@@ -1141,44 +1077,52 @@ function LoginPage() {
                         </form>
                       )}
 
-                      <p className="text-secondary small mt-2 mb-0">
-                        Your assigned role and hospital are determined solely by
-                        your invitation.
-                      </p>
+                      <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3">
+                        <button
+                          type="button"
+                          className="btn btn-link btn-sm p-0 fw-semibold text-decoration-none caregrid-teal-link"
+                          onClick={() => handleSelectMode('signin')}
+                        >
+                          Back to Sign In
+                        </button>
+                        <span className="text-secondary small">
+                          Role set by invitation
+                        </span>
+                      </div>
                     </div>
                   )}
 
-                {/* Direct No-Login Guest Actions (User portal) */}
-                {activePortal === 'user' && (
-                  <div className="mt-4 pt-3 border-top">
-                    <p className="small fw-semibold text-dark mb-2">
-                      Continue without signing in
-                    </p>
-                    <div className="d-flex flex-wrap gap-2">
-                      <Link
-                        to={GUEST_LINKS.browseHospitals}
-                        className="btn btn-sm btn-outline-primary fw-semibold"
-                      >
-                        Browse Hospitals
-                      </Link>
-                      <Link
-                        to={GUEST_LINKS.trackOpdToken}
-                        className="btn btn-sm btn-outline-secondary fw-semibold"
-                      >
-                        Track OPD Token
-                      </Link>
-                    </div>
-                  </div>
-                )}
+            {/* Direct No-Login Guest Actions (User portal) */}
+            {activePortal === 'user' && (
+              <div className="mt-3 pt-3 border-top d-flex flex-wrap align-items-center justify-content-between gap-2 small">
+                <span className="text-secondary">Continue as guest:</span>
+                <div className="d-flex flex-wrap gap-3">
+                  <Link
+                    to={GUEST_LINKS.browseHospitals}
+                    className="fw-semibold text-decoration-none caregrid-teal-link"
+                  >
+                    Browse Hospitals
+                  </Link>
+                  <Link
+                    to={GUEST_LINKS.trackOpdToken}
+                    className="fw-semibold text-decoration-none caregrid-teal-link"
+                  >
+                    Track OPD Token
+                  </Link>
+                </div>
               </div>
-            </div>
+            )}
+          </div>
+
+          <div
+            className="alert alert-warning mt-3 mb-0 py-2 px-3 small"
+            role="note"
+          >
+            <strong className="caregrid-navy">Fictional demo data only.</strong>{' '}
+            Not for real medical emergencies or clinical decisions. Sessions
+            stay private in this tab.
           </div>
         </div>
-
-        <p className="text-secondary small mt-3 mb-0 text-center">
-          CareGrid Healthcare Network · Sessions stay private in this tab ·
-          Fictional demonstration data
-        </p>
       </main>
     </div>
   )

@@ -1,16 +1,46 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useSelector } from 'react-redux'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import CareGridHeader from '../components/CareGridHeader.jsx'
 import CityHospitalBrowser from '../components/CityHospitalBrowser.jsx'
 import OpdTokenTracker from '../components/OpdTokenTracker.jsx'
+import {
+  HEADER_TRACK_OPD_BUTTON_ID,
+  OPD_TRACKER_HEADING_ID,
+  buildOpdTrackerCloseTarget,
+  buildOpdTrackerOpenTarget,
+  isOpdTrackerHash,
+  shouldPushOpdTrackerHistory,
+} from '../utils/opdTrackerToggle.js'
 
 function GuestHospitalsPage() {
-  const { hash } = useLocation()
+  const { pathname, search, hash } = useLocation()
+  const navigate = useNavigate()
   const sessionId = useSelector((state) => state.auth.sessionId)
+  const isTrackerOpen = isOpdTrackerHash(hash)
   const focusCitySelector = hash === '#city-selector'
+  const returnFocusRef = useRef(false)
+
+  const focusTrackerHeading = useCallback(() => {
+    const heading = document.getElementById(OPD_TRACKER_HEADING_ID)
+    if (heading) {
+      heading.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      heading.focus({ preventScroll: true })
+    }
+  }, [])
 
   useEffect(() => {
+    if (isTrackerOpen) {
+      focusTrackerHeading()
+      return
+    }
+    if (returnFocusRef.current) {
+      returnFocusRef.current = false
+      document.getElementById(HEADER_TRACK_OPD_BUTTON_ID)?.focus({
+        preventScroll: true,
+      })
+      return
+    }
     if (!hash) {
       window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
       return
@@ -23,30 +53,48 @@ function GuestHospitalsPage() {
         block: targetId === 'city-selector' ? 'center' : 'start',
       })
     }
-  }, [hash])
+  }, [hash, isTrackerOpen, focusTrackerHeading])
+
+  function handleOpenTracker() {
+    if (shouldPushOpdTrackerHistory(hash)) {
+      navigate(buildOpdTrackerOpenTarget({ pathname, search }))
+    } else {
+      focusTrackerHeading()
+    }
+  }
+
+  function handleCloseTracker() {
+    returnFocusRef.current = true
+    navigate(buildOpdTrackerCloseTarget({ pathname, search }), {
+      replace: true,
+    })
+  }
 
   return (
     <div className="d-flex flex-column min-vh-100">
-      <CareGridHeader showGuestAuthLinks />
+      <CareGridHeader
+        showGuestAuthLinks
+        showTrackOpd
+        onTrackOpdClick={handleOpenTracker}
+      />
 
-      <main className="container py-4 py-md-5 flex-grow-1">
-        <div className="mb-4">
-          <h1 className="h3 fw-bold text-dark mb-1">
-            Browse Hospitals &amp; Track OPD Tokens
-          </h1>
+      <main className="container px-3 py-3 py-md-4 flex-grow-1">
+        <div className="mb-2">
+          <h1 className="h4 fw-bold caregrid-navy mb-1">Find a hospital</h1>
           <p className="text-secondary small mb-0">
-            Guest view — no account required. Sign in or create a public account
-            to save your preferred city.
+            Live fictional bed availability by city. No account required.
           </p>
         </div>
 
-        <OpdTokenTracker key={sessionId} />
+        {isTrackerOpen && (
+          <OpdTokenTracker key={sessionId} onClose={handleCloseTracker} />
+        )}
 
         <CityHospitalBrowser focusCitySelector={focusCitySelector} />
       </main>
 
       <footer className="bg-white border-top py-3 mt-auto">
-        <div className="container d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
+        <div className="container px-3 d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
           <span>CareGrid Public Directory</span>
           <span>Fictional simulation data · Confirm directly with hospitals</span>
         </div>

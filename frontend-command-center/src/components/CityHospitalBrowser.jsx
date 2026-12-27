@@ -50,6 +50,7 @@ function CityHospitalBrowser({
   const [citiesLoading, setCitiesLoading] = useState(true)
   const [citiesError, setCitiesError] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
+  const [showLocationControls, setShowLocationControls] = useState(false)
   const [citySuggestion, setCitySuggestion] = useState(null) // { city, message } | null
   const [suggestionNotice, setSuggestionNotice] = useState('')
   const [locationState, dispatchLocation] = useReducer(
@@ -441,47 +442,27 @@ function CityHospitalBrowser({
   const formattedLastChecked = formatFeedTimestamp(feed.lastFetchedAt)
   const formattedServerUpdated = formatFeedTimestamp(feed.serverUpdatedAt)
   const isStale = feed.status === 'stale'
+  const hasForcedLocationOpen =
+    isLocationActive ||
+    isLocating ||
+    Boolean(citySuggestion) ||
+    Boolean(suggestionNotice) ||
+    Boolean(locationError)
+  const locationPanelExpanded = showLocationControls || hasForcedLocationOpen
 
   return (
     <section aria-labelledby="city-browser-heading">
+      <h2 id="city-browser-heading" className="visually-hidden">
+        Hospital Availability by City
+      </h2>
+
       {/* Controls & freshness strip */}
-      <div className="card border-0 shadow-sm p-3 p-md-4 mb-4">
-        <div className="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3 mb-3">
-          <div>
-            <h2 id="city-browser-heading" className="h5 fw-bold text-dark mb-1">
-              Hospital Availability by City
-            </h2>
-            <p className="text-secondary small mb-0">
-              Select a city to view live fictional bed availability. Paused
-              hospitals hide counts until resumed.
-            </p>
-          </div>
-
-          <div className="d-flex flex-wrap align-items-center gap-2">
-            <span
-              className={`badge rounded-pill px-3 py-2 small fw-semibold ${feedBadge.className}`}
-              role="status"
-            >
-              {feedBadge.label}
-            </span>
-            {canFetchCityAvailability(selectedCity) && (
-              <button
-                type="button"
-                className="btn btn-sm btn-outline-primary fw-semibold"
-                onClick={() => fetchSelectedCity(selectedCity)}
-                disabled={feed.isRefreshing || feed.status === 'loading'}
-              >
-                {feed.isRefreshing ? 'Refreshing...' : 'Refresh'}
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="row g-3 align-items-end">
+      <div className="card border-0 shadow-sm p-3 mb-3">
+        <div className="row g-2 align-items-end">
           <div className="col-12 col-md-5">
             <label
               htmlFor="city-selector"
-              className="form-label small fw-semibold text-dark mb-1"
+              className="form-label small fw-semibold caregrid-navy mb-1"
             >
               City
             </label>
@@ -509,11 +490,6 @@ function CityHospitalBrowser({
                 </option>
               ))}
             </select>
-            {selectedCity && (
-              <div className="form-text text-dark small text-break">
-                Selected: <strong>{selectedCity}</strong>
-              </div>
-            )}
             {citiesError && (
               <div className="form-text text-danger">{citiesError}</div>
             )}
@@ -522,15 +498,15 @@ function CityHospitalBrowser({
           <div className="col-12 col-md-7">
             <label
               htmlFor="city-hospital-search"
-              className="form-label small fw-semibold text-dark mb-1"
+              className="form-label small fw-semibold caregrid-navy mb-1"
             >
-              Filter hospitals by name or area
+              Search hospitals
             </label>
             <input
               id="city-hospital-search"
               type="search"
               className="form-control"
-              placeholder="e.g., City General or Central District"
+              placeholder="Filter by hospital name or area"
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               disabled={!canFetchCityAvailability(selectedCity)}
@@ -538,131 +514,192 @@ function CityHospitalBrowser({
           </div>
         </div>
 
-        {/* Opt-in nearby sorting bar (strictly client-side memory) */}
-        <div className="mt-3 pt-3 border-top">
-          <div className="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2">
-            <div className="d-flex flex-wrap align-items-center gap-2">
-              <span className="small fw-semibold text-dark">
-                Nearby Sorting:
-              </span>
-              <button
-                type="button"
-                className="btn btn-sm btn-outline-primary fw-semibold"
-                onClick={handleUseMyLocation}
-                disabled={isLocating}
-              >
-                {isLocating ? 'Requesting location...' : 'Use My Location'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-outline-secondary fw-semibold"
-                onClick={handleUseSampleLocation}
-                disabled={!citySampleLocation}
-              >
-                Try Sample Location
-              </button>
-              {(isLocationActive || isLocating) && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline-danger fw-semibold"
-                  onClick={handleClearLocation}
-                >
-                  {isLocating ? 'Cancel Location' : 'Clear Location'}
-                </button>
-              )}
-            </div>
+        {selectedCity && (
+          <div className="small text-secondary mt-2 text-break">
+            Selected city:{' '}
+            <strong className="caregrid-navy">{selectedCity}</strong>
+          </div>
+        )}
 
-            {showLocationBadge && (
-              <span
-                className={`badge rounded-pill px-3 py-2 small fw-semibold border text-wrap text-break mw-100 lh-sm ${
-                  userLocation.source === 'sample'
-                    ? 'bg-info-subtle text-info-emphasis border-info-subtle'
-                    : 'bg-primary-subtle text-primary-emphasis border-primary-subtle'
-                }`}
+        <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-2 pt-2 border-top">
+          <button
+            type="button"
+            className="btn btn-sm btn-link px-0 py-0 text-decoration-none fw-semibold caregrid-teal-link"
+            aria-expanded={locationPanelExpanded}
+            aria-controls="city-location-controls"
+            onClick={() => {
+              if (!hasForcedLocationOpen) {
+                setShowLocationControls((prev) => !prev)
+              }
+            }}
+          >
+            {hasForcedLocationOpen
+              ? isLocating
+                ? 'Location options (requesting...)'
+                : isLocationActive
+                  ? 'Location options (active)'
+                  : 'Location options (attention)'
+              : showLocationControls
+                ? 'Hide location options'
+                : 'Location options'}
+          </button>
+
+          <div className="d-flex flex-wrap align-items-center gap-2">
+            <span
+              className={`badge rounded-pill px-2 py-1 small fw-semibold ${feedBadge.className}`}
+              role="status"
+            >
+              {feedBadge.label}
+            </span>
+            {canFetchCityAvailability(selectedCity) && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-primary fw-semibold py-0 px-2"
+                onClick={() => fetchSelectedCity(selectedCity)}
+                disabled={feed.isRefreshing || feed.status === 'loading'}
               >
-                {userLocation.source === 'sample'
-                  ? userLocation.label || 'Sample Demo Location'
-                  : 'Sorted by your device location'}
-              </span>
+                {feed.isRefreshing ? 'Refreshing...' : 'Refresh'}
+              </button>
             )}
           </div>
+        </div>
 
-          {citySuggestion && (
-            <div
-              className="alert alert-info small mt-2 mb-0 py-2 px-3 d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2"
-              role="status"
-              aria-live="polite"
-            >
-              <span>{citySuggestion.message}</span>
-              <div className="d-flex flex-wrap gap-2 flex-shrink-0">
+        {/* Opt-in nearby sorting disclosure (strictly client-side memory) */}
+        {locationPanelExpanded && (
+          <div id="city-location-controls" className="mt-2 pt-2 border-top">
+            <div className="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2">
+              <div className="d-flex flex-wrap align-items-center gap-2">
                 <button
                   type="button"
-                  className="btn btn-sm btn-primary fw-semibold"
-                  onClick={handleConfirmSuggestedCity}
+                  className="btn btn-sm btn-outline-primary fw-semibold"
+                  onClick={handleUseMyLocation}
+                  disabled={isLocating}
                 >
-                  Switch
+                  {isLocating ? 'Requesting location...' : 'Use My Location'}
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm btn-outline-secondary fw-semibold"
-                  onClick={handleKeepCurrentCity}
+                  onClick={handleUseSampleLocation}
+                  disabled={!citySampleLocation}
                 >
-                  {dismissSuggestionLabel}
+                  Try Sample Location
                 </button>
+                {(isLocationActive || isLocating) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-danger fw-semibold"
+                    onClick={handleClearLocation}
+                  >
+                    {isLocating ? 'Cancel Location' : 'Clear Location'}
+                  </button>
+                )}
               </div>
-            </div>
-          )}
 
-          {suggestionNotice && !citySuggestion && (
-            <div className="alert alert-warning small mt-2 mb-0 py-2 px-3" role="status">
-              {suggestionNotice}
-            </div>
-          )}
-
-          {selectedCity && !citySampleLocation && !isLocationActive && (
-            <div className="small text-secondary mt-2" role="status">
-              No sample location is available for this city yet. You can still
-              browse hospitals manually or use your device location.
-            </div>
-          )}
-
-          {locationError && (
-            <div className="alert alert-warning small mt-2 mb-0 py-2 px-3" role="status">
-              {locationError}
-            </div>
-          )}
-
-          {isLocationActive && (
-            <div className="small text-secondary mt-2" role="status" aria-live="polite">
-              <span>
-                Approximate straight-line distance only — not driving time,
-                clinical suitability, or guaranteed admission. Location stays in
-                your browser memory only.
-              </span>
-              {isLowAccuracy && (
-                <span className="d-block text-warning-emphasis fw-medium mt-1">
-                  Low-accuracy location detected (&gt; 5 km radius). Distances
-                  are rough approximations.
+              {showLocationBadge && (
+                <span
+                  className={`badge rounded-pill px-3 py-2 small fw-semibold border text-wrap text-break mw-100 lh-sm ${
+                    userLocation.source === 'sample'
+                      ? 'bg-info-subtle text-info-emphasis border-info-subtle'
+                      : 'bg-primary-subtle text-primary-emphasis border-primary-subtle'
+                  }`}
+                >
+                  {userLocation.source === 'sample'
+                    ? userLocation.label || 'Sample Demo Location'
+                    : 'Sorted by your device location'}
                 </span>
               )}
             </div>
-          )}
-        </div>
 
-        {(formattedLastChecked || formattedServerUpdated || feed.hasLoadedLive) && (
+            {citySuggestion && (
+              <div
+                className="alert alert-info small mt-2 mb-0 py-2 px-3 d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2"
+                role="status"
+                aria-live="polite"
+              >
+                <span>{citySuggestion.message}</span>
+                <div className="d-flex flex-wrap gap-2 flex-shrink-0">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary fw-semibold"
+                    onClick={handleConfirmSuggestedCity}
+                  >
+                    Switch
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary fw-semibold"
+                    onClick={handleKeepCurrentCity}
+                  >
+                    {dismissSuggestionLabel}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {suggestionNotice && !citySuggestion && (
+              <div
+                className="alert alert-warning small mt-2 mb-0 py-2 px-3"
+                role="status"
+              >
+                {suggestionNotice}
+              </div>
+            )}
+
+            {selectedCity && !citySampleLocation && !isLocationActive && (
+              <div className="small text-secondary mt-2" role="status">
+                No sample location is available for this city yet. You can still
+                browse hospitals manually or use your device location.
+              </div>
+            )}
+
+            {locationError && (
+              <div
+                className="alert alert-warning small mt-2 mb-0 py-2 px-3"
+                role="status"
+              >
+                {locationError}
+              </div>
+            )}
+
+            {isLocationActive && (
+              <div
+                className="small text-secondary mt-2"
+                role="status"
+                aria-live="polite"
+              >
+                <span>
+                  Approximate straight-line distance only — not driving time,
+                  clinical suitability, or guaranteed admission. Location stays
+                  in your browser memory only.
+                </span>
+                {isLowAccuracy && (
+                  <span className="d-block text-warning-emphasis fw-medium mt-1">
+                    Low-accuracy location detected (&gt; 5 km radius). Distances
+                    are rough approximations.
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {(formattedLastChecked ||
+          formattedServerUpdated ||
+          feed.hasLoadedLive) && (
           <div
-            className="d-flex flex-wrap gap-3 mt-3 pt-2 border-top small text-secondary"
+            className="d-flex flex-wrap column-gap-3 row-gap-1 mt-2 pt-2 border-top small text-secondary"
             aria-live="polite"
           >
             {formattedLastChecked && (
               <span>
                 Last checked:{' '}
-                <strong className="text-dark">{formattedLastChecked}</strong>
+                <strong className="caregrid-navy">{formattedLastChecked}</strong>
               </span>
             )}
             <span>
               Hospital data updated:{' '}
-              <strong className="text-dark">
+              <strong className="caregrid-navy">
                 {formattedServerUpdated || 'No recent hospital updates'}
               </strong>
             </span>
@@ -672,7 +709,7 @@ function CityHospitalBrowser({
 
       {/* Honest status alerts */}
       {isStale && (
-        <div className="alert alert-warning mb-4 small" role="alert">
+        <div className="alert alert-warning mb-3 small" role="alert">
           <strong className="d-block">
             Stale Data — Unable to reach server
           </strong>
@@ -685,7 +722,7 @@ function CityHospitalBrowser({
       )}
 
       {feed.status === 'ambiguous' && (
-        <div className="alert alert-warning mb-4 small" role="alert">
+        <div className="alert alert-warning mb-3 small" role="alert">
           <strong className="d-block mb-1">
             Multiple cities match &ldquo;{selectedCity}&rdquo;
           </strong>
@@ -719,7 +756,7 @@ function CityHospitalBrowser({
       )}
 
       {feed.status === 'offline' && (
-        <div className="alert alert-danger mb-4 small" role="alert">
+        <div className="alert alert-danger mb-3 small" role="alert">
           <strong className="d-block">
             Live bed availability is currently unavailable
           </strong>
@@ -733,18 +770,18 @@ function CityHospitalBrowser({
 
       {/* Main body states */}
       {feed.status === 'idle' ? (
-        <div className="card border-0 shadow-sm p-4 text-center">
-          <h3 className="h6 fw-semibold text-dark mb-1">
-            Choose a city to get started
-          </h3>
+        <div className="card border-0 shadow-sm p-3 text-center">
+          <p className="fw-semibold caregrid-navy small mb-1">
+            Select a city to view live bed availability
+          </p>
           <p className="text-secondary small mb-0">
-            Select a city from the dropdown above to browse active hospitals and
-            live bed counts.
+            Location is optional — open Location options above only if you want
+            to sort by distance.
           </p>
         </div>
       ) : feed.status === 'loading' ? (
         <div
-          className="card border-0 shadow-sm p-5 text-center"
+          className="card border-0 shadow-sm p-4 text-center"
           role="status"
           aria-live="polite"
         >
@@ -755,7 +792,7 @@ function CityHospitalBrowser({
         </div>
       ) : feed.status === 'offline' || feed.status === 'ambiguous' ? null : feed.hospitals.length === 0 ? (
         <div className="card border-0 shadow-sm p-4 text-center" role="status">
-          <h3 className="h6 fw-semibold text-dark mb-1">
+          <h3 className="h6 fw-semibold caregrid-navy mb-1">
             No active hospitals registered in {selectedCity}
           </h3>
           <p className="text-secondary small mb-0">
@@ -765,14 +802,14 @@ function CityHospitalBrowser({
         </div>
       ) : (
         <>
-          {/* Pause-safe city summary bar */}
+          {/* Compact pause-safe city totals strip */}
           {totals.allPaused ? (
             <div
-              className="alert alert-warning border shadow-sm mb-4"
+              className="alert alert-warning border shadow-sm mb-3 small"
               role="status"
             >
               <strong className="d-block">No hospitals reporting</strong>
-              <span className="small">
+              <span>
                 All {totals.pausedCount} registered{' '}
                 {totals.pausedCount === 1 ? 'hospital' : 'hospitals'} in{' '}
                 <strong>{selectedCity}</strong>{' '}
@@ -781,48 +818,40 @@ function CityHospitalBrowser({
               </span>
             </div>
           ) : (
-            <>
-              <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
-                <h3 className="h6 fw-bold text-dark mb-0">
-                  {selectedCity} Bed Summary
-                </h3>
-                <span className="small text-secondary">
+            <div
+              className={`card shadow-sm px-3 py-2 mb-3 ${
+                isStale ? 'border border-warning-subtle' : 'border-0'
+              }`}
+              aria-label={`${selectedCity} bed totals`}
+            >
+              <div className="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2">
+                <div className="small text-secondary text-break">
+                  <strong className="caregrid-navy">{selectedCity}</strong>
+                  {' · '}
                   {totals.pausedCount > 0
-                    ? `${totals.liveCount} reporting live · ${totals.pausedCount} paused (excluded from totals)`
+                    ? `${totals.liveCount} reporting live · ${totals.pausedCount} paused (excluded)`
                     : `${totals.liveCount} ${
                         totals.liveCount === 1 ? 'hospital' : 'hospitals'
                       } reporting live`}
-                </span>
-              </div>
+                </div>
 
-              <div className="row g-3 mb-4">
-                {[
-                  { key: 'icu', label: 'ICU Beds' },
-                  { key: 'hdu', label: 'HDU Beds' },
-                  { key: 'general', label: 'General Beds' },
-                ].map(({ key, label }) => (
-                  <div key={key} className="col-12 col-sm-4">
-                    <div
-                      className={`card shadow-sm h-100 ${
-                        isStale ? 'border border-warning-subtle' : 'border-0'
-                      }`}
-                    >
-                      <div className="card-body py-3">
-                        <div className="text-secondary small fw-medium">
-                          {label}
-                        </div>
-                        <div className="h4 fw-bold text-dark mb-0">
-                          {totals[key].available}{' '}
-                          <span className="fs-6 fw-normal text-secondary">
-                            / {totals[key].total} available
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ))}
+                <div className="d-flex flex-wrap align-items-center gap-3 small">
+                  {[
+                    { key: 'icu', label: 'ICU' },
+                    { key: 'hdu', label: 'HDU' },
+                    { key: 'general', label: 'General' },
+                  ].map(({ key, label }) => (
+                    <span key={key} className="text-secondary">
+                      {label}{' '}
+                      <strong className="caregrid-navy">
+                        {totals[key].available}/{totals[key].total}
+                      </strong>
+                    </span>
+                  ))}
+                  <span className="text-secondary">Available / Total</span>
+                </div>
               </div>
-            </>
+            </div>
           )}
 
           {visibleHospitals.length === 0 ? (
@@ -830,7 +859,7 @@ function CityHospitalBrowser({
               className="card border-0 shadow-sm p-4 text-center"
               role="status"
             >
-              <p className="fw-semibold text-dark mb-1">
+              <p className="fw-semibold caregrid-navy mb-1">
                 No hospitals match &ldquo;{searchQuery}&rdquo;
               </p>
               <button
@@ -842,31 +871,46 @@ function CityHospitalBrowser({
               </button>
             </div>
           ) : (
-            <div className="row g-3">
-              {visibleHospitals.map((hospital) => {
-                const paused = isHospitalPaused(hospital)
-                const badge = getHospitalStatusMeta(hospital)
+            <div
+              className={`card shadow-sm ${
+                isStale ? 'border border-warning-subtle' : 'border-0'
+              }`}
+            >
+              {/* Desktop aligned column header */}
+              <div className="d-none d-md-flex align-items-center justify-content-between gap-3 px-3 py-2 bg-light border-bottom small fw-semibold text-secondary">
+                <span>Hospital</span>
+                <div className="caregrid-bed-grid text-center">
+                  <span>ICU</span>
+                  <span>HDU</span>
+                  <span>General</span>
+                </div>
+              </div>
+              <div className="d-none d-md-flex justify-content-end px-3 py-1 bg-white border-bottom small text-secondary">
+                <div className="caregrid-bed-grid text-center">
+                  <span className="small">Available / Total</span>
+                  <span className="small">Available / Total</span>
+                  <span className="small">Available / Total</span>
+                </div>
+              </div>
 
-                return (
-                  <div key={hospital.id} className="col-12 col-md-6 col-xl-4">
-                    <article
-                      className={`card shadow-sm h-100 ${
-                        paused || isStale
-                          ? 'border border-warning-subtle'
-                          : 'border-0'
+              <ul className="list-group list-group-flush mb-0">
+                {visibleHospitals.map((hospital) => {
+                  const paused = isHospitalPaused(hospital)
+                  const badge = getHospitalStatusMeta(hospital)
+
+                  return (
+                    <li
+                      key={hospital.id}
+                      className={`list-group-item p-3 ${
+                        paused ? 'bg-warning-subtle bg-opacity-25' : ''
                       }`}
                     >
-                      <div className="card-body d-flex flex-column gap-3">
-                        <div className="d-flex align-items-start justify-content-between gap-2">
-                          <div>
-                            <h4 className="h6 fw-bold text-dark mb-1">
+                      <div className="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 gap-md-3">
+                        <div className="flex-grow-1 text-start">
+                          <div className="d-flex flex-wrap align-items-center gap-2 mb-1">
+                            <h3 className="h6 fw-bold caregrid-navy mb-0">
                               {hospital.name}
-                            </h4>
-                            <p className="text-secondary small mb-0">
-                              {hospital.area}
-                            </p>
-                          </div>
-                          <div className="d-flex flex-column align-items-end gap-1 flex-shrink-0">
+                            </h3>
                             <span
                               className={`badge rounded-pill ${badge.badgeClass}`}
                             >
@@ -878,63 +922,28 @@ function CityHospitalBrowser({
                               </span>
                             )}
                           </div>
-                        </div>
 
-                        {paused ? (
-                          <div
-                            className="alert alert-warning mb-0 py-2 px-3 small"
-                            role="status"
-                          >
-                            <p className="mb-1 fw-semibold">
-                              Bed counts hidden while paused
-                            </p>
-                            <p className="mb-0">
-                              {hospital.publicNotice ||
-                                'Availability temporarily paused — please contact the hospital directly.'}
-                            </p>
+                          <div className="small text-secondary d-flex flex-wrap align-items-center column-gap-2 row-gap-1">
+                            <span>{hospital.area}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {paused
+                                ? 'Paused feed'
+                                : `Avg OPD wait: ${hospital.avgOpdWaitMins} mins`}
+                            </span>
+                            {hospital.emergencyPhone && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{hospital.emergencyPhone}</span>
+                              </>
+                            )}
                           </div>
-                        ) : (
-                          <div className="row g-2 text-center mt-auto">
-                            {['icu', 'hdu', 'general'].map((bedKey) => (
-                              <div key={bedKey} className="col-4">
-                                <div className="p-2 rounded bg-light border">
-                                  <div className="small text-secondary text-uppercase">
-                                    {bedKey}
-                                  </div>
-                                  <div className="fw-bold text-dark">
-                                    {hospital.beds?.[bedKey]?.available ?? '—'}{' '}
-                                    /{' '}
-                                    {hospital.beds?.[bedKey]?.total ?? '—'}
-                                  </div>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
 
-                        {paused && (
-                          <div className="row g-2 text-center mt-auto">
-                            {['ICU', 'HDU', 'General'].map((label) => (
-                              <div key={label} className="col-4">
-                                <div className="p-2 rounded bg-light border">
-                                  <div className="small text-secondary">
-                                    {label}
-                                  </div>
-                                  <div className="fw-bold text-secondary">
-                                    —
-                                  </div>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-
-                        <div className="d-flex flex-column gap-1 small text-secondary pt-2 border-top">
                           {isLocationActive && (
                             <div
-                              className={`fw-semibold ${
+                              className={`small fw-semibold mt-1 ${
                                 hospital.computedDistanceKm !== null
-                                  ? 'text-primary'
+                                  ? 'caregrid-teal-link'
                                   : 'text-secondary'
                               }`}
                             >
@@ -945,20 +954,51 @@ function CityHospitalBrowser({
                                 : 'Distance unavailable (no coordinates)'}
                             </div>
                           )}
-                          <div className="d-flex justify-content-between gap-2">
-                            <span>
-                              {paused
-                                ? 'Paused feed'
-                                : `Avg OPD wait: ${hospital.avgOpdWaitMins} mins`}
-                            </span>
-                            <span>{hospital.emergencyPhone}</span>
+
+                          {paused && (
+                            <div
+                              className="alert alert-warning mt-2 mb-0 py-1 px-2 small"
+                              role="status"
+                            >
+                              <strong>Bed counts hidden while paused:</strong>{' '}
+                              {hospital.publicNotice ||
+                                'Availability temporarily paused — please contact the hospital directly.'}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex-shrink-0">
+                          <div className="d-md-none small text-secondary fw-semibold mb-1">
+                            Available / Total
+                          </div>
+                          <div className="caregrid-bed-grid text-center">
+                            {[
+                              { key: 'icu', label: 'ICU' },
+                              { key: 'hdu', label: 'HDU' },
+                              { key: 'general', label: 'General' },
+                            ].map(({ key, label }) => (
+                              <div key={key} className="caregrid-bed-cell">
+                                <div className="d-md-none small text-secondary">
+                                  {label}
+                                </div>
+                                <div
+                                  className={`fw-bold small ${
+                                    paused ? 'text-secondary' : 'caregrid-navy'
+                                  }`}
+                                >
+                                  {paused
+                                    ? '—'
+                                    : `${hospital.beds?.[key]?.available ?? '—'} / ${hospital.beds?.[key]?.total ?? '—'}`}
+                                </div>
+                              </div>
+                            ))}
                           </div>
                         </div>
                       </div>
-                    </article>
-                  </div>
-                )
-              })}
+                    </li>
+                  )
+                })}
+              </ul>
             </div>
           )}
         </>
