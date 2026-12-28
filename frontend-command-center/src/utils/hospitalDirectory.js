@@ -2,7 +2,19 @@
 // Keep these records separate from the practice API, which publishes fictional beds.
 export const directory = [
   {
-    city: 'Bengaluru', state: 'Karnataka', aliases: ['Bangalore'],
+    cityId: 'bengaluru-ka',
+    backendName: 'Bengaluru, Karnataka',
+    city: 'Bengaluru',
+    state: 'Karnataka',
+    aliases: [
+      'Bangalore',
+      'Bengaluru, Karnataka',
+      'Bangalore, Karnataka',
+      'Bengaluru, KA',
+      'Bengaluru (KA)',
+      'Bangalore, KA',
+      'Bangalore (KA)',
+    ],
     source: 'https://bengaluruurban.nic.in/en/public-utility-category/hospitals/',
     hospitals: [
       ['Bangalore Baptist Hospital', 'Hebbal'],
@@ -15,8 +27,20 @@ export const directory = [
     ],
   },
   {
-    city: 'Chhatrapati Sambhajinagar (Aurangabad)', state: 'Maharashtra',
-    aliases: ['Aurangabad, Maharashtra', 'Chhatrapati Sambhajinagar, Maharashtra'],
+    cityId: 'chhatrapati-sambhajinagar-mh',
+    backendName: 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+    city: 'Chhatrapati Sambhajinagar (Aurangabad)',
+    state: 'Maharashtra',
+    aliases: [
+      'Chhatrapati Sambhajinagar',
+      'Chhatrapati Sambhajinagar, Maharashtra',
+      'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+      'Chhatrapati Sambhajinagar, MH',
+      'Chhatrapati Sambhajinagar (MH)',
+      'Aurangabad, Maharashtra',
+      'Aurangabad (MH)',
+      'Aurangabad, MH',
+    ],
     source: 'https://chhatrapatisambhajinagar.maharashtra.gov.in/en/public-utility-category/hospitals/',
     hospitals: [
       ['AIMS Hospital', 'CIDCO, N-11'],
@@ -30,7 +54,11 @@ export const directory = [
     ],
   },
   {
-    city: 'Jammu', state: 'Jammu and Kashmir',
+    cityId: 'jammu-jk',
+    backendName: 'Jammu, Jammu and Kashmir',
+    city: 'Jammu',
+    state: 'Jammu and Kashmir',
+    aliases: ['Jammu, Jammu and Kashmir', 'Jammu, J&K', 'Jammu, JK', 'Jammu (JK)'],
     source: 'https://jammu.nic.in/public-utility-category/hospitals/',
     hospitals: [
       ['Government Hospital Gandhi Nagar', 'Gandhi Nagar'],
@@ -41,7 +69,11 @@ export const directory = [
     ],
   },
   {
-    city: 'Mumbai', state: 'Maharashtra',
+    cityId: 'mumbai-mh',
+    backendName: 'Mumbai, Maharashtra',
+    city: 'Mumbai',
+    state: 'Maharashtra',
+    aliases: ['Mumbai, Maharashtra', 'Mumbai, MH', 'Mumbai (MH)'],
     source: 'https://mumbaicity.gov.in/en/public-utility-category/hospitals/',
     hospitals: [
       ['G. T. Hospital', 'Fort'],
@@ -53,7 +85,11 @@ export const directory = [
     ],
   },
   {
-    city: 'New Delhi', state: 'Delhi',
+    cityId: 'new-delhi',
+    backendName: 'New Delhi',
+    city: 'New Delhi',
+    state: 'Delhi',
+    aliases: ['New Delhi, Delhi', 'New Delhi (Delhi)'],
     source: 'https://health.delhi.gov.in/health/delhi-government-hospitals',
     hospitals: [
       ['Acharya Shree Bhikshu Hospital', 'Moti Nagar'],
@@ -66,7 +102,11 @@ export const directory = [
     ],
   },
   {
-    city: 'Srinagar', state: 'Jammu and Kashmir',
+    cityId: 'srinagar-jk',
+    backendName: 'Srinagar, Jammu and Kashmir',
+    city: 'Srinagar',
+    state: 'Jammu and Kashmir',
+    aliases: ['Srinagar, Jammu and Kashmir', 'Srinagar, J&K', 'Srinagar, JK', 'Srinagar (JK)'],
     source: 'https://srinagar.nic.in/public-utility-category/hospitals/',
     hospitals: [
       ['Government Bone & Joint Hospital', 'Srinagar 190005'],
@@ -80,25 +120,70 @@ export const directory = [
   },
 ]
 
-const normalized = (text) => text.toLowerCase().replace(/[.,()\s-]+/g, '')
+const normalized = (text) =>
+  String(text ?? '')
+    .toLowerCase()
+    .replace(/[.,()\s-]+/g, '')
+
+function cleanText(text) {
+  return typeof text === 'string' ? text.trim().replace(/\s+/g, ' ') : ''
+}
+
+/**
+ * Resolve a canonical cityId or state-qualified display name to a directory entry.
+ * Unqualified "Aurangabad" and "Aurangabad, Bihar" (aurangabad-br) never match Maharashtra.
+ */
+export function resolveDirectoryEntry(input) {
+  const key = normalized(input)
+  if (!key) {
+    return null
+  }
+  return (
+    directory.find(({ cityId, backendName, city, state, aliases = [] }) =>
+      [cityId, backendName, city, city + state, city.split(' (')[0], ...aliases].some(
+        (candidate) => normalized(candidate) === key
+      )
+    ) || null
+  )
+}
+
+export function resolveCanonicalCityId(input) {
+  return resolveDirectoryEntry(input)?.cityId || ''
+}
 
 export function directoryCity(savedCity) {
-  const key = normalized(savedCity || '')
-  return directory.find(({ city, state, aliases = [] }) =>
-    [city, city + state, city.split(' (')[0], ...aliases].some(name => normalized(name) === key)
-  )?.city || ''
+  return resolveDirectoryEntry(savedCity)?.city || ''
+}
+
+/**
+ * Map a directory city/cityId to the canonical backend display name expected by
+ * CityHospitalBrowser's <select>, while leaving unknown/ambiguous values untouched.
+ */
+export function getBackendCityName(input) {
+  const cleaned = cleanText(input)
+  if (!cleaned) {
+    return ''
+  }
+  return resolveDirectoryEntry(cleaned)?.backendName || cleaned
 }
 
 export function findHospitals(selectedCity, query) {
+  const trimmedCity = cleanText(selectedCity)
+  const matchedEntry = trimmedCity ? resolveDirectoryEntry(trimmedCity) : null
+  if (trimmedCity && !matchedEntry) {
+    return []
+  }
+
   const term = normalized(query)
   return directory
-    .filter(group => !selectedCity || group.city === selectedCity)
-    .map(group => ({
+    .filter((group) => !matchedEntry || group.cityId === matchedEntry.cityId)
+    .map((group) => ({
       ...group,
       hospitals: group.hospitals.filter(([name, area]) =>
-        [name, area, group.city, group.state, ...(group.aliases || [])]
-          .some(value => normalized(value).includes(term))
+        [name, area, group.city, group.state, ...(group.aliases || [])].some((value) =>
+          normalized(value).includes(term)
+        )
       ),
     }))
-    .filter(group => group.hospitals.length)
+    .filter((group) => group.hospitals.length)
 }

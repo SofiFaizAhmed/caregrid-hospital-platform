@@ -43,9 +43,17 @@ import {
 
 function CityHospitalBrowser({
   initialCity = '',
+  selectedCity: controlledCity,
+  onCityChange = null,
+  searchQuery: controlledSearchQuery,
+  onSearchQueryChange = null,
   focusCitySelector = false,
 }) {
-  const normalizedInitial = normalizeCityName(initialCity)
+  const isCityControlled = controlledCity !== undefined
+  const isSearchControlled = controlledSearchQuery !== undefined
+  const normalizedInitial = normalizeCityName(
+    isCityControlled ? controlledCity : initialCity
+  )
   const sessionId = useSelector((state) => state.auth.sessionId)
   const authUsername = useSelector((state) => state.auth.user?.username ?? null)
   const isAuthenticated = useSelector((state) =>
@@ -58,7 +66,10 @@ function CityHospitalBrowser({
   const [cityOptions, setCityOptions] = useState([])
   const [citiesLoading, setCitiesLoading] = useState(true)
   const [citiesError, setCitiesError] = useState(null)
-  const [searchQuery, setSearchQuery] = useState('')
+  const [internalSearchQuery, setInternalSearchQuery] = useState('')
+  const searchQuery = isSearchControlled
+    ? controlledSearchQuery
+    : internalSearchQuery
   const [showLocationControls, setShowLocationControls] = useState(false)
   const [citySuggestion, setCitySuggestion] = useState(null) // { city, message } | null
   const [suggestionNotice, setSuggestionNotice] = useState('')
@@ -73,6 +84,14 @@ function CityHospitalBrowser({
     normalizedInitial,
     createInitialCityFeedState
   )
+  const [prevControlledCity, setPrevControlledCity] = useState(normalizedInitial)
+
+  if (isCityControlled && normalizedInitial !== prevControlledCity) {
+    setPrevControlledCity(normalizedInitial)
+    setCitySuggestion(null)
+    setSuggestionNotice('')
+    dispatch({ type: 'SELECT_CITY', city: normalizedInitial })
+  }
 
   const requestSeqRef = useRef(0)
   const locationRequestSeqRef = useRef(0)
@@ -297,7 +316,15 @@ function CityHospitalBrowser({
     return found ? found.cityId : ''
   }
 
-  function handleCityChange(event) {
+  function updateSearchQuery(nextQuery) {
+    if (isSearchControlled && typeof onSearchQueryChange === 'function') {
+      onSearchQueryChange(nextQuery)
+    } else {
+      setInternalSearchQuery(nextQuery)
+    }
+  }
+
+  function applyCitySelection(nextCity) {
     abortActiveRequest()
     requestSeqRef.current += 1
     // Reset sample location, clear city suggestion, and cancel any pending GPS lookup.
@@ -312,10 +339,45 @@ function CityHospitalBrowser({
     } else {
       dispatchLocation({ type: 'CANCEL_PENDING', requestId })
     }
-    setSearchQuery('')
-    const nextCity = normalizeCityName(event.target.value)
-    selectedCityRef.current = nextCity
-    dispatch({ type: 'SELECT_CITY', city: nextCity })
+    const normalized = normalizeCityName(nextCity)
+    if (isCityControlled) {
+      setPrevControlledCity(normalized)
+    }
+    if (isCityControlled && typeof onCityChange === 'function') {
+      onCityChange(normalized, { clearSearch: true })
+    } else {
+      updateSearchQuery('')
+    }
+    selectedCityRef.current = normalized
+    dispatch({ type: 'SELECT_CITY', city: normalized })
+  }
+
+  // Sync external refs and cancel pending location/fetch work on controlled city changes.
+  useEffect(() => {
+    if (!isCityControlled) {
+      return
+    }
+    const normalizedTarget = normalizeCityName(controlledCity)
+    if (selectedCityRef.current === normalizedTarget) {
+      return
+    }
+    abortActiveRequest()
+    requestSeqRef.current += 1
+    focusLocationToggleRef.current = disarmLocationToggleFocus(
+      focusLocationToggleRef.current
+    )
+    const requestId = nextLocationRequestId()
+    dispatchLocation({ type: 'CLEAR', requestId })
+    selectedCityRef.current = normalizedTarget
+  }, [
+    isCityControlled,
+    controlledCity,
+    abortActiveRequest,
+    nextLocationRequestId,
+  ])
+
+  function handleCityChange(event) {
+    applyCitySelection(event.target.value)
   }
 
   function handleUseMyLocation() {
@@ -412,7 +474,11 @@ function CityHospitalBrowser({
     dispatchLocation({ type: 'CANCEL_PENDING', requestId })
     setCitySuggestion(null)
     setSuggestionNotice('')
-    setSearchQuery('')
+    if (isCityControlled && typeof onCityChange === 'function') {
+      onCityChange(targetName, { clearSearch: true })
+    } else {
+      updateSearchQuery('')
+    }
     selectedCityRef.current = targetName
     // Never modifies user.savedCity — updates only in-memory browsing selection.
     dispatch({ type: 'SELECT_CITY', city: targetName })
@@ -569,7 +635,7 @@ function CityHospitalBrowser({
               className="form-control"
               placeholder="Filter by hospital name or area"
               value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
+              onChange={(event) => updateSearchQuery(event.target.value)}
               disabled={!canFetchCityAvailability(selectedCity)}
             />
           </div>
@@ -815,7 +881,11 @@ function CityHospitalBrowser({
                   setCitySuggestion(null)
                   setSuggestionNotice('')
                   dispatchLocation({ type: 'CLEAR', requestId })
-                  setSearchQuery('')
+                  if (isCityControlled && typeof onCityChange === 'function') {
+                    onCityChange(candidate.name, { clearSearch: true })
+                  } else {
+                    updateSearchQuery('')
+                  }
                   selectedCityRef.current = candidate.name
                   dispatch({ type: 'SELECT_CITY', city: candidate.name })
                 }}
@@ -938,7 +1008,7 @@ function CityHospitalBrowser({
                 type="button"
                 className="btn btn-sm btn-outline-secondary mt-2"
                 onClick={() => {
-                  setSearchQuery('')
+                  updateSearchQuery('')
                   searchInputRef.current?.focus({ preventScroll: true })
                 }}
               >
