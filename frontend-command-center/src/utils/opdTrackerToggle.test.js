@@ -11,6 +11,7 @@ import {
   buildOpdTrackerOpenTarget,
   isOpdTrackerHash,
   shouldPushOpdTrackerHistory,
+  shouldRestoreTrackerFocus,
 } from './opdTrackerToggle.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -79,5 +80,67 @@ describe('opdTrackerToggle helpers', () => {
     )
     assert.ok(headerSource.includes('id={HEADER_TRACK_OPD_BUTTON_ID}'))
     assert.equal(HEADER_TRACK_OPD_BUTTON_ID, 'header-track-opd-btn')
+    assert.ok(source.includes('shouldRestoreTrackerFocus({'))
+  })
+
+  it('restores focus on Browser Back only when closing from inside the tracker or when focus dropped to body', () => {
+    const body = { tagName: 'BODY' }
+    const citySelect = { id: 'city-selector' }
+
+    // Initial mount / unrelated nav while staying closed -> never steal focus
+    assert.equal(
+      shouldRestoreTrackerFocus({
+        wasOpen: false,
+        isOpen: false,
+        activeElement: body,
+        bodyElement: body,
+        focusWasInsideTracker: false,
+      }),
+      false
+    )
+    // Staying open -> never steal focus
+    assert.equal(
+      shouldRestoreTrackerFocus({
+        wasOpen: true,
+        isOpen: true,
+        activeElement: body,
+        bodyElement: body,
+        focusWasInsideTracker: true,
+      }),
+      false
+    )
+    // User pressed Back while focus was inside the unmounting tracker -> browser dropped to body -> restore
+    assert.equal(
+      shouldRestoreTrackerFocus({
+        wasOpen: true,
+        isOpen: false,
+        activeElement: body,
+        bodyElement: body,
+        focusWasInsideTracker: true,
+      }),
+      true
+    )
+    // Active element is null -> restore
+    assert.equal(
+      shouldRestoreTrackerFocus({
+        wasOpen: true,
+        isOpen: false,
+        activeElement: null,
+        bodyElement: body,
+        focusWasInsideTracker: false,
+      }),
+      true
+    )
+    // User already moved focus to #city-selector before Back -> DO NOT steal focus
+    assert.equal(
+      shouldRestoreTrackerFocus({
+        wasOpen: true,
+        isOpen: false,
+        activeElement: citySelect,
+        bodyElement: body,
+        focusWasInsideTracker: false,
+      }),
+      false
+    )
   })
 })

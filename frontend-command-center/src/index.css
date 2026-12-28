@@ -325,13 +325,29 @@ body {
   overflow-wrap: anywhere;
   box-shadow: 0 0 0 1px var(--cg-border);
 }
-.directory-switch {
-  display: inline-flex;
-  gap: .25rem;
-  margin-bottom: 1rem;
-  padding: .22rem;
-  background: #e1e9f2;
-  border-radius: .65rem;
+.caregrid-simulation-panel {
+  background: #ffffff;
+  border: 1px solid var(--cg-border);
+  border-radius: 0.8rem;
+  margin-top: 1.5rem;
 }
-.directory-switch button { color: var(--cg-navy); font-weight: 600; }
-.directory-switch button[aria-pressed="true"] { background: var(--cg-navy); color: white; }
+
+.caregrid-simulation-toggle {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0.9rem 1rem;
+  color: var(--cg-navy);
+}
+
+.caregrid-simulation-toggle:hover {
+  background-color: #f8fafd;
+  border-radius: 0.8rem;
+}
+
+.caregrid-simulation-toggle:focus-visible {
+  outline: 3px solid rgba(7, 133, 122, 0.38);
+  outline-offset: 2px;
+  border-radius: 0.8rem;
+}

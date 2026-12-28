@@ -15,6 +15,9 @@ export default function HospitalDirectory({
   searchQuery: controlledQuery,
   onSearchQueryChange = null,
   onClearFilters = null,
+  onFocusCity = null,
+  onFocusSearch = null,
+  hideSearchControls = false,
 }) {
   const isCityControlled = controlledCity !== undefined
   const isQueryControlled = controlledQuery !== undefined
@@ -50,7 +53,11 @@ export default function HospitalDirectory({
 
   function handleChooseAmbiguousCity(choice) {
     applyCityChoice(choice.backendName)
-    citySelectRef.current?.focus({ preventScroll: true })
+    if (typeof onFocusCity === 'function') {
+      onFocusCity()
+    } else {
+      citySelectRef.current?.focus({ preventScroll: true })
+    }
   }
 
   function handleQueryChange(event) {
@@ -77,69 +84,75 @@ export default function HospitalDirectory({
         setInternalQuery('')
       }
     }
-    queryInputRef.current?.focus({ preventScroll: true })
+    if (typeof onFocusSearch === 'function') {
+      onFocusSearch()
+    } else {
+      queryInputRef.current?.focus({ preventScroll: true })
+    }
   }
 
   return (
     <section aria-label="Hospital directory" className="hospital-directory">
-      <div className="directory-tools">
-        <div className="row g-3">
-          <div className="col-md-5">
-            <label className="form-label fw-semibold" htmlFor="city-selector">City</label>
-            <select
-              ref={citySelectRef}
-              id="city-selector"
-              className="form-select"
-              value={selectValue}
-              onChange={handleCitySelect}
-            >
-              <option value="">All cities</option>
-              {!selectedCityId && effectiveCity && (
-                <option value={effectiveCity} disabled>
-                  {isAmbiguous
-                    ? `${effectiveCity} (choose a state)`
-                    : `${effectiveCity} (no directory listings)`}
-                </option>
-              )}
-              {directory.map((group) => (
-                <option key={group.cityId} value={group.cityId}>
-                  {group.city}, {group.state}
-                </option>
-              ))}
-            </select>
+      {!hideSearchControls && (
+        <div className="directory-tools mb-2">
+          <div className="row g-3">
+            <div className="col-md-5">
+              <label className="form-label fw-semibold" htmlFor="city-selector">City</label>
+              <select
+                ref={citySelectRef}
+                id="city-selector"
+                className="form-select"
+                value={selectValue}
+                onChange={handleCitySelect}
+              >
+                <option value="">All cities</option>
+                {!selectedCityId && effectiveCity && (
+                  <option value={effectiveCity} disabled>
+                    {isAmbiguous
+                      ? `${effectiveCity} (choose a state)`
+                      : `${effectiveCity} (no directory listings)`}
+                  </option>
+                )}
+                {directory.map((group) => (
+                  <option key={group.cityId} value={group.cityId}>
+                    {group.city}, {group.state}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="col-md-7">
+              <label className="form-label fw-semibold" htmlFor="directory-query">Search hospitals</label>
+              <input
+                ref={queryInputRef}
+                id="directory-query"
+                type="search"
+                value={query}
+                className="form-control"
+                placeholder="Hospital name or neighbourhood"
+                onChange={handleQueryChange}
+              />
+            </div>
           </div>
-          <div className="col-md-7">
-            <label className="form-label fw-semibold" htmlFor="directory-query">Search hospitals</label>
-            <input
-              ref={queryInputRef}
-              id="directory-query"
-              type="search"
-              value={query}
-              className="form-control"
-              placeholder="Hospital name or neighbourhood"
-              onChange={handleQueryChange}
-            />
+          <div className="d-flex flex-wrap gap-2 align-items-baseline justify-content-between mt-3">
+            <span className="fw-semibold" role="status">
+              {isAmbiguous
+                ? 'Choose a state to view listings'
+                : `${count} ${count === 1 ? 'hospital' : 'hospitals'}${
+                    groups.length > 1 ? ' across ' + groups.length + ' cities' : ''
+                  }`}
+            </span>
+            {(query || effectiveCity) && (
+              <button
+                type="button"
+                className="btn btn-link caregrid-teal-link p-0"
+                onClick={handleClear}
+              >
+                Clear filters
+              </button>
+            )}
           </div>
         </div>
-        <div className="d-flex flex-wrap gap-2 align-items-baseline justify-content-between mt-3">
-          <span className="fw-semibold" role="status">
-            {isAmbiguous
-              ? 'Choose a state to view listings'
-              : `${count} ${count === 1 ? 'hospital' : 'hospitals'}${
-                  groups.length > 1 ? ' across ' + groups.length + ' cities' : ''
-                }`}
-          </span>
-          {(query || effectiveCity) && (
-            <button
-              type="button"
-              className="btn btn-link caregrid-teal-link p-0"
-              onClick={handleClear}
-            >
-              Clear filters
-            </button>
-          )}
-        </div>
-      </div>
+      )}
 
       <p className="directory-note" role="note">
         <strong>Live availability unknown.</strong> Confirm services and availability directly with the hospital.
@@ -176,7 +189,9 @@ export default function HospitalDirectory({
       )}
 
       {!isAmbiguous && savedCity && !directoryCity(savedCity) && !effectiveCity && (
-        <p>Choose a city to narrow the list. Your saved city has no exact match.</p>
+        <p className="mt-2 mb-0 small text-secondary">
+          Choose a city to narrow the list. Your saved city has no exact match.
+        </p>
       )}
 
       {!isAmbiguous && !selectedCityId && effectiveCity && (
@@ -195,7 +210,9 @@ export default function HospitalDirectory({
       )}
 
       {!isAmbiguous && !count && selectedCityId && (
-        <p>No matching hospitals. Try a shorter name or clear the filters.</p>
+        <p className="mt-3 mb-0 small text-secondary">
+          No matching hospitals. Try a shorter name or clear the filters.
+        </p>
       )}
 
       {groups.map((group) => (
@@ -219,7 +236,9 @@ export default function HospitalDirectory({
           </ul>
         </section>
       ))}
-      <p className="text-secondary small">Selected listings from government directories. Reviewed 27 December 2026.</p>
+      <p className="text-secondary small mb-0 mt-3">
+        Selected listings from government directories. Reviewed 27 December 2026.
+      </p>
     </section>
   )
 }

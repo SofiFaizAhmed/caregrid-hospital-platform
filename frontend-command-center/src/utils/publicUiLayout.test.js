@@ -8,14 +8,14 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const read = (rel) => fs.readFileSync(path.join(here, rel), 'utf8')
 
 describe('public UI simplification layout invariants', () => {
-  it('keeps CareGridHeader to one wordmark, quiet Track OPD, single Sign in, and simulated-only Ambulance simulation', () => {
+  it('keeps CareGridHeader to one wordmark, quiet Track OPD, single Sign in, and simulated-only Ambulance (Demo)', () => {
     const source = read('../components/CareGridHeader.jsx')
     const logoImgs = source.match(/<img\b/g) || []
     assert.equal(logoImgs.length, 1, 'Expected exactly one CareGrid logo image')
     assert.ok(source.includes('/brand/caregrid.svg'))
     assert.ok(source.includes('Track OPD'))
     assert.ok(source.includes('Sign in'))
-    assert.ok(source.includes('Ambulance simulation'))
+    assert.ok(source.includes('Ambulance (Demo)'))
     assert.equal(source.includes('Create account'), false)
     assert.equal(source.includes('tel:'), false)
 
@@ -24,15 +24,36 @@ describe('public UI simplification layout invariants', () => {
     assert.equal(/window\.open/i.test(modalSource), false)
   })
 
-  it('shares one directory and simulation across guest and signed-in routes', () => {
+  it('unifies HospitalsPage with one shared search bar, default real directory, and collapsible Explore simulated availability section', () => {
     const page = read('../pages/HospitalsPage.jsx')
     const routes = read('../App.jsx')
     assert.ok(routes.includes('<HospitalsPage signedIn />'))
     assert.ok(routes.includes('<HospitalsPage />'))
     assert.ok(page.includes('Find a hospital'))
+    assert.equal(page.includes('directory-switch'), false, 'Remove technical Directory | Simulation toggle')
+    assert.ok(page.includes('id="city-selector"'))
+    assert.ok(page.includes('id="hospital-search"'))
+    assert.ok(page.includes('Clear filters'))
+    assert.ok(page.includes('focusSearchControl()'))
     assert.ok(page.includes('<HospitalDirectory'))
-    assert.ok(page.includes('showAmbulance={simulation}'))
+    assert.ok(page.includes('hideSearchControls'))
+    assert.ok(page.includes('Explore simulated availability'))
+    assert.ok(page.includes('aria-expanded={isSimulationOpen}'))
+    assert.ok(page.includes('aria-controls="simulated-availability-panel"'))
+    assert.ok(page.includes("new URLSearchParams(search).get('view') === 'simulation'"))
+    assert.ok(page.includes('showAmbulance={isSimulationOpen}'))
+    assert.ok(page.indexOf('<HospitalDirectory') < page.indexOf('Explore simulated availability'))
     assert.ok(page.indexOf('<CityHospitalBrowser') > page.indexOf('{isTrackerOpen && ('))
+
+    const css = read('../index.css')
+    assert.equal(css.includes('.directory-switch'), false)
+    assert.ok(css.includes('.caregrid-simulation-panel'))
+
+    const dir = read('../components/HospitalDirectory.jsx')
+    assert.ok(dir.includes('hideSearchControls'))
+    assert.ok(dir.includes('Live availability unknown.'))
+    const browser = read('../components/CityHospitalBrowser.jsx')
+    assert.ok(browser.includes('hideSearchControls'))
   })
 
   it('keeps CityHospitalBrowser compact with location disclosure, consistent hospital list, and zero hardcoded example city', () => {
@@ -131,9 +152,9 @@ describe('public UI simplification layout invariants', () => {
     assert.equal(/(^|\s)(max-)?height\s*:/im.test(shortSlice), false, 'Must not clamp card height')
   })
 
-  it('shows clear demo notice before hospital counts, hides raw phone-like strings, and avoids a dead location toggle', () => {
+  it('shows clear simulation notice before hospital counts, hides raw phone-like strings, and avoids a dead location toggle', () => {
     const page = read('../pages/HospitalsPage.jsx')
-    const notice = page.indexOf('Fictional hospitals, simulated beds and waits.')
+    const notice = page.indexOf('Fictional simulation ·')
     assert.ok(notice >= 0 && notice < page.indexOf('<CityHospitalBrowser'))
 
     const browser = read('../components/CityHospitalBrowser.jsx')

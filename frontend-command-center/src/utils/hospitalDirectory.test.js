@@ -102,6 +102,8 @@ test('Aurangabad, Bihar and unqualified Aurangabad never silently match Maharash
   assert.ok(dirSource.includes('getAmbiguousDirectoryChoices(effectiveCity)'))
   assert.ok(dirSource.includes('Show all cities'))
   assert.ok(dirSource.includes('Multiple cities match'))
+  assert.ok(dirSource.includes('onFocusCity'))
+  assert.ok(dirSource.includes('onFocusSearch'))
   assert.ok(dirSource.includes('citySelectRef.current?.focus({ preventScroll: true })'))
   assert.ok(dirSource.includes('queryInputRef.current?.focus({ preventScroll: true })'))
   assert.ok(dirSource.includes('No directory listings for'))

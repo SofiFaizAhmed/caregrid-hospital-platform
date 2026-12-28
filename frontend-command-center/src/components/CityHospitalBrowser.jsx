@@ -47,7 +47,9 @@ function CityHospitalBrowser({
   onCityChange = null,
   searchQuery: controlledSearchQuery,
   onSearchQueryChange = null,
+  onFocusSearch = null,
   focusCitySelector = false,
+  hideSearchControls = false,
 }) {
   const isCityControlled = controlledCity !== undefined
   const isSearchControlled = controlledSearchQuery !== undefined
@@ -584,71 +586,85 @@ function CityHospitalBrowser({
 
       {/* Controls & freshness strip */}
       <div className="card border-0 shadow-sm p-3 mb-3">
-        <div className="row g-2 align-items-end">
-          <div className="col-12 col-md-5">
-            <label
-              htmlFor="city-selector"
-              className="form-label small fw-semibold caregrid-navy mb-1"
-            >
-              City
-            </label>
-            <select
-              ref={citySelectRef}
-              id="city-selector"
-              className="form-select"
-              value={selectedCity}
-              onChange={handleCityChange}
-              disabled={citiesLoading}
-            >
-              <option value="">
-                {citiesLoading ? 'Loading cities...' : 'Select a city'}
-              </option>
-              {selectedCity && !citiesLoading && !selectedInList && (
-                <option value={selectedCity}>
-                  {feed.status === 'ambiguous'
-                    ? `${selectedCity} (Choose a state)`
-                    : `${selectedCity} (no active hospitals)`}
-                </option>
-              )}
-              {cities.map((cityName) => (
-                <option key={cityName} value={cityName}>
-                  {cityName}
-                </option>
-              ))}
-            </select>
-            {citiesError && (
-              <div className="form-text text-danger">{citiesError}</div>
+        {!hideSearchControls && (
+          <>
+            <div className="row g-2 align-items-end">
+              <div className="col-12 col-md-5">
+                <label
+                  htmlFor="city-selector"
+                  className="form-label small fw-semibold caregrid-navy mb-1"
+                >
+                  City
+                </label>
+                <select
+                  ref={citySelectRef}
+                  id="city-selector"
+                  className="form-select"
+                  value={selectedCity}
+                  onChange={handleCityChange}
+                  disabled={citiesLoading}
+                >
+                  <option value="">
+                    {citiesLoading ? 'Loading cities...' : 'Select a city'}
+                  </option>
+                  {selectedCity && !citiesLoading && !selectedInList && (
+                    <option value={selectedCity}>
+                      {feed.status === 'ambiguous'
+                        ? `${selectedCity} (Choose a state)`
+                        : `${selectedCity} (no active hospitals)`}
+                    </option>
+                  )}
+                  {cities.map((cityName) => (
+                    <option key={cityName} value={cityName}>
+                      {cityName}
+                    </option>
+                  ))}
+                </select>
+                {citiesError && (
+                  <div className="form-text text-danger">{citiesError}</div>
+                )}
+              </div>
+
+              <div className="col-12 col-md-7">
+                <label
+                  htmlFor="city-hospital-search"
+                  className="form-label small fw-semibold caregrid-navy mb-1"
+                >
+                  Search hospitals
+                </label>
+                <input
+                  ref={searchInputRef}
+                  id="city-hospital-search"
+                  type="search"
+                  className="form-control"
+                  placeholder="Filter by hospital name or area"
+                  value={searchQuery}
+                  onChange={(event) => updateSearchQuery(event.target.value)}
+                  disabled={!canFetchCityAvailability(selectedCity)}
+                />
+              </div>
+            </div>
+
+            {selectedCity && (
+              <div className="small text-secondary mt-2 text-break">
+                Selected city:{' '}
+                <strong className="caregrid-navy">{selectedCity}</strong>
+              </div>
             )}
-          </div>
+          </>
+        )}
 
-          <div className="col-12 col-md-7">
-            <label
-              htmlFor="city-hospital-search"
-              className="form-label small fw-semibold caregrid-navy mb-1"
-            >
-              Search hospitals
-            </label>
-            <input
-              ref={searchInputRef}
-              id="city-hospital-search"
-              type="search"
-              className="form-control"
-              placeholder="Filter by hospital name or area"
-              value={searchQuery}
-              onChange={(event) => updateSearchQuery(event.target.value)}
-              disabled={!canFetchCityAvailability(selectedCity)}
-            />
-          </div>
-        </div>
-
-        {selectedCity && (
-          <div className="small text-secondary mt-2 text-break">
-            Selected city:{' '}
-            <strong className="caregrid-navy">{selectedCity}</strong>
+        {hideSearchControls && citiesError && (
+          <div className="alert alert-warning small py-2 px-3 mb-2" role="status">
+            {citiesError}
           </div>
         )}
 
-        <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-2 pt-2 border-top">
+        <div
+          className={`d-flex flex-wrap align-items-center justify-content-between gap-2${
+            hideSearchControls ? '' : ' mt-2 pt-2 border-top'
+          }`}
+        >
           {hasForcedLocationOpen ? (
             <span
               className="badge rounded-pill bg-info-subtle text-info-emphasis border border-info-subtle small fw-semibold px-2 py-1"
@@ -1009,7 +1025,11 @@ function CityHospitalBrowser({
                 className="btn btn-sm btn-outline-secondary mt-2"
                 onClick={() => {
                   updateSearchQuery('')
-                  searchInputRef.current?.focus({ preventScroll: true })
+                  if (typeof onFocusSearch === 'function') {
+                    onFocusSearch()
+                  } else {
+                    searchInputRef.current?.focus({ preventScroll: true })
+                  }
                 }}
               >
                 Clear search

@@ -82,9 +82,12 @@ function CareGridHeader({
                 ))}
 
               {showAmbulance && (
-                <button type="button" className="btn btn-sm btn-outline-secondary caregrid-header-btn"
-                  onClick={() => setShowAmbulanceModal(true)}>
-                  Ambulance simulation
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-danger fw-semibold text-nowrap px-2 px-sm-3 caregrid-header-btn"
+                  onClick={() => setShowAmbulanceModal(true)}
+                >
+                  Ambulance (Demo)
                 </button>
               )}
 

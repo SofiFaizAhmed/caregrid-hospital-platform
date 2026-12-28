@@ -34,3 +34,23 @@ export function buildOpdTrackerCloseTarget({
     hash: '',
   }
 }
+
+/**
+ * Restore focus to the header Track OPD button only on a real open -> closed transition
+ * when focus was inside the unmounting tracker or dropped to body/null.
+ */
+export function shouldRestoreTrackerFocus({
+  wasOpen = false,
+  isOpen = false,
+  activeElement = null,
+  bodyElement = null,
+  focusWasInsideTracker = false,
+} = {}) {
+  if (!wasOpen || isOpen) {
+    return false
+  }
+  if (focusWasInsideTracker) {
+    return true
+  }
+  return !activeElement || activeElement === bodyElement
+}
