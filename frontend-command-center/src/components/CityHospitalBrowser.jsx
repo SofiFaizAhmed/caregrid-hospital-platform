@@ -348,7 +348,7 @@ function CityHospitalBrowser({
       setPrevControlledCity(normalized)
     }
     if (isCityControlled && typeof onCityChange === 'function') {
-      onCityChange(normalized, { clearSearch: true })
+      onCityChange(normalized, { clearSearch: false })
     } else {
       updateSearchQuery('')
     }
@@ -479,7 +479,7 @@ function CityHospitalBrowser({
     setCitySuggestion(null)
     setSuggestionNotice('')
     if (isCityControlled && typeof onCityChange === 'function') {
-      onCityChange(targetName, { clearSearch: true })
+      onCityChange(targetName, { clearSearch: false })
     } else {
       updateSearchQuery('')
     }
@@ -685,7 +685,7 @@ function CityHospitalBrowser({
             <button
               ref={locationToggleBtnRef}
               type="button"
-              className="btn btn-sm btn-link px-0 py-0 text-decoration-none fw-semibold caregrid-teal-link"
+              className="btn btn-sm btn-link px-0 text-decoration-none fw-semibold caregrid-teal-link caregrid-action-btn"
               aria-expanded={locationPanelExpanded}
               aria-controls="city-location-controls"
               onClick={() => setShowLocationControls(toggleLocationControls)}
@@ -704,7 +704,7 @@ function CityHospitalBrowser({
             {canFetchCityAvailability(selectedCity) && (
               <button
                 type="button"
-                className="btn btn-sm btn-outline-primary fw-semibold py-0 px-2"
+                className="btn btn-sm btn-outline-primary fw-semibold px-2 caregrid-action-btn"
                 onClick={() => fetchSelectedCity(selectedCity)}
                 disabled={feed.isRefreshing || feed.status === 'loading'}
               >
@@ -907,7 +907,7 @@ function CityHospitalBrowser({
                   setSuggestionNotice('')
                   dispatchLocation({ type: 'CLEAR', requestId })
                   if (isCityControlled && typeof onCityChange === 'function') {
-                    onCityChange(candidate.name, { clearSearch: true })
+                    onCityChange(candidate.name, { clearSearch: false })
                   } else {
                     updateSearchQuery('')
                   }

@@ -53,7 +53,7 @@ export default function HospitalDirectory({
   function applyCityChoice(rawCity) {
     const nextValue = getBackendCityName(rawCity)
     if (isCityControlled && typeof onCityChange === 'function') {
-      onCityChange(nextValue, { clearSearch: true })
+      onCityChange(nextValue, { clearSearch: false })
     } else {
       setInternalCity(nextValue)
       setInternalQuery('')
@@ -286,9 +286,9 @@ export default function HospitalDirectory({
             <h2 className="h5 mb-0 fw-bold caregrid-navy caregrid-hospital-name caregrid-flex-text">
               {group.city} <small>{group.state}</small>
             </h2>
-            <div className="d-flex flex-wrap align-items-center column-gap-2 row-gap-1 small text-secondary flex-shrink-0">
+            <div className="d-flex flex-wrap align-items-center column-gap-2 row-gap-1 small text-secondary caregrid-flex-text mw-100">
               <a
-                className="caregrid-teal-link fw-semibold text-nowrap"
+                className="caregrid-teal-link fw-semibold"
                 href={group.source}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -296,7 +296,7 @@ export default function HospitalDirectory({
               >
                 Official source ↗
               </a>
-              <span aria-hidden="true">·</span>
+              <span className="d-none d-sm-inline" aria-hidden="true">·</span>
               <span>Reviewed {group.reviewedDate}</span>
             </div>
           </div>

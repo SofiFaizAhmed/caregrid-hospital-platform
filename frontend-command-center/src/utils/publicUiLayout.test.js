@@ -216,4 +216,44 @@ describe('public UI simplification layout invariants', () => {
     const bedGrid = read('../components/BedGrid.jsx')
     assert.ok(bedGrid.includes('searchInputRef.current?.focus({ preventScroll: true })'))
   })
+
+  it('preserves search query on city narrowing, wraps 320px source metadata cleanly, and enforces 44px+ action targets', () => {
+    const page = read('../pages/HospitalsPage.jsx')
+    assert.ok(page.includes('function handleSharedCityChange(nextCity, { clearSearch = false } = {})'))
+    assert.ok(page.includes("handleSharedCityChange('', { clearSearch: true })"))
+
+    const browser = read('../components/CityHospitalBrowser.jsx')
+    assert.equal(browser.includes('clearSearch: true'), false)
+    assert.equal((browser.match(/clearSearch: false/g) || []).length, 3)
+
+    const locationToggleMatch = browser.match(
+      /<button[\s\S]*?ref=\{locationToggleBtnRef\}[\s\S]*?>/
+    )
+    assert.ok(locationToggleMatch)
+    assert.ok(locationToggleMatch[0].includes('caregrid-action-btn'))
+    assert.equal(locationToggleMatch[0].includes('py-0'), false)
+
+    const refreshBtnMatch = browser.match(
+      /<button[\s\S]*?onClick=\{\(\) => fetchSelectedCity\(selectedCity\)\}[\s\S]*?>/
+    )
+    assert.ok(refreshBtnMatch)
+    assert.ok(refreshBtnMatch[0].includes('caregrid-action-btn'))
+    assert.equal(refreshBtnMatch[0].includes('py-0'), false)
+
+    const dir = read('../components/HospitalDirectory.jsx')
+    assert.ok(dir.includes('onCityChange(nextValue, { clearSearch: false })'))
+    const sourceMetaMatch = dir.match(
+      /<div className="d-flex flex-wrap align-items-center column-gap-2 row-gap-1 small text-secondary[^"]*">[\s\S]*?<\/div>/
+    )
+    assert.ok(sourceMetaMatch)
+    assert.ok(sourceMetaMatch[0].includes('caregrid-flex-text'))
+    assert.ok(sourceMetaMatch[0].includes('mw-100'))
+    assert.ok(sourceMetaMatch[0].includes('column-gap-2'))
+    assert.ok(sourceMetaMatch[0].includes('row-gap-1'))
+    assert.ok(sourceMetaMatch[0].includes('d-none d-sm-inline'))
+    assert.equal(sourceMetaMatch[0].includes('flex-shrink-0'), false)
+    assert.equal(sourceMetaMatch[0].includes('text-nowrap'), false)
+    assert.equal(sourceMetaMatch[0].includes('overflow'), false)
+    assert.equal(sourceMetaMatch[0].includes('truncate'), false)
+  })
 })

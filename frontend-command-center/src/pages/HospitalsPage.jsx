@@ -159,7 +159,7 @@ function HospitalsPage({ signedIn = false }) {
     navigate(target, { replace })
   }
 
-  function handleSharedCityChange(nextCity, { clearSearch = true } = {}) {
+  function handleSharedCityChange(nextCity, { clearSearch = false } = {}) {
     const current = readFiltersForLocationKey(
       sharedHospitalFilterStore,
       locationKey,
