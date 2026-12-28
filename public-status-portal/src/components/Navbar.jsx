@@ -23,7 +23,7 @@ const STATUS_BADGE_MAP = {
     dotClass: 'bg-danger',
   },
   demo: {
-    label: 'Demo Mode (Fictional)',
+    label: 'Simulation (Fictional)',
     wrapperClass:
       'bg-primary-subtle text-primary-emphasis border-primary-subtle',
     dotClass: 'bg-primary',

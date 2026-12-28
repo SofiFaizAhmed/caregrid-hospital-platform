@@ -12,7 +12,7 @@ export const cityAvailability = {
       name: 'City General Hospital',
       area: 'Central District',
       distanceKm: 2.4,
-      emergencyPhone: '+91-11-2300-1001',
+      emergencyPhone: 'Contact unavailable',
       beds: {
         icu: { available: 6, total: 20 },
         hdu: { available: 6, total: 15 },
@@ -26,7 +26,7 @@ export const cityAvailability = {
       name: 'Northside Trauma & Care Center',
       area: 'North District',
       distanceKm: 4.8,
-      emergencyPhone: '+91-11-2300-1002',
+      emergencyPhone: 'Contact unavailable',
       beds: {
         icu: { available: 3, total: 15 },
         hdu: { available: 4, total: 12 },
@@ -40,7 +40,7 @@ export const cityAvailability = {
       name: 'East Metro Medical Institute',
       area: 'East District',
       distanceKm: 6.1,
-      emergencyPhone: '+91-11-2300-1003',
+      emergencyPhone: 'Contact unavailable',
       beds: {
         icu: { available: 0, total: 18 },
         hdu: { available: 2, total: 14 },
@@ -54,7 +54,7 @@ export const cityAvailability = {
       name: 'Westridge Civil Hospital',
       area: 'West District',
       distanceKm: 5.3,
-      emergencyPhone: '+91-11-2300-1004',
+      emergencyPhone: 'Contact unavailable',
       beds: {
         icu: { available: 8, total: 24 },
         hdu: { available: 9, total: 20 },
@@ -68,7 +68,7 @@ export const cityAvailability = {
       name: 'South Park Specialty Hospital',
       area: 'South District',
       distanceKm: 7.5,
-      emergencyPhone: '+91-11-2300-1005',
+      emergencyPhone: 'Contact unavailable',
       beds: {
         icu: { available: 2, total: 16 },
         hdu: { available: 3, total: 10 },

@@ -13,12 +13,6 @@ import {
 
 const POLL_INTERVAL_MS = 15_000
 
-const DEMO_TRACKING_CODES = [
-  'CG-9Z3C-7M4K',
-  'CG-8D5F-2J7Q',
-  'CG-3R8N-5V6T',
-  'CG-6W2Y-4B9H',
-]
 
 const PRIORITY_META = {
   NORMAL: {
@@ -263,10 +257,6 @@ function TokenTracker() {
     startLookup(tokenInput)
   }
 
-  function handleSampleClick(code) {
-    startLookup(code)
-  }
-
   function handleInputChange(event) {
     const nextValue = event.target.value
     setTokenInput(nextValue)
@@ -375,28 +365,6 @@ function TokenTracker() {
           </div>
         </form>
 
-        <div className="d-flex flex-wrap align-items-center gap-2 mt-3">
-          <span className="small text-secondary fw-semibold">
-            Sample Demo Tracking Codes:
-          </span>
-          {DEMO_TRACKING_CODES.map((code) => {
-            const isSelected = activeQuery === code && Boolean(token)
-            return (
-              <button
-                key={code}
-                type="button"
-                className={`btn btn-sm rounded-pill ${
-                  isSelected ? 'btn-primary' : 'btn-outline-secondary'
-                }`}
-                aria-pressed={isSelected}
-                onClick={() => handleSampleClick(code)}
-              >
-                {code}
-              </button>
-            )
-          })}
-        </div>
-
         {inputError && (
           <div
             id="token-input-error"
@@ -418,7 +386,7 @@ function TokenTracker() {
               aria-hidden="true"
             />
             <span className="small text-secondary">
-              Fetching live status for <strong>{activeQuery}</strong>…
+              Checking queue status…
             </span>
           </div>
         )}

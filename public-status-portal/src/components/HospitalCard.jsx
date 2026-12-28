@@ -80,7 +80,6 @@ function HospitalCard({ hospital, serverUpdatedAt = null, isStale = false }) {
     name,
     area,
     distanceKm,
-    emergencyPhone,
     beds,
     avgOpdWaitMins,
     status,
@@ -90,7 +89,6 @@ function HospitalCard({ hospital, serverUpdatedAt = null, isStale = false }) {
   } = hospital
 
   const isPaused = isHospitalPaused(hospital)
-  const telHref = `tel:${String(emergencyPhone ?? '').replace(/[^\d+]/g, '')}`
 
   if (isPaused) {
     const pausedTime = formatPortalTimestamp(publicPausedAt)
@@ -134,15 +132,9 @@ function HospitalCard({ hospital, serverUpdatedAt = null, isStale = false }) {
 
           <div className="mt-auto pt-2 border-top d-flex flex-wrap align-items-center justify-content-between gap-2">
             <span className="small text-secondary">
-              Call hospital directly to confirm beds
+              Reporting paused
             </span>
-            <a
-              href={telHref}
-              className="btn btn-sm btn-outline-primary fw-semibold"
-              aria-label={`Call emergency desk for ${name} at ${emergencyPhone}`}
-            >
-              {emergencyPhone}
-            </a>
+            <span className="small text-secondary">Contact unavailable</span>
           </div>
         </div>
       </article>
@@ -239,13 +231,7 @@ function HospitalCard({ hospital, serverUpdatedAt = null, isStale = false }) {
               <strong className="text-dark">{avgOpdWaitMins} mins</strong>
             </span>
 
-            <a
-              href={telHref}
-              className="btn btn-sm btn-outline-primary fw-semibold"
-              aria-label={`Call emergency desk for ${name} at ${emergencyPhone}`}
-            >
-              {emergencyPhone}
-            </a>
+            <span className="small text-secondary">Contact unavailable</span>
           </div>
 
           {formattedHospitalTime ? (

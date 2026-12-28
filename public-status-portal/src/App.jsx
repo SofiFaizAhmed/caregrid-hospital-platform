@@ -126,7 +126,7 @@ function App() {
       }
     }
 
-    // Load immediately on mount or when returning from Demo Mode.
+    // Load immediately on mount or when returning from Simulation.
     if (document.visibilityState !== 'hidden') {
       fetchLiveAvailability()
       startPolling()
@@ -233,7 +233,7 @@ function App() {
         <div className="d-flex flex-column flex-lg-row align-items-lg-end justify-content-between gap-3 mb-4">
           <div>
             <h1 className="h3 fw-bold text-dark mb-1">
-              Live Demo Hospital Availability (All Cities)
+              Simulated bed availability · Fictional hospitals
             </h1>
             <p className="text-secondary small mb-0">
               Anonymous bed availability and live OPD queue tracking across
@@ -252,13 +252,13 @@ function App() {
                 )}
                 {formattedServerUpdated && (
                   <p className="mb-0">
-                    {isDemo ? 'Demo snapshot updated:' : 'Hospital data updated:'}{' '}
+                    {isDemo ? 'Sample data updated:' : 'Hospital data updated:'}{' '}
                     <strong className="text-dark">
                       {formattedServerUpdated}
                     </strong>
                     {isDemo && feed.demoTick > 0 && (
                       <span className="ms-1 text-primary fw-semibold">
-                        (Demo tick #{feed.demoTick})
+                        (Update #{feed.demoTick})
                       </span>
                     )}
                   </p>
@@ -306,7 +306,7 @@ function App() {
                     className="btn btn-sm btn-outline-primary fw-semibold"
                     onClick={handleEnterDemoMode}
                   >
-                    View Demo Mode (Fictional Data)
+                    View Simulation (Fictional Data)
                   </button>
                 </>
               )}
@@ -333,7 +333,7 @@ function App() {
                     onClick={handleResetDemo}
                     disabled={feed.demoTick === 0}
                   >
-                    Reset Demo
+                    Reset simulation
                   </button>
                 </>
               )}
@@ -378,7 +378,7 @@ function App() {
               </strong>
               <span className="small">
                 No sample or cached bed counts are shown automatically. Retry
-                the live connection or opt into Demo Mode to preview fictional
+                the live connection or opt into Simulation to preview fictional
                 sample data.
                 {feed.errorMessage ? ` (${feed.errorMessage})` : ''}
               </span>
@@ -394,7 +394,7 @@ function App() {
           >
             <div>
               <strong className="d-block">
-                Demo Mode (Fictional Sample Data — Live Polling Paused)
+                Simulation (Fictional Sample Data — Live Polling Paused)
               </strong>
               <span className="small">
                 You are viewing fictional hospital records for preview only.
@@ -456,7 +456,7 @@ function App() {
                   className="btn btn-sm btn-outline-primary fw-semibold"
                   onClick={handleEnterDemoMode}
                 >
-                  View Demo Mode (Fictional Data)
+                  View Simulation (Fictional Data)
                 </button>
               </div>
             </section>

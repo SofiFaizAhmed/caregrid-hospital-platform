@@ -28,7 +28,7 @@ const FOOTER_META = {
       'Live bed counts cannot be reached right now and sample data is never shown automatically. Please contact hospitals directly.',
   },
   demo: {
-    badgeText: 'Demo Mode — Fictional Sample Data',
+    badgeText: 'Simulation — Fictional Sample Data',
     badgeClass:
       'bg-primary-subtle text-primary-emphasis border border-primary-subtle',
     description:
