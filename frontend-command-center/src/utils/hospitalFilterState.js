@@ -1,14 +1,12 @@
 import { normalizeCityName } from './cityHospitalFeed.js'
 
 /**
- * In-memory history filter state helpers for HospitalsPage.
- * - Keeps free-text search strictly in tab history memory (location.state), never in URLs or Web Storage.
- * - Tags every snapshot with a monotonic session epoch so Back/Forward can never restore another session's filters.
+ * Pure in-memory filter store keyed strictly by React Router's opaque `location.key`.
+ * - Zero writes to `window.history.state`, URLs, `localStorage`, or `sessionStorage`.
+ * - Synchronous reads/writes (no debounce race on rapid edit -> Back -> edit -> Forward).
+ * - Full `.clear()` on every auth/account transition blocks cross-account Browser Back.
+ * - Reloading the page always starts clean because the Map lives only in tab heap memory.
  */
-
-export function createEpochTracker() {
-  return { authSignature: null, seq: 0, epochKey: '' }
-}
 
 export function buildAuthSignature({
   sessionId = 0,
@@ -18,118 +16,70 @@ export function buildAuthSignature({
   return `${sessionId}:${username || ''}:${signedIn ? '1' : '0'}`
 }
 
-export function advanceFilterEpoch(tracker, authInfo) {
-  const safeTracker = tracker || createEpochTracker()
-  const authSignature = buildAuthSignature(authInfo)
-  if (safeTracker.authSignature === authSignature && safeTracker.epochKey) {
-    return safeTracker
-  }
-  const seq = (safeTracker.seq || 0) + 1
+export function normalizeFilterEntry({ selectedCity = '', searchQuery = '' } = {}) {
   return {
-    authSignature,
-    seq,
-    epochKey: `${seq}:${authSignature}`,
-  }
-}
-
-let moduleEpochTracker = createEpochTracker()
-
-export function getSessionFilterEpochKey(authInfo) {
-  moduleEpochTracker = advanceFilterEpoch(moduleEpochTracker, authInfo)
-  return moduleEpochTracker.epochKey
-}
-
-export function createHospitalFilterSnapshot({
-  epochKey,
-  selectedCity = '',
-  searchQuery = '',
-} = {}) {
-  return {
-    epochKey: typeof epochKey === 'string' ? epochKey : '',
     selectedCity: normalizeCityName(selectedCity),
     searchQuery: typeof searchQuery === 'string' ? searchQuery : '',
   }
 }
 
-export function readHospitalFiltersForEpoch({
-  locationState,
-  currentEpochKey,
-  fallbackCity = '',
-} = {}) {
-  const snapshot = locationState?.hospitalFilters
-  const hasSnapshot = Boolean(snapshot && typeof snapshot === 'object')
-
-  if (
-    hasSnapshot &&
-    typeof currentEpochKey === 'string' &&
-    currentEpochKey.length > 0 &&
-    snapshot.epochKey === currentEpochKey
-  ) {
-    return {
-      filters: {
-        selectedCity: normalizeCityName(snapshot.selectedCity),
-        searchQuery: typeof snapshot.searchQuery === 'string' ? snapshot.searchQuery : '',
-      },
-      isValidForEpoch: true,
-      hasSnapshot: true,
-    }
-  }
-
+export function createHospitalFilterStore() {
   return {
-    filters: {
-      selectedCity: normalizeCityName(fallbackCity),
-      searchQuery: '',
-    },
-    isValidForEpoch: false,
-    hasSnapshot,
+    authSignature: null,
+    entries: new Map(),
+    pendingViewFilters: null,
   }
 }
 
-export function buildLocationStateWithFilters(existingState, snapshot) {
-  const base =
-    existingState && typeof existingState === 'object' ? { ...existingState } : {}
-  return {
-    ...base,
-    hospitalFilters: createHospitalFilterSnapshot(snapshot),
-  }
-}
-
-export function patchCurrentHistoryFilters(
-  snapshot,
-  historyApi = typeof window !== 'undefined' ? window.history : null
-) {
-  if (!historyApi || typeof historyApi.replaceState !== 'function') {
+/**
+ * Clear the entire store whenever the active account/session changes.
+ * Idempotent within the same session so React StrictMode double-renders stay safe.
+ */
+export function syncFilterStoreAuth(store, authInfo) {
+  const nextSignature = buildAuthSignature(authInfo)
+  if (store.authSignature === nextSignature) {
     return false
   }
-  const currentState =
-    historyApi.state && typeof historyApi.state === 'object'
-      ? historyApi.state
-      : {}
-  const prevUsr =
-    currentState.usr && typeof currentState.usr === 'object'
-      ? currentState.usr
-      : {}
-  const nextState = {
-    ...currentState,
-    usr: buildLocationStateWithFilters(prevUsr, snapshot),
-  }
-  // Omit the 3rd arg so pathname, search, and hash stay completely untouched.
-  historyApi.replaceState(nextState, '')
+  store.authSignature = nextSignature
+  store.entries.clear()
+  store.pendingViewFilters = null
   return true
 }
 
-export function flushFilterSnapshotBeforeNavigate({
-  timerRef,
-  clearTimerFn = clearTimeout,
-  existingState,
-  snapshot,
-  historyApi = typeof window !== 'undefined' ? window.history : null,
-} = {}) {
-  if (timerRef && timerRef.current !== null && timerRef.current !== undefined) {
-    clearTimerFn(timerRef.current)
-    timerRef.current = null
+/**
+ * Read the filter entry for `locationKey`, seeding once from `pendingViewFilters`
+ * or `fallbackCity`. Stores into the Map FIRST so StrictMode's 2nd render reads the
+ * exact same entry from `store.entries.get(locationKey)` instead of seeing null.
+ */
+export function readFiltersForLocationKey(
+  store,
+  locationKey,
+  { fallbackCity = '' } = {}
+) {
+  const key = typeof locationKey === 'string' && locationKey ? locationKey : 'default'
+  if (store.entries.has(key)) {
+    return store.entries.get(key)
   }
-  const cleanSnapshot = createHospitalFilterSnapshot(snapshot)
-  patchCurrentHistoryFilters(cleanSnapshot, historyApi)
-  return buildLocationStateWithFilters(existingState, cleanSnapshot)
+
+  const seeded = store.pendingViewFilters
+    ? normalizeFilterEntry(store.pendingViewFilters)
+    : normalizeFilterEntry({ selectedCity: fallbackCity, searchQuery: '' })
+  store.entries.set(key, seeded)
+  store.pendingViewFilters = null
+  return seeded
 }
+
+export function writeFiltersForLocationKey(store, locationKey, filters) {
+  const key = typeof locationKey === 'string' && locationKey ? locationKey : 'default'
+  const clean = normalizeFilterEntry(filters)
+  store.entries.set(key, clean)
+  return clean
+}
+
+export function stagePendingViewFilters(store, filters) {
+  const clean = normalizeFilterEntry(filters)
+  store.pendingViewFilters = clean
+  return clean
+}
+
+export const sharedHospitalFilterStore = createHospitalFilterStore()

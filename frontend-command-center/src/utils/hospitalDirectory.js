@@ -167,6 +167,32 @@ export function getBackendCityName(input) {
   return resolveDirectoryEntry(cleaned)?.backendName || cleaned
 }
 
+export const AMBIGUOUS_DIRECTORY_CITIES = Object.freeze({
+  aurangabad: Object.freeze([
+    Object.freeze({
+      cityId: 'chhatrapati-sambhajinagar-mh',
+      label: 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+      backendName: 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+      hasDirectoryListings: true,
+    }),
+    Object.freeze({
+      cityId: 'aurangabad-br',
+      label: 'Aurangabad, Bihar',
+      backendName: 'Aurangabad, Bihar',
+      hasDirectoryListings: false,
+    }),
+  ]),
+})
+
+export function getAmbiguousDirectoryChoices(input) {
+  const key = normalized(input)
+  return AMBIGUOUS_DIRECTORY_CITIES[key] || []
+}
+
+export function isAmbiguousDirectoryCity(input) {
+  return getAmbiguousDirectoryChoices(input).length > 0
+}
+
 export function findHospitals(selectedCity, query) {
   const trimmedCity = cleanText(selectedCity)
   const matchedEntry = trimmedCity ? resolveDirectoryEntry(trimmedCity) : null

@@ -4,219 +4,169 @@ import path from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
-  advanceFilterEpoch,
-  buildLocationStateWithFilters,
-  createEpochTracker,
-  createHospitalFilterSnapshot,
-  flushFilterSnapshotBeforeNavigate,
-  patchCurrentHistoryFilters,
-  readHospitalFiltersForEpoch,
+  createHospitalFilterStore,
+  normalizeFilterEntry,
+  readFiltersForLocationKey,
+  stagePendingViewFilters,
+  syncFilterStoreAuth,
+  writeFiltersForLocationKey,
 } from './hospitalFilterState.js'
+import { isOpdTrackerHash } from './opdTrackerToggle.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const read = (rel) => fs.readFileSync(path.join(here, rel), 'utf8')
 
-function createMockHistory(initialState = { idx: 0, key: 'k0', usr: null }) {
-  const calls = []
-  return {
-    state: initialState,
-    calls,
-    replaceState(...args) {
-      calls.push(args)
-      this.state = args[0]
-    },
-  }
-}
+describe('hospitalFilterState heap Map store & tracker regression tests', () => {
+  it('uses distinct sibling React keys in HospitalsPage so Track OPD never duplicates across open/close/Back/Forward', () => {
+    const page = read('../pages/HospitalsPage.jsx')
+    assert.ok(page.includes('key={`tracker-${sessionId}`}'))
+    assert.ok(page.includes('key={`sim-${sessionId}`}'))
+    assert.ok(page.includes('key={`dir-${sessionId}`}'))
+    assert.equal(page.includes('key={sessionId}'), false, 'No duplicate shared key={sessionId} siblings')
 
-describe('hospitalFilterState persistence, epoch isolation, and privacy', () => {
-  it('generates a strictly new monotonic epoch on every transition including Guest -> User A -> Guest with repeated sessionId', () => {
-    let tracker = createEpochTracker()
-    tracker = advanceFilterEpoch(tracker, { sessionId: 0, username: null, signedIn: false })
-    const guest1 = tracker.epochKey
+    // Simulate Directory -> Track OPD -> Close -> Track OPD -> Back -> Forward
+    const history = [
+      { key: 'k1', hash: '' },
+    ]
+    let idx = 0
+    const trackerCount = () => (isOpdTrackerHash(history[idx].hash) ? 1 : 0)
 
-    // Same guest session keeps identical epoch (e.g., StrictMode / remount)
-    tracker = advanceFilterEpoch(tracker, { sessionId: 0, username: null, signedIn: false })
-    assert.equal(tracker.epochKey, guest1)
+    assert.equal(trackerCount(), 0) // Directory
+    history.push({ key: 'k2', hash: '#opd-tracker-heading' }); idx = 1
+    assert.equal(trackerCount(), 1) // Track OPD
+    history[idx] = { key: 'k3', hash: '' }
+    assert.equal(trackerCount(), 0) // Close (replace)
+    history.push({ key: 'k4', hash: '#opd-tracker-heading' }); idx = 2
+    assert.equal(trackerCount(), 1) // Track OPD again
+    idx = 1
+    assert.equal(trackerCount(), 0) // Back
+    idx = 2
+    assert.equal(trackerCount(), 1) // Forward
 
-    // Sign in as User A
-    tracker = advanceFilterEpoch(tracker, { sessionId: 1, username: 'alice', signedIn: true })
-    const alice1 = tracker.epochKey
-    assert.notEqual(alice1, guest1)
+    const tracker = read('../components/OpdTokenTracker.jsx')
+    assert.ok(tracker.includes('abortActiveRequest()'))
+  })
 
-    // Sign out back to Guest EVEN IF sessionId repeated as 0
-    tracker = advanceFilterEpoch(tracker, { sessionId: 0, username: null, signedIn: false })
-    const guest2 = tracker.epochKey
-    assert.notEqual(guest2, guest1)
-    assert.notEqual(guest2, alice1)
+  it('stores filters exclusively in heap memory with zero history.replaceState, URL, or Web Storage leakage', () => {
+    const stripComments = (src) =>
+      src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    const helper = stripComments(read('./hospitalFilterState.js'))
+    const page = stripComments(read('../pages/HospitalsPage.jsx'))
+    for (const source of [helper, page]) {
+      assert.equal(source.includes('replaceState'), false)
+      assert.equal(source.includes('pushState'), false)
+      assert.equal(source.includes('history.state'), false)
+      assert.equal(source.includes('localStorage'), false)
+      assert.equal(source.includes('sessionStorage'), false)
+      assert.equal(source.includes('?q='), false)
+      assert.equal(source.includes('setTimeout'), false, 'No debounce timer allowed')
+    }
 
-    // Sign in as User B
-    tracker = advanceFilterEpoch(tracker, { sessionId: 1, username: 'bob', signedIn: true })
-    const bob1 = tracker.epochKey
-    assert.notEqual(bob1, alice1)
-    assert.notEqual(bob1, guest2)
-
-    // Sign back in as User A later — must never reuse alice1
-    tracker = advanceFilterEpoch(tracker, { sessionId: 1, username: 'alice', signedIn: true })
-    const alice2 = tracker.epochKey
-    assert.notEqual(alice2, alice1)
-    assert.notEqual(alice2, bob1)
-
-    // Pressing Browser Back onto alice1 or guest1 snapshots while signed in as alice2 MUST be rejected
-    const alice1State = buildLocationStateWithFilters(null, {
-      epochKey: alice1,
-      selectedCity: 'Mumbai, Maharashtra',
-      searchQuery: 'Fort',
+    const sanitized = normalizeFilterEntry({
+      selectedCity: '  New   Delhi ',
+      searchQuery: 'Dwarka',
+      username: 'alice',
+      trackingCode: 'CG-0000-0000',
+      latitude: 28.6,
+      longitude: 77.2,
     })
-    const rejected = readHospitalFiltersForEpoch({
-      locationState: alice1State,
-      currentEpochKey: alice2,
-      fallbackCity: 'New Delhi',
-    })
-    assert.equal(rejected.isValidForEpoch, false)
-    assert.equal(rejected.hasSnapshot, true)
-    assert.deepEqual(rejected.filters, {
-      selectedCity: 'New Delhi',
-      searchQuery: '',
-    })
+    assert.deepEqual(Object.keys(sanitized).sort(), ['searchQuery', 'selectedCity'])
+    assert.deepEqual(sanitized, { selectedCity: 'New Delhi', searchQuery: 'Dwarka' })
+  })
 
-    // Guest pressing Back onto User A's entry gets blank fallback
-    const guestRejected = readHospitalFiltersForEpoch({
-      locationState: alice1State,
-      currentEpochKey: guest2,
-      fallbackCity: '',
-    })
-    assert.equal(guestRejected.isValidForEpoch, false)
-    assert.deepEqual(guestRejected.filters, {
+  it('keeps rapid synchronous edit -> Back -> edit -> Forward exact and StrictMode-safe with zero debounce race', () => {
+    const store = createHospitalFilterStore()
+    syncFilterStoreAuth(store, { sessionId: 0, username: null, signedIn: false })
+
+    // Initial Directory entry k1
+    assert.deepEqual(readFiltersForLocationKey(store, 'k1'), {
       selectedCity: '',
       searchQuery: '',
     })
-  })
 
-  it('persists city and free-text search across same-epoch Directory <-> Simulation and Back/Forward', () => {
-    const tracker = advanceFilterEpoch(createEpochTracker(), {
-      sessionId: 0,
-      username: null,
-      signedIn: false,
-    })
-    const snapshot = createHospitalFilterSnapshot({
-      epochKey: tracker.epochKey,
-      selectedCity: '  Chhatrapati   Sambhajinagar (Aurangabad), Maharashtra ',
-      searchQuery: 'CIDCO',
-      // Extra sensitive-looking fields must be stripped unconditionally
-      trackingCode: 'CG-0000-0000',
-      password: 'never-store-this',
-      latitude: 19.87,
-      longitude: 75.34,
-    })
-
-    assert.deepEqual(Object.keys(snapshot).sort(), [
-      'epochKey',
-      'searchQuery',
-      'selectedCity',
-    ])
-    assert.equal(
-      snapshot.selectedCity,
-      'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra'
-    )
-    assert.equal(snapshot.searchQuery, 'CIDCO')
-
-    const navState = buildLocationStateWithFilters({ customFlag: true }, snapshot)
-    assert.equal(navState.customFlag, true)
-
-    const restored = readHospitalFiltersForEpoch({
-      locationState: navState,
-      currentEpochKey: tracker.epochKey,
-      fallbackCity: '',
-    })
-    assert.equal(restored.isValidForEpoch, true)
-    assert.deepEqual(restored.filters, {
+    // User edits k1 synchronously
+    writeFiltersForLocationKey(store, 'k1', {
       selectedCity: 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
       searchQuery: 'CIDCO',
     })
+
+    // User switches to Simulation (k2) — stages pending filters
+    stagePendingViewFilters(store, {
+      selectedCity: 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+      searchQuery: 'CIDCO',
+    })
+
+    // React StrictMode double-render on k2: both renders read the exact same entry!
+    const render1 = readFiltersForLocationKey(store, 'k2')
+    const render2 = readFiltersForLocationKey(store, 'k2')
+    assert.deepEqual(render1, {
+      selectedCity: 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+      searchQuery: 'CIDCO',
+    })
+    assert.deepEqual(render2, render1)
+    assert.equal(store.pendingViewFilters, null)
+
+    // Edit k2 immediately, Back to k1, edit k1 immediately, Forward to k2
+    writeFiltersForLocationKey(store, 'k2', {
+      selectedCity: 'Mumbai, Maharashtra',
+      searchQuery: 'Fort',
+    })
+    assert.deepEqual(readFiltersForLocationKey(store, 'k1'), {
+      selectedCity: 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+      searchQuery: 'CIDCO',
+    })
+    writeFiltersForLocationKey(store, 'k1', {
+      selectedCity: 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+      searchQuery: 'Jalna',
+    })
+    assert.deepEqual(readFiltersForLocationKey(store, 'k2'), {
+      selectedCity: 'Mumbai, Maharashtra',
+      searchQuery: 'Fort',
+    })
+    assert.deepEqual(readFiltersForLocationKey(store, 'k1'), {
+      selectedCity: 'Chhatrapati Sambhajinagar (Aurangabad), Maharashtra',
+      searchQuery: 'Jalna',
+    })
   })
 
-  it('cancels pending debounce and flushes latest filters synchronously before immediate navigation', () => {
-    const clearedIds = []
-    const timerRef = { current: 42 }
-    const historyApi = createMockHistory({
-      idx: 1,
-      key: 'dir-entry',
-      usr: { existingUsrKey: 'keep-me' },
+  it('clears the entire filter Map on account changes so cross-account Back returns clean defaults', () => {
+    const store = createHospitalFilterStore()
+    syncFilterStoreAuth(store, { sessionId: 1, username: 'alice', signedIn: true })
+    writeFiltersForLocationKey(store, 'alice-k1', {
+      selectedCity: 'Mumbai, Maharashtra',
+      searchQuery: 'Saifee',
+    })
+    stagePendingViewFilters(store, {
+      selectedCity: 'Mumbai, Maharashtra',
+      searchQuery: 'Saifee',
     })
 
-    const nextState = flushFilterSnapshotBeforeNavigate({
-      timerRef,
-      clearTimerFn: (id) => clearedIds.push(id),
-      existingState: historyApi.state.usr,
-      snapshot: {
-        epochKey: '1:0::0',
-        selectedCity: 'Bengaluru, Karnataka',
-        searchQuery: 'Hebbal',
-      },
-      historyApi,
-    })
-
-    // Debounce timer cancelled immediately
-    assert.deepEqual(clearedIds, [42])
-    assert.equal(timerRef.current, null)
-
-    // Current history entry patched synchronously WITHOUT touching URL (only 2 args)
-    assert.equal(historyApi.calls.length, 1)
-    assert.equal(historyApi.calls[0].length, 2)
-    assert.equal(historyApi.state.idx, 1)
-    assert.equal(historyApi.state.key, 'dir-entry')
-    assert.equal(historyApi.state.usr.existingUsrKey, 'keep-me')
-    assert.deepEqual(historyApi.state.usr.hospitalFilters, {
-      epochKey: '1:0::0',
-      selectedCity: 'Bengaluru, Karnataka',
-      searchQuery: 'Hebbal',
-    })
-
-    // Returned state for pushed route carries the exact same latest filters
-    assert.equal(nextState.existingUsrKey, 'keep-me')
-    assert.deepEqual(nextState.hospitalFilters, {
-      epochKey: '1:0::0',
-      selectedCity: 'Bengaluru, Karnataka',
-      searchQuery: 'Hebbal',
-    })
-
-    // Standalone patch preserves existing wrapper state and omits URL arg
+    // Same session is idempotent (StrictMode-safe)
     assert.equal(
-      patchCurrentHistoryFilters(
-        { epochKey: '1:0::0', selectedCity: '', searchQuery: 'Fort' },
-        historyApi
-      ),
+      syncFilterStoreAuth(store, { sessionId: 1, username: 'alice', signedIn: true }),
+      false
+    )
+    assert.equal(store.entries.size, 1)
+
+    // Sign out back to Guest (even if sessionId repeated as 0) wipes Map & pending filters
+    assert.equal(
+      syncFilterStoreAuth(store, { sessionId: 0, username: null, signedIn: false }),
       true
     )
-    assert.equal(historyApi.calls[1].length, 2)
-    assert.equal(historyApi.state.usr.hospitalFilters.searchQuery, 'Fort')
-  })
+    assert.equal(store.entries.size, 0)
+    assert.equal(store.pendingViewFilters, null)
 
-  it('wires HospitalsPage with zero URL search params or Web Storage while keeping tracker and controlled views intact', () => {
-    const page = read('../pages/HospitalsPage.jsx')
-    assert.equal(page.includes('localStorage'), false)
-    assert.equal(page.includes('sessionStorage'), false)
-    assert.equal(page.includes('?q='), false)
-    assert.equal(page.includes("searchParams.set('q'"), false)
-    assert.equal(page.includes('trackingCode'), false)
-    assert.ok(page.includes('getSessionFilterEpochKey'))
-    assert.ok(page.includes('flushFilterSnapshotBeforeNavigate'))
-    assert.ok(page.includes('navigateWithFilters(pathname)'))
-    assert.ok(page.includes("navigateWithFilters({ pathname, search: '?view=simulation' })"))
-    assert.ok(page.includes('navigateWithFilters(buildOpdTrackerOpenTarget({ pathname, search }))'))
-    assert.ok(page.includes('navigateWithFilters(buildOpdTrackerCloseTarget({ pathname, search }), {'))
-    assert.ok(page.includes('selectedCity={activeFilters.selectedCity}'))
-    assert.ok(page.includes('searchQuery={activeFilters.searchQuery}'))
+    // Guest pressing Back onto alice-k1 gets clean blank default
+    assert.deepEqual(
+      readFiltersForLocationKey(store, 'alice-k1', { fallbackCity: '' }),
+      { selectedCity: '', searchQuery: '' }
+    )
 
-    const dir = read('../components/HospitalDirectory.jsx')
-    assert.ok(dir.includes('resolveCanonicalCityId(effectiveCity)'))
-    assert.ok(dir.includes('queryInputRef.current?.focus({ preventScroll: true })'))
-
-    const browser = read('../components/CityHospitalBrowser.jsx')
-    assert.ok(browser.includes('isCityControlled'))
-    assert.ok(browser.includes('isSearchControlled'))
-    assert.ok(browser.includes('searchInputRef.current?.focus({ preventScroll: true })'))
-    assert.equal(browser.includes('localStorage'), false)
-    assert.equal(browser.includes('sessionStorage'), false)
+    // Sign in as User B with savedCity='New Delhi' wipes Guest state
+    syncFilterStoreAuth(store, { sessionId: 2, username: 'bob', signedIn: true })
+    assert.deepEqual(
+      readFiltersForLocationKey(store, 'alice-k1', { fallbackCity: 'New Delhi' }),
+      { selectedCity: 'New Delhi', searchQuery: '' }
+    )
   })
 })

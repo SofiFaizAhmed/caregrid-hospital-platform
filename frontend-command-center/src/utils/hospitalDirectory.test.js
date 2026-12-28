@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   directory,
   directoryCity,
   findHospitals,
+  getAmbiguousDirectoryChoices,
   getBackendCityName,
+  isAmbiguousDirectoryCity,
   resolveCanonicalCityId,
 } from './hospitalDirectory.js'
 
@@ -76,6 +81,30 @@ test('Aurangabad, Bihar and unqualified Aurangabad never silently match Maharash
   }
   assert.equal(getBackendCityName('Aurangabad, Bihar'), 'Aurangabad, Bihar')
   assert.equal(getBackendCityName('Aurangabad'), 'Aurangabad')
+  assert.equal(isAmbiguousDirectoryCity('Aurangabad'), true)
+  assert.equal(isAmbiguousDirectoryCity('  aurangabad  '), true)
+  assert.equal(isAmbiguousDirectoryCity('Aurangabad, Maharashtra'), false)
+  assert.equal(isAmbiguousDirectoryCity('Aurangabad, Bihar'), false)
+
+  const choices = getAmbiguousDirectoryChoices('Aurangabad')
+  assert.deepEqual(
+    choices.map((c) => c.cityId),
+    ['chhatrapati-sambhajinagar-mh', 'aurangabad-br']
+  )
+  assert.equal(choices[0].hasDirectoryListings, true)
+  assert.equal(choices[1].hasDirectoryListings, false)
+
+  const here = path.dirname(fileURLToPath(import.meta.url))
+  const dirSource = fs.readFileSync(
+    path.join(here, '../components/HospitalDirectory.jsx'),
+    'utf8'
+  )
+  assert.ok(dirSource.includes('getAmbiguousDirectoryChoices(effectiveCity)'))
+  assert.ok(dirSource.includes('Show all cities'))
+  assert.ok(dirSource.includes('Multiple cities match'))
+  assert.ok(dirSource.includes('citySelectRef.current?.focus({ preventScroll: true })'))
+  assert.ok(dirSource.includes('queryInputRef.current?.focus({ preventScroll: true })'))
+  assert.ok(dirSource.includes('No directory listings for'))
 })
 
 test('filters support punctuation, locality and aliases while respecting the selected city', () => {
