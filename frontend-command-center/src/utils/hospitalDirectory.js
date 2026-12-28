@@ -1,4 +1,6 @@
-// Public facts checked against the linked government directories on 27 Dec 2026.
+export const DIRECTORY_REVIEWED_DATE = '27 December 2026'
+
+// Public facts checked against the linked public directories on 27 Dec 2026.
 // Keep these records separate from the practice API, which publishes fictional beds.
 export const directory = [
   {
@@ -212,4 +214,43 @@ export function findHospitals(selectedCity, query) {
       ),
     }))
     .filter((group) => group.hospitals.length)
+}
+
+/**
+ * Format explicit directory result counts so real public listings can never be
+ * confused with fictional simulated hospitals.
+ */
+export function formatDirectoryCountLabel({
+  count = 0,
+  cityCount = 0,
+  isAmbiguous = false,
+} = {}) {
+  if (isAmbiguous) {
+    return 'Choose a state to view hospital directory listings'
+  }
+  const safeCount = Number.isFinite(count) && count >= 0 ? count : 0
+  const unit =
+    safeCount === 1
+      ? 'hospital directory listing'
+      : 'hospital directory listings'
+  if (cityCount > 1) {
+    return `${safeCount} ${unit} across ${cityCount} cities`
+  }
+  return `${safeCount} ${unit}`
+}
+
+/**
+ * Group matching real directory entries by city with one shared official source
+ * link and review date per city heading (never repeated per hospital card).
+ */
+export function buildDirectoryCityGroups(selectedCity, query) {
+  return findHospitals(selectedCity, query).map((group) => ({
+    cityId: group.cityId,
+    city: group.city,
+    state: group.state,
+    source: group.source,
+    sourceLabel: `Official directory for ${group.city}`,
+    reviewedDate: DIRECTORY_REVIEWED_DATE,
+    hospitals: group.hospitals.map(([name, area]) => ({ name, area })),
+  }))
 }

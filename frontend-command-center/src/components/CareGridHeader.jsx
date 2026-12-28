@@ -43,7 +43,7 @@ function CareGridHeader({
 
   return (
     <>
-      <header className="bg-white border-bottom shadow-sm">
+      <header className="bg-white border-bottom">
         <nav
           className="navbar container caregrid-public-container px-3 py-2"
           aria-label="CareGrid navigation"

@@ -9,6 +9,7 @@ import {
   OPD_TRACKER_HEADING_ID,
   buildOpdTrackerCloseTarget,
   buildOpdTrackerOpenTarget,
+  focusControlVisibly,
   isOpdTrackerHash,
   shouldPushOpdTrackerHistory,
   shouldRestoreTrackerFocus,
@@ -81,6 +82,39 @@ describe('opdTrackerToggle helpers', () => {
     assert.ok(headerSource.includes('id={HEADER_TRACK_OPD_BUTTON_ID}'))
     assert.equal(HEADER_TRACK_OPD_BUTTON_ID, 'header-track-opd-btn')
     assert.ok(source.includes('shouldRestoreTrackerFocus({'))
+    assert.ok(source.includes('focusControlVisibly(document.getElementById(HEADER_TRACK_OPD_BUTTON_ID))'))
+  })
+
+  it('focusControlVisibly calls focus without preventScroll and scrolls nearest into view safely', () => {
+    const calls = []
+    const el = {
+      focus(...args) {
+        calls.push(['focus', args])
+      },
+      scrollIntoView(options) {
+        calls.push(['scrollIntoView', options])
+      },
+    }
+    assert.equal(focusControlVisibly(el), true)
+    assert.deepEqual(calls, [
+      ['focus', []],
+      ['scrollIntoView', { block: 'nearest' }],
+    ])
+
+    // Works without scrollIntoView method
+    let focusedOnly = false
+    assert.equal(focusControlVisibly({ focus() { focusedOnly = true } }), true)
+    assert.equal(focusedOnly, true)
+
+    // Null-safe and non-focusable-safe
+    assert.equal(focusControlVisibly(null), false)
+    assert.equal(focusControlVisibly(undefined), false)
+    let scrolledOnly = false
+    assert.equal(
+      focusControlVisibly({ scrollIntoView() { scrolledOnly = true } }),
+      false
+    )
+    assert.equal(scrolledOnly, true)
   })
 
   it('restores focus on Browser Back only when closing from inside the tracker or when focus dropped to body', () => {

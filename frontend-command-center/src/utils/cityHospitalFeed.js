@@ -421,3 +421,33 @@ export function formatFeedTimestamp(isoString) {
     timeStyle: 'medium',
   })
 }
+
+/**
+ * Format simulated hospital counts clearly, keeping filtered search matches
+ * explicitly separate from city-wide simulated bed totals.
+ */
+export function formatSimulatedCountSummary({
+  filteredCount = 0,
+  totalLiveCount = 0,
+  pausedCount = 0,
+  hasSearchQuery = false,
+} = {}) {
+  const safeFiltered =
+    Number.isFinite(filteredCount) && filteredCount >= 0 ? filteredCount : 0
+  const safeLive =
+    Number.isFinite(totalLiveCount) && totalLiveCount >= 0 ? totalLiveCount : 0
+  const safePaused =
+    Number.isFinite(pausedCount) && pausedCount >= 0 ? pausedCount : 0
+  const unit = (n) => (n === 1 ? 'simulated hospital' : 'simulated hospitals')
+
+  return {
+    matchLabel: hasSearchQuery
+      ? `${safeFiltered} ${unit(safeFiltered)} matching your search`
+      : `${safeFiltered} ${unit(safeFiltered)}`,
+    isFiltered: Boolean(hasSearchQuery),
+    totalsHeading:
+      safePaused > 0
+        ? `City-wide simulated bed totals (${safeLive} reporting · ${safePaused} paused, excluded)`
+        : `City-wide simulated bed totals (${safeLive} ${unit(safeLive)})`,
+  }
+}

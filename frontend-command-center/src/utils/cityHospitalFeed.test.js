@@ -13,6 +13,7 @@ import {
   computeCityBedTotals,
   createInitialCityFeedState,
   filterHospitalsByQuery,
+  formatSimulatedCountSummary,
   getCityFeedBadge,
   getHospitalStatusMeta,
   groupAndSummarizeByCity,
@@ -469,5 +470,55 @@ describe('cityHospitalFeed helpers', () => {
     } finally {
       globalThis.fetch = originalFetch
     }
+  })
+
+  it('distinguishes filtered simulated match counts from city-wide simulated bed totals and handles all-city idle vs empty search', () => {
+    const filteredOne = formatSimulatedCountSummary({
+      filteredCount: 1,
+      totalLiveCount: 5,
+      pausedCount: 0,
+      hasSearchQuery: true,
+    })
+    assert.equal(filteredOne.matchLabel, '1 simulated hospital matching your search')
+    assert.equal(filteredOne.isFiltered, true)
+    assert.equal(
+      filteredOne.totalsHeading,
+      'City-wide simulated bed totals (5 simulated hospitals)'
+    )
+
+    const filteredZeroWithPaused = formatSimulatedCountSummary({
+      filteredCount: 0,
+      totalLiveCount: 4,
+      pausedCount: 1,
+      hasSearchQuery: true,
+    })
+    assert.equal(
+      filteredZeroWithPaused.matchLabel,
+      '0 simulated hospitals matching your search'
+    )
+    assert.equal(
+      filteredZeroWithPaused.totalsHeading,
+      'City-wide simulated bed totals (4 reporting · 1 paused, excluded)'
+    )
+
+    const unfiltered = formatSimulatedCountSummary({
+      filteredCount: 5,
+      totalLiveCount: 5,
+      pausedCount: 0,
+      hasSearchQuery: false,
+    })
+    assert.equal(unfiltered.matchLabel, '5 simulated hospitals')
+    assert.equal(unfiltered.isFiltered, false)
+    assert.equal(
+      unfiltered.totalsHeading,
+      'City-wide simulated bed totals (5 simulated hospitals)'
+    )
+
+    // Opening simulation with All cities selected stays idle until a city is chosen
+    assert.equal(createInitialCityFeedState('').status, 'idle')
+    // Single-city search for a non-matching name returns 0 matches without altering city totals
+    const cityList = [HOSP_ND_LIVE]
+    assert.equal(filterHospitalsByQuery(cityList, 'Nonexistent Hospital').length, 0)
+    assert.equal(computeCityBedTotals(cityList).liveCount, 1)
   })
 })

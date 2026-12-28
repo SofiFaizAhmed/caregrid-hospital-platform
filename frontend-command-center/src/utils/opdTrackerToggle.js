@@ -54,3 +54,22 @@ export function shouldRestoreTrackerFocus({
   }
   return !activeElement || activeElement === bodyElement
 }
+
+/**
+ * Move keyboard focus to a control and keep it visible in the viewport.
+ * Intentionally omits preventScroll so returning from scrolled lists or modals stays obvious.
+ */
+export function focusControlVisibly(element) {
+  if (!element) {
+    return false
+  }
+  let focused = false
+  if (typeof element.focus === 'function') {
+    element.focus()
+    focused = true
+  }
+  if (typeof element.scrollIntoView === 'function') {
+    element.scrollIntoView({ block: 'nearest' })
+  }
+  return focused
+}

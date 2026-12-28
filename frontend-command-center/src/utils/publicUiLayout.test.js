@@ -42,18 +42,35 @@ describe('public UI simplification layout invariants', () => {
     assert.ok(page.includes('aria-controls="simulated-availability-panel"'))
     assert.ok(page.includes("new URLSearchParams(search).get('view') === 'simulation'"))
     assert.ok(page.includes('showAmbulance={isSimulationOpen}'))
-    assert.ok(page.indexOf('<HospitalDirectory') < page.indexOf('Explore simulated availability'))
+    assert.ok(
+      page.indexOf('id="simulated-availability-toggle"') <
+        page.indexOf('</section>'),
+      'Keep Explore simulated availability toggle inside the compact search card'
+    )
+    assert.ok(
+      page.indexOf('id="simulated-availability-panel"') <
+        page.indexOf('<HospitalDirectory'),
+      'Render expanded simulated availability directly below the search card above the directory'
+    )
     assert.ok(page.indexOf('<CityHospitalBrowser') > page.indexOf('{isTrackerOpen && ('))
+    assert.ok(page.includes('formatDirectoryCountLabel({'))
+    assert.ok(page.includes('onExploreSimulation={handleExploreSimulationFromEmpty}'))
+    assert.ok(page.includes('onClearSearch={handleClearSearchOnly}'))
 
     const css = read('../index.css')
     assert.equal(css.includes('.directory-switch'), false)
     assert.ok(css.includes('.caregrid-simulation-panel'))
+    assert.ok(css.includes('.caregrid-sim-toggle-btn'))
 
     const dir = read('../components/HospitalDirectory.jsx')
     assert.ok(dir.includes('hideSearchControls'))
     assert.ok(dir.includes('Live availability unknown.'))
+    assert.ok(dir.includes('Explore simulated availability'))
+    assert.ok(dir.includes('Clear search'))
     const browser = read('../components/CityHospitalBrowser.jsx')
     assert.ok(browser.includes('hideSearchControls'))
+    assert.ok(browser.includes('Pick a city in the City selector to view simulated beds'))
+    assert.ok(browser.includes('formatSimulatedCountSummary({'))
   })
 
   it('keeps CityHospitalBrowser compact with location disclosure, consistent hospital list, and zero hardcoded example city', () => {
@@ -193,8 +210,8 @@ describe('public UI simplification layout invariants', () => {
     assert.equal(overview.includes('min-w-0'), false, 'Do not rely on nonexistent Bootstrap min-w-0')
 
     const directory = read('../components/HospitalDirectory.jsx')
-    assert.ok(directory.includes('queryInputRef.current?.focus({ preventScroll: true })'))
-    assert.ok(browser.includes('searchInputRef.current?.focus({ preventScroll: true })'))
+    assert.ok(directory.includes('focusControlVisibly(queryInputRef.current)'))
+    assert.ok(browser.includes('focusControlVisibly(searchInputRef.current)'))
 
     const bedGrid = read('../components/BedGrid.jsx')
     assert.ok(bedGrid.includes('searchInputRef.current?.focus({ preventScroll: true })'))

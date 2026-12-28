@@ -1,6 +1,7 @@
 /* Minimal base styles complementing Bootstrap 5.3.9 (loaded via CDN). */
 :root {
   --cg-navy: #122d4c;
+  --cg-slate: #4d6278;
   --cg-blue: #1757bc;
   --cg-blue-dark: #0f3d8a;
   --cg-teal: #07857a;
@@ -28,6 +29,47 @@ body {
   height: 26px;
   width: auto;
   display: block;
+}
+
+.caregrid-header-btn {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.caregrid-action-btn,
+.caregrid-sim-toggle-btn {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.caregrid-sim-toggle-btn {
+  color: var(--cg-teal-dark);
+  background-color: var(--cg-teal-soft);
+  border: 1px solid #9fd4ce;
+  border-radius: 0.5rem;
+  padding: 0.45rem 0.85rem;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.caregrid-sim-toggle-btn:hover {
+  color: var(--cg-navy);
+  background-color: #d5efec;
+  border-color: var(--cg-teal-dark);
+}
+
+.caregrid-sim-toggle-btn[aria-expanded='true'] {
+  color: #ffffff;
+  background-color: var(--cg-navy);
+  border-color: var(--cg-navy);
+}
+
+.caregrid-public-page .form-select,
+.caregrid-public-page .form-control {
+  min-height: 44px;
 }
 
 .caregrid-header-secondary {
@@ -152,9 +194,12 @@ body {
     height: 34px;
   }
 
-  .caregrid-header-btn {
+  .caregrid-header-btn,
+  .caregrid-action-btn,
+  .caregrid-sim-toggle-btn {
+    min-height: 46px;
     font-size: 0.9375rem;
-    padding: 0.42rem 0.9rem;
+    padding: 0.45rem 0.95rem;
   }
 
   .caregrid-auth-shell {
@@ -276,6 +321,8 @@ body {
 .caregrid-portal-tab:focus-visible,
 .caregrid-nav-quiet:focus-visible,
 .caregrid-teal-link:focus-visible,
+.caregrid-sim-toggle-btn:focus-visible,
+.caregrid-simulation-panel:focus-visible,
 .btn:focus-visible,
 .form-control:focus-visible,
 .form-select:focus-visible {
@@ -291,26 +338,43 @@ body {
 }
 
 /* Hospital names lead each entry. Locations and sources are supporting details. */
-.directory-tools, .directory-list {
-  background: white;
+.directory-tools,
+.directory-list,
+.directory-empty {
+  background: #ffffff;
   border: 1px solid var(--cg-border);
-  border-radius: 0.8rem;
+  border-radius: 0.75rem;
 }
-.directory-tools { padding: clamp(1rem, 2vw, 1.5rem); }
+
+.directory-tools {
+  padding: clamp(0.875rem, 2vw, 1.25rem);
+}
+
+.directory-empty {
+  padding: 1.25rem;
+}
+
 .directory-note {
-  padding: .8rem 1rem;
-  margin: .85rem 0 0;
+  padding: 0.7rem 0.95rem;
+  margin: 0.75rem 0 0;
   border-left: 3px solid var(--cg-teal);
   background: var(--cg-teal-soft);
+  border-radius: 0 0.5rem 0.5rem 0;
 }
-.directory-group { margin: 1.75rem 0; }
-.directory-group small, .directory-list span {
+
+.directory-group {
+  margin: 1.5rem 0;
+}
+
+.directory-group small,
+.directory-list span {
   display: block;
-  color: #52677b;
-  font-size: .9rem;
+  color: var(--cg-slate);
+  font-size: 0.9rem;
   font-weight: 400;
-  margin-top: .25rem;
+  margin-top: 0.2rem;
 }
+
 .directory-list {
   display: flex;
   flex-wrap: wrap;
@@ -318,36 +382,19 @@ body {
   list-style: none;
   overflow: clip;
 }
+
 .directory-list li {
   flex: 1 1 20rem;
   min-width: 0;
-  padding: 1.15rem;
+  padding: 0.95rem 1.1rem;
   overflow-wrap: anywhere;
-  box-shadow: 0 0 0 1px var(--cg-border);
+  box-shadow: inset 0 0 0 0.5px var(--cg-border);
 }
+
 .caregrid-simulation-panel {
   background: #ffffff;
   border: 1px solid var(--cg-border);
-  border-radius: 0.8rem;
-  margin-top: 1.5rem;
-}
-
-.caregrid-simulation-toggle {
-  width: 100%;
-  text-align: left;
-  background: transparent;
-  border: 0;
-  padding: 0.9rem 1rem;
-  color: var(--cg-navy);
-}
-
-.caregrid-simulation-toggle:hover {
-  background-color: #f8fafd;
-  border-radius: 0.8rem;
-}
-
-.caregrid-simulation-toggle:focus-visible {
-  outline: 3px solid rgba(7, 133, 122, 0.38);
-  outline-offset: 2px;
-  border-radius: 0.8rem;
+  border-radius: 0.75rem;
+  margin-top: 0.75rem;
+  margin-bottom: 1.25rem;
 }

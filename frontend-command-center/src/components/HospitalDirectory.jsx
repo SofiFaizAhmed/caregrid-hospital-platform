@@ -1,12 +1,14 @@
 import { useRef, useState } from 'react'
 import {
+  buildDirectoryCityGroups,
   directory,
   directoryCity,
-  findHospitals,
+  formatDirectoryCountLabel,
   getAmbiguousDirectoryChoices,
   getBackendCityName,
   resolveCanonicalCityId,
 } from '../utils/hospitalDirectory.js'
+import { focusControlVisibly } from '../utils/opdTrackerToggle.js'
 
 export default function HospitalDirectory({
   savedCity,
@@ -15,8 +17,11 @@ export default function HospitalDirectory({
   searchQuery: controlledQuery,
   onSearchQueryChange = null,
   onClearFilters = null,
+  onClearSearch = null,
   onFocusCity = null,
   onFocusSearch = null,
+  isSimulationOpen = false,
+  onExploreSimulation = null,
   hideSearchControls = false,
 }) {
   const isCityControlled = controlledCity !== undefined
@@ -30,12 +35,20 @@ export default function HospitalDirectory({
 
   const effectiveCity = isCityControlled ? controlledCity : internalCity
   const query = isQueryControlled ? controlledQuery : internalQuery
+  const trimmedQuery = String(query ?? '').trim()
   const selectedCityId = resolveCanonicalCityId(effectiveCity)
   const ambiguousChoices = getAmbiguousDirectoryChoices(effectiveCity)
   const isAmbiguous = ambiguousChoices.length > 0
   const selectValue = selectedCityId || (effectiveCity ? effectiveCity : '')
-  const groups = findHospitals(effectiveCity, query)
+  const groups = buildDirectoryCityGroups(effectiveCity, query)
   const count = groups.reduce((sum, group) => sum + group.hospitals.length, 0)
+  const countLabel = formatDirectoryCountLabel({
+    count,
+    cityCount: groups.length,
+    isAmbiguous,
+  })
+  const showEmptySearchState =
+    !isAmbiguous && !count && (Boolean(selectedCityId) || Boolean(trimmedQuery))
 
   function applyCityChoice(rawCity) {
     const nextValue = getBackendCityName(rawCity)
@@ -56,7 +69,7 @@ export default function HospitalDirectory({
     if (typeof onFocusCity === 'function') {
       onFocusCity()
     } else {
-      citySelectRef.current?.focus({ preventScroll: true })
+      focusControlVisibly(citySelectRef.current)
     }
   }
 
@@ -66,6 +79,23 @@ export default function HospitalDirectory({
       onSearchQueryChange(nextValue)
     } else {
       setInternalQuery(nextValue)
+    }
+  }
+
+  function handleClearSearchOnly() {
+    if (typeof onClearSearch === 'function') {
+      onClearSearch()
+      return
+    }
+    if (isQueryControlled && typeof onSearchQueryChange === 'function') {
+      onSearchQueryChange('')
+    } else {
+      setInternalQuery('')
+    }
+    if (typeof onFocusSearch === 'function') {
+      onFocusSearch()
+    } else {
+      focusControlVisibly(queryInputRef.current)
     }
   }
 
@@ -87,7 +117,7 @@ export default function HospitalDirectory({
     if (typeof onFocusSearch === 'function') {
       onFocusSearch()
     } else {
-      queryInputRef.current?.focus({ preventScroll: true })
+      focusControlVisibly(queryInputRef.current)
     }
   }
 
@@ -133,18 +163,14 @@ export default function HospitalDirectory({
               />
             </div>
           </div>
-          <div className="d-flex flex-wrap gap-2 align-items-baseline justify-content-between mt-3">
+          <div className="d-flex flex-wrap gap-2 align-items-center justify-content-between mt-3">
             <span className="fw-semibold" role="status">
-              {isAmbiguous
-                ? 'Choose a state to view listings'
-                : `${count} ${count === 1 ? 'hospital' : 'hospitals'}${
-                    groups.length > 1 ? ' across ' + groups.length + ' cities' : ''
-                  }`}
+              {countLabel}
             </span>
             {(query || effectiveCity) && (
               <button
                 type="button"
-                className="btn btn-link caregrid-teal-link p-0"
+                className="btn btn-link caregrid-teal-link p-0 caregrid-action-btn"
                 onClick={handleClear}
               >
                 Clear filters
@@ -154,8 +180,9 @@ export default function HospitalDirectory({
         </div>
       )}
 
-      <p className="directory-note" role="note">
-        <strong>Live availability unknown.</strong> Confirm services and availability directly with the hospital.
+      <p className="directory-note small" role="note">
+        <strong className="caregrid-navy">Public directory listing · Live availability unknown.</strong>{' '}
+        Confirm services and availability directly with the hospital.
       </p>
 
       {isAmbiguous && (
@@ -171,7 +198,7 @@ export default function HospitalDirectory({
               <button
                 key={choice.cityId}
                 type="button"
-                className="btn btn-sm btn-warning fw-semibold"
+                className="btn btn-sm btn-warning fw-semibold caregrid-action-btn"
                 onClick={() => handleChooseAmbiguousCity(choice)}
               >
                 {choice.label}
@@ -179,7 +206,7 @@ export default function HospitalDirectory({
             ))}
             <button
               type="button"
-              className="btn btn-sm btn-outline-secondary fw-semibold"
+              className="btn btn-sm btn-outline-secondary fw-semibold caregrid-action-btn"
               onClick={handleClear}
             >
               Show all cities
@@ -197,11 +224,11 @@ export default function HospitalDirectory({
       {!isAmbiguous && !selectedCityId && effectiveCity && (
         <div className="alert alert-info mt-3 mb-0 small d-flex flex-wrap align-items-center justify-content-between gap-2" role="status">
           <span>
-            No directory listings for <strong>{effectiveCity}</strong> yet.
+            0 hospital directory listings for <strong>{effectiveCity}</strong> yet.
           </span>
           <button
             type="button"
-            className="btn btn-sm btn-outline-secondary fw-semibold"
+            className="btn btn-sm btn-outline-secondary fw-semibold caregrid-action-btn"
             onClick={handleClear}
           >
             Show all cities
@@ -209,36 +236,85 @@ export default function HospitalDirectory({
         </div>
       )}
 
-      {!isAmbiguous && !count && selectedCityId && (
-        <p className="mt-3 mb-0 small text-secondary">
-          No matching hospitals. Try a shorter name or clear the filters.
-        </p>
+      {showEmptySearchState && (
+        <div className="directory-empty mt-3" role="status">
+          <p className="fw-semibold caregrid-navy mb-1">
+            {trimmedQuery
+              ? `0 hospital directory listings for “${trimmedQuery}”`
+              : '0 hospital directory listings'}
+          </p>
+          <p className="small text-secondary mb-3">
+            No real directory listings matched this search.
+            {!isSimulationOpen && typeof onExploreSimulation === 'function'
+              ? ' Looking for a fictional demo hospital? Explore simulated availability below without losing your search.'
+              : ''}
+          </p>
+          <div className="d-flex flex-wrap gap-2">
+            {!isSimulationOpen && typeof onExploreSimulation === 'function' && (
+              <button
+                type="button"
+                className="btn btn-sm caregrid-sim-toggle-btn fw-semibold"
+                onClick={onExploreSimulation}
+              >
+                Explore simulated availability
+              </button>
+            )}
+            {trimmedQuery ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary fw-semibold caregrid-action-btn"
+                onClick={handleClearSearchOnly}
+              >
+                Clear search
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary fw-semibold caregrid-action-btn"
+                onClick={handleClear}
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+        </div>
       )}
 
       {groups.map((group) => (
         <section className="directory-group" key={group.cityId} aria-label={group.city}>
-          <div className="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-2">
-            <h2 className="h5 mb-0 fw-bold">{group.city} <small>{group.state}</small></h2>
-            <a
-              className="caregrid-teal-link small fw-semibold"
-              href={group.source}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={'Government directory for ' + group.city + ' (opens in a new tab)'}
-            >
-              Government directory ↗
-            </a>
+          <div className="d-flex flex-wrap gap-2 align-items-baseline justify-content-between mb-2">
+            <h2 className="h5 mb-0 fw-bold caregrid-navy caregrid-hospital-name caregrid-flex-text">
+              {group.city} <small>{group.state}</small>
+            </h2>
+            <div className="d-flex flex-wrap align-items-center column-gap-2 row-gap-1 small text-secondary flex-shrink-0">
+              <a
+                className="caregrid-teal-link fw-semibold text-nowrap"
+                href={group.source}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`${group.sourceLabel} (opens in a new tab)`}
+              >
+                Official source ↗
+              </a>
+              <span aria-hidden="true">·</span>
+              <span>Reviewed {group.reviewedDate}</span>
+            </div>
           </div>
-          <ul className="directory-list">
-            {group.hospitals.map(([name, area]) => (
-              <li key={name}><strong>{name}</strong><span>{area}</span></li>
+          <ul className="directory-list mb-0">
+            {group.hospitals.map((hospital) => (
+              <li key={hospital.name}>
+                <strong className="caregrid-navy">{hospital.name}</strong>
+                <span>{hospital.area}</span>
+              </li>
             ))}
           </ul>
         </section>
       ))}
-      <p className="text-secondary small mb-0 mt-3">
-        Selected listings from government directories. Reviewed 27 December 2026.
-      </p>
+      {groups.length > 0 && (
+        <p className="text-secondary small mb-0 mt-3">
+          Selected listings compiled from public city directories. Live availability unknown.
+        </p>
+      )}
     </section>
   )
 }

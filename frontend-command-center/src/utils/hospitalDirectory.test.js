@@ -4,9 +4,12 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
+  DIRECTORY_REVIEWED_DATE,
+  buildDirectoryCityGroups,
   directory,
   directoryCity,
   findHospitals,
+  formatDirectoryCountLabel,
   getAmbiguousDirectoryChoices,
   getBackendCityName,
   isAmbiguousDirectoryCity,
@@ -104,9 +107,59 @@ test('Aurangabad, Bihar and unqualified Aurangabad never silently match Maharash
   assert.ok(dirSource.includes('Multiple cities match'))
   assert.ok(dirSource.includes('onFocusCity'))
   assert.ok(dirSource.includes('onFocusSearch'))
-  assert.ok(dirSource.includes('citySelectRef.current?.focus({ preventScroll: true })'))
-  assert.ok(dirSource.includes('queryInputRef.current?.focus({ preventScroll: true })'))
-  assert.ok(dirSource.includes('No directory listings for'))
+  assert.ok(dirSource.includes('focusControlVisibly(citySelectRef.current)'))
+  assert.ok(dirSource.includes('focusControlVisibly(queryInputRef.current)'))
+  assert.ok(dirSource.includes('0 hospital directory listings for'))
+})
+
+test('formats explicit directory counts, returns 0 for fictional hospital names, and emits one source link per city', () => {
+  assert.equal(
+    formatDirectoryCountLabel({ count: 40, cityCount: 6 }),
+    '40 hospital directory listings across 6 cities'
+  )
+  assert.equal(
+    formatDirectoryCountLabel({ count: 8, cityCount: 1 }),
+    '8 hospital directory listings'
+  )
+  assert.equal(
+    formatDirectoryCountLabel({ count: 1, cityCount: 1 }),
+    '1 hospital directory listing'
+  )
+  assert.equal(
+    formatDirectoryCountLabel({ count: 0, cityCount: 0 }),
+    '0 hospital directory listings'
+  )
+  assert.equal(
+    formatDirectoryCountLabel({ count: 0, cityCount: 0, isAmbiguous: true }),
+    'Choose a state to view hospital directory listings'
+  )
+
+  // Fictional simulation hospital names never appear in real directory results
+  assert.deepEqual(findHospitals('', 'City General Hospital'), [])
+  assert.deepEqual(findHospitals('New Delhi', 'City General Hospital'), [])
+
+  // Grouped directory emits exactly one shared official source link + review date per city
+  const groups = buildDirectoryCityGroups('', '')
+  assert.equal(groups.length, 6)
+  assert.equal(groups.reduce((sum, g) => sum + g.hospitals.length, 0), 40)
+  for (const group of groups) {
+    assert.equal(group.reviewedDate, DIRECTORY_REVIEWED_DATE)
+    assert.match(group.source, /^https:\/\/.+\.(gov|nic)\.in\//)
+    assert.ok(group.sourceLabel.includes(group.city))
+    assert.equal(group.hospitals.every((h) => !('source' in h)), true)
+  }
+
+  const here = path.dirname(fileURLToPath(import.meta.url))
+  const dirSource = fs.readFileSync(
+    path.join(here, '../components/HospitalDirectory.jsx'),
+    'utf8'
+  )
+  const sourceLinks = dirSource.match(/href=\{group\.source\}/g) || []
+  assert.equal(sourceLinks.length, 1, 'Expected one source link rendered per city heading')
+  assert.equal(dirSource.indexOf('href={group.source}') < dirSource.indexOf('group.hospitals.map'), true)
+  assert.equal(/verified by caregrid|government-owned/i.test(dirSource), false)
+  assert.ok(dirSource.includes('Public directory listing · Live availability unknown.'))
+  assert.ok(dirSource.includes('Boolean(trimmedQuery)'))
 })
 
 test('filters support punctuation, locality and aliases while respecting the selected city', () => {

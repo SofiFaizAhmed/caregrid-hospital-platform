@@ -9,6 +9,7 @@ import { normalizeCityName } from '../utils/cityHospitalFeed.js'
 import {
   directory,
   findHospitals,
+  formatDirectoryCountLabel,
   getAmbiguousDirectoryChoices,
   getBackendCityName,
   resolveCanonicalCityId,
@@ -25,6 +26,7 @@ import {
   OPD_TRACKER_HEADING_ID,
   buildOpdTrackerCloseTarget,
   buildOpdTrackerOpenTarget,
+  focusControlVisibly,
   isOpdTrackerHash,
   shouldPushOpdTrackerHistory,
   shouldRestoreTrackerFocus,
@@ -61,17 +63,27 @@ function HospitalsPage({ signedIn = false }) {
   const hasFocusedCityRef = useRef(false)
   const wasTrackerOpenRef = useRef(isTrackerOpen)
   const focusWasInsideTrackerRef = useRef(false)
+  const focusSimPanelOnOpenRef = useRef(false)
 
   const selectedCity = activeFilters.selectedCity
   const searchQuery = activeFilters.searchQuery
   const selectedCityId = resolveCanonicalCityId(selectedCity)
   const isAmbiguous = getAmbiguousDirectoryChoices(selectedCity).length > 0
   const selectValue = selectedCityId || (selectedCity ? selectedCity : '')
+  const matchedCityOption = directory.find((group) => group.cityId === selectedCityId)
+  const selectedCityDisplayLabel = matchedCityOption
+    ? `${matchedCityOption.city}, ${matchedCityOption.state}`
+    : selectedCity
   const directoryGroups = findHospitals(selectedCity, searchQuery)
   const directoryCount = directoryGroups.reduce(
     (sum, group) => sum + group.hospitals.length,
     0
   )
+  const directoryCountLabel = formatDirectoryCountLabel({
+    count: directoryCount,
+    cityCount: directoryGroups.length,
+    isAmbiguous,
+  })
 
   const focusTrackerHeading = useCallback(() => {
     const heading = document.getElementById(OPD_TRACKER_HEADING_ID)
@@ -82,12 +94,20 @@ function HospitalsPage({ signedIn = false }) {
   }, [])
 
   const focusCityControl = useCallback(() => {
-    citySelectRef.current?.focus({ preventScroll: true })
+    focusControlVisibly(citySelectRef.current)
   }, [])
 
   const focusSearchControl = useCallback(() => {
-    searchInputRef.current?.focus({ preventScroll: true })
+    focusControlVisibly(searchInputRef.current)
   }, [])
+
+  useEffect(() => {
+    if (!isSimulationOpen || !focusSimPanelOnOpenRef.current) {
+      return
+    }
+    focusSimPanelOnOpenRef.current = false
+    focusControlVisibly(document.getElementById('simulated-availability-panel'))
+  }, [isSimulationOpen])
 
   useEffect(() => {
     const wasOpen = wasTrackerOpenRef.current
@@ -108,9 +128,7 @@ function HospitalsPage({ signedIn = false }) {
       })
     ) {
       focusWasInsideTrackerRef.current = false
-      document.getElementById(HEADER_TRACK_OPD_BUTTON_ID)?.focus({
-        preventScroll: true,
-      })
+      focusControlVisibly(document.getElementById(HEADER_TRACK_OPD_BUTTON_ID))
       return
     }
     focusWasInsideTrackerRef.current = false
@@ -173,9 +191,23 @@ function HospitalsPage({ signedIn = false }) {
     focusSearchControl()
   }
 
+  function handleClearSearchOnly() {
+    handleSharedSearchChange('')
+    focusSearchControl()
+  }
+
   function handleToggleSimulation() {
     const nextSearch = isSimulationOpen ? '' : '?view=simulation'
     navigateWithFilters({ pathname, search: nextSearch, hash })
+  }
+
+  function handleExploreSimulationFromEmpty() {
+    if (isSimulationOpen) {
+      focusControlVisibly(document.getElementById('simulated-availability-panel'))
+      return
+    }
+    focusSimPanelOnOpenRef.current = true
+    navigateWithFilters({ pathname, search: '?view=simulation', hash })
   }
 
   function handleOpenTracker() {
@@ -221,9 +253,9 @@ function HospitalsPage({ signedIn = false }) {
         </div>
 
         {/* One unified shared search bar (free-text search stays strictly in JS heap memory) */}
-        <section className="directory-tools mb-2" aria-label="Search hospitals">
+        <section className="directory-tools mb-3" aria-label="Search hospitals">
           <div className="row g-2 align-items-end">
-            <div className="col-12 col-md-5">
+            <div className="col-12 col-md-5 caregrid-flex-text">
               <label
                 className="form-label small fw-semibold caregrid-navy mb-1"
                 htmlFor="city-selector"
@@ -233,7 +265,7 @@ function HospitalsPage({ signedIn = false }) {
               <select
                 ref={citySelectRef}
                 id="city-selector"
-                className="form-select"
+                className="form-select w-100"
                 value={selectValue}
                 onChange={(event) => handleSharedCityChange(event.target.value)}
               >
@@ -251,8 +283,16 @@ function HospitalsPage({ signedIn = false }) {
                   </option>
                 ))}
               </select>
+              {selectedCityDisplayLabel.length > 28 && (
+                <p
+                  className="small text-secondary mb-0 mt-1 caregrid-hospital-name d-md-none"
+                  aria-hidden="true"
+                >
+                  {selectedCityDisplayLabel}
+                </p>
+              )}
             </div>
-            <div className="col-12 col-md-7">
+            <div className="col-12 col-md-7 caregrid-flex-text">
               <label
                 className="form-label small fw-semibold caregrid-navy mb-1"
                 htmlFor="hospital-search"
@@ -271,27 +311,34 @@ function HospitalsPage({ signedIn = false }) {
             </div>
           </div>
 
-          <div className="d-flex flex-wrap gap-2 align-items-baseline justify-content-between mt-2">
-            <span className="small fw-semibold caregrid-navy" role="status">
-              {isAmbiguous
-                ? 'Choose a state to view directory listings'
-                : `${directoryCount} ${
-                    directoryCount === 1 ? 'hospital' : 'hospitals'
-                  }${
-                    directoryGroups.length > 1
-                      ? ` across ${directoryGroups.length} cities`
-                      : ''
-                  }`}
-            </span>
-            {(searchQuery || selectedCity) && (
-              <button
-                type="button"
-                className="btn btn-link btn-sm caregrid-teal-link p-0 fw-semibold"
-                onClick={handleClearSharedFilters}
-              >
-                Clear filters
-              </button>
-            )}
+          <div className="d-flex flex-wrap gap-2 align-items-center justify-content-between mt-2 pt-2 border-top">
+            <div className="d-flex flex-wrap align-items-center gap-2 caregrid-flex-text">
+              <span className="small fw-semibold caregrid-navy" role="status">
+                {directoryCountLabel}
+              </span>
+              {(searchQuery || selectedCity) && (
+                <button
+                  type="button"
+                  className="btn btn-link btn-sm caregrid-teal-link p-0 fw-semibold caregrid-action-btn"
+                  onClick={handleClearSharedFilters}
+                >
+                  Clear filters
+                </button>
+              )}
+            </div>
+
+            <button
+              id="simulated-availability-toggle"
+              type="button"
+              className="btn btn-sm caregrid-sim-toggle-btn fw-semibold flex-shrink-0"
+              aria-expanded={isSimulationOpen}
+              aria-controls="simulated-availability-panel"
+              onClick={handleToggleSimulation}
+            >
+              {isSimulationOpen
+                ? 'Hide simulated availability'
+                : 'Explore simulated availability'}
+            </button>
           </div>
         </section>
 
@@ -309,6 +356,31 @@ function HospitalsPage({ signedIn = false }) {
           </div>
         )}
 
+        {/* Expanded simulated availability sits directly below the search card */}
+        {isSimulationOpen && (
+          <section
+            id="simulated-availability-panel"
+            tabIndex={-1}
+            className="caregrid-simulation-panel p-3"
+            aria-label="Simulated hospital availability"
+          >
+            <p className="alert alert-warning small py-2 px-3 mb-3" role="note">
+              <strong>Fictional simulation ·</strong> Simulated bed counts, OPD waits, and ambulance actions — not real hospital capacity.
+            </p>
+            <CityHospitalBrowser
+              key={`sim-${sessionId}`}
+              initialCity={savedCity}
+              selectedCity={selectedCity}
+              onCityChange={handleSharedCityChange}
+              searchQuery={searchQuery}
+              onSearchQueryChange={handleSharedSearchChange}
+              onFocusSearch={focusSearchControl}
+              focusCitySelector={focusCitySelector}
+              hideSearchControls
+            />
+          </section>
+        )}
+
         <HospitalDirectory
           key={`dir-${sessionId}`}
           savedCity={savedCity}
@@ -317,54 +389,13 @@ function HospitalsPage({ signedIn = false }) {
           searchQuery={searchQuery}
           onSearchQueryChange={handleSharedSearchChange}
           onClearFilters={handleClearSharedFilters}
+          onClearSearch={handleClearSearchOnly}
           onFocusCity={focusCityControl}
           onFocusSearch={focusSearchControl}
+          isSimulationOpen={isSimulationOpen}
+          onExploreSimulation={handleExploreSimulationFromEmpty}
           hideSearchControls
         />
-
-        {/* Optional collapsible fictional simulation sharing the exact same filters */}
-        <section
-          className="caregrid-simulation-panel"
-          aria-labelledby="simulated-availability-toggle"
-        >
-          <button
-            id="simulated-availability-toggle"
-            type="button"
-            className="caregrid-simulation-toggle d-flex flex-wrap align-items-center justify-content-between gap-2"
-            aria-expanded={isSimulationOpen}
-            aria-controls="simulated-availability-panel"
-            onClick={handleToggleSimulation}
-          >
-            <span className="caregrid-flex-text">
-              <strong className="d-block">Explore simulated availability</strong>
-              <span className="small text-secondary fw-normal">
-                Optional fictional beds, OPD waits, and ambulance demo — not real hospital capacity
-              </span>
-            </span>
-            <span className="badge rounded-pill bg-light text-secondary border flex-shrink-0">
-              {isSimulationOpen ? 'Hide' : 'Show'}
-            </span>
-          </button>
-
-          {isSimulationOpen && (
-            <div id="simulated-availability-panel" className="px-3 pb-3 pt-2 border-top">
-              <p className="alert alert-warning small py-2 px-3 mb-3" role="note">
-                <strong>Fictional simulation ·</strong> Simulated bed counts, OPD waits, and ambulance actions — not real hospital capacity.
-              </p>
-              <CityHospitalBrowser
-                key={`sim-${sessionId}`}
-                initialCity={savedCity}
-                selectedCity={selectedCity}
-                onCityChange={handleSharedCityChange}
-                searchQuery={searchQuery}
-                onSearchQueryChange={handleSharedSearchChange}
-                onFocusSearch={focusSearchControl}
-                focusCitySelector={focusCitySelector}
-                hideSearchControls
-              />
-            </div>
-          )}
-        </section>
       </main>
     </div>
   )

@@ -12,11 +12,13 @@ import {
   createInitialCityFeedState,
   filterHospitalsByQuery,
   formatFeedTimestamp,
+  formatSimulatedCountSummary,
   getCityFeedBadge,
   getHospitalStatusMeta,
   isHospitalPaused,
   normalizeCityName,
 } from '../utils/cityHospitalFeed.js'
+import { focusControlVisibly } from '../utils/opdTrackerToggle.js'
 import {
   getCitySuggestionDismissLabel,
   shouldShowLocationBadge,
@@ -543,6 +545,13 @@ function CityHospitalBrowser({
     filteredHospitals,
     userLocation
   )
+  const hasSearchQuery = String(searchQuery ?? '').trim().length > 0
+  const simSummary = formatSimulatedCountSummary({
+    filteredCount: visibleHospitals.length,
+    totalLiveCount: totals.liveCount,
+    pausedCount: totals.pausedCount,
+    hasSearchQuery,
+  })
   const isLocationActive = Boolean(userLocation)
   const showLocationBadge = shouldShowLocationBadge({
     userLocation,
@@ -585,7 +594,7 @@ function CityHospitalBrowser({
       </h2>
 
       {/* Controls & freshness strip */}
-      <div className="card border-0 shadow-sm p-3 mb-3">
+      <div className="card border bg-white p-3 mb-3">
         {!hideSearchControls && (
           <>
             <div className="row g-2 align-items-end">
@@ -928,18 +937,18 @@ function CityHospitalBrowser({
 
       {/* Main body states */}
       {feed.status === 'idle' ? (
-        <div className="card border-0 shadow-sm p-3 text-center">
+        <div className="card border bg-white p-3 text-center" role="status">
           <p className="fw-semibold caregrid-navy small mb-1">
-            Select a city to view simulated bed availability
+            Pick a city in the City selector to view simulated beds
           </p>
           <p className="text-secondary small mb-0">
-            Location is optional — open Location options above only if you want
-            to sort by distance.
+            Simulated beds are shown per city only. Choose a city above, or open
+            Location options if you want to sort by distance.
           </p>
         </div>
       ) : feed.status === 'loading' ? (
         <div
-          className="card border-0 shadow-sm p-4 text-center"
+          className="card border bg-white p-4 text-center"
           role="status"
           aria-live="polite"
         >
@@ -949,21 +958,32 @@ function CityHospitalBrowser({
           </p>
         </div>
       ) : feed.status === 'offline' || feed.status === 'ambiguous' ? null : feed.hospitals.length === 0 ? (
-        <div className="card border-0 shadow-sm p-4 text-center" role="status">
+        <div className="card border bg-white p-4 text-center" role="status">
           <h3 className="h6 fw-semibold caregrid-navy mb-1">
-            No active hospitals registered in {selectedCity}
+            0 simulated hospitals in {selectedCity}
           </h3>
           <p className="text-secondary small mb-0">
             CareGrid never substitutes another city automatically. Choose a
-            different city from the dropdown to browse available hospitals.
+            different city from the dropdown to browse simulated hospitals.
           </p>
         </div>
       ) : (
         <>
-          {/* Compact pause-safe city totals strip */}
+          <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2 px-1">
+            <span className="small fw-semibold caregrid-navy" role="status">
+              {simSummary.matchLabel}
+            </span>
+            {simSummary.isFiltered && !totals.allPaused && (
+              <span className="small text-secondary">
+                Bed totals below cover the whole city
+              </span>
+            )}
+          </div>
+
+          {/* Compact pause-safe city-wide totals strip */}
           {totals.allPaused ? (
             <div
-              className="alert alert-warning border shadow-sm mb-3 small"
+              className="alert alert-warning border mb-3 small"
               role="status"
             >
               <strong className="d-block">No hospitals reporting</strong>
@@ -977,20 +997,16 @@ function CityHospitalBrowser({
             </div>
           ) : (
             <div
-              className={`card shadow-sm px-3 py-2 mb-3 ${
-                isStale ? 'border border-warning-subtle' : 'border-0'
+              className={`card px-3 py-2 mb-3 bg-light ${
+                isStale ? 'border border-warning-subtle' : 'border'
               }`}
-              aria-label={`${selectedCity} bed totals`}
+              aria-label={`${selectedCity} city-wide simulated bed totals`}
             >
               <div className="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2">
                 <div className="small text-secondary text-break">
                   <strong className="caregrid-navy">{selectedCity}</strong>
                   {' · '}
-                  {totals.pausedCount > 0
-                    ? `${totals.liveCount} in simulation · ${totals.pausedCount} paused (excluded)`
-                    : `${totals.liveCount} ${
-                        totals.liveCount === 1 ? 'hospital' : 'hospitals'
-                      } in simulation`}
+                  {simSummary.totalsHeading}
                 </div>
 
                 <div className="d-flex flex-wrap align-items-center gap-3 small">
@@ -1014,31 +1030,37 @@ function CityHospitalBrowser({
 
           {visibleHospitals.length === 0 ? (
             <div
-              className="card border-0 shadow-sm p-4 text-center"
+              className="card border bg-white p-4 text-center"
               role="status"
             >
               <p className="fw-semibold caregrid-navy mb-1">
-                No hospitals match &ldquo;{searchQuery}&rdquo;
+                0 simulated hospitals matching &ldquo;{searchQuery}&rdquo;
               </p>
-              <button
-                type="button"
-                className="btn btn-sm btn-outline-secondary mt-2"
-                onClick={() => {
-                  updateSearchQuery('')
-                  if (typeof onFocusSearch === 'function') {
-                    onFocusSearch()
-                  } else {
-                    searchInputRef.current?.focus({ preventScroll: true })
-                  }
-                }}
-              >
-                Clear search
-              </button>
+              <p className="small text-secondary mb-2">
+                Try a shorter hospital name or clear the search to see all simulated
+                hospitals in {selectedCity}.
+              </p>
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary fw-semibold caregrid-action-btn"
+                  onClick={() => {
+                    updateSearchQuery('')
+                    if (typeof onFocusSearch === 'function') {
+                      onFocusSearch()
+                    } else {
+                      focusControlVisibly(searchInputRef.current)
+                    }
+                  }}
+                >
+                  Clear search
+                </button>
+              </div>
             </div>
           ) : (
             <div
-              className={`card shadow-sm ${
-                isStale ? 'border border-warning-subtle' : 'border-0'
+              className={`card ${
+                isStale ? 'border border-warning-subtle' : 'border'
               }`}
             >
               {/* Desktop aligned column header */}
