@@ -74,9 +74,10 @@ def build_database_config(env):
             'connect_timeout': connect_timeout,
             'sslmode': explicit_sslmode or 'verify-full',
         }
-        channel_binding = (query.get('channel_binding') or [''])[0].strip()
-        if channel_binding:
-            options['channel_binding'] = channel_binding
+        for key in ('channel_binding', 'sslrootcert'):
+            value = (query.get(key) or [''])[0].strip()
+            if value:
+                options[key] = value
 
         return {
             'ENGINE': 'django.db.backends.postgresql',
@@ -139,6 +140,9 @@ def build_security_settings(debug, env):
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = parse_bool_env(os.environ, 'DJANGO_DEBUG', default=False)
+CAREGRID_ENABLE_STAFF_INVITATIONS = parse_bool_env(
+    os.environ, 'CAREGRID_ENABLE_STAFF_INVITATIONS', default=DEBUG
+)
 
 # Disable Django /admin/ by default in hosted mode (DEBUG=False).
 DJANGO_ENABLE_ADMIN = parse_bool_env(

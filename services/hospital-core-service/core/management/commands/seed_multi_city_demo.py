@@ -1,5 +1,3 @@
-import os
-import sys
 from decimal import Decimal
 
 from django.conf import settings
@@ -9,10 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from core.cities import CANONICAL_CITIES_BY_ID
-from core.management.commands.seed_caregrid import (
-    LOCAL_FALLBACK_DEMO_PASSWORD,
-    MIN_HOSTED_PASSWORD_LENGTH,
-)
+from core.management.commands.seed_caregrid import seed_passwords
 from core.models import (
     Bed,
     Hospital,
@@ -38,13 +33,13 @@ WARD_META = {
 MULTI_CITY_DEMO_HOSPITALS = (
     {
         'code': 'hosp-sgr-001',
-        'name': 'CareGrid Demo — Dal Lake Campus (Srinagar)',
-        'area': 'Central Demo Sector',
+        'name': 'CareGrid — Dal Lake Campus (Srinagar)',
+        'area': 'Central Sector',
         'city_id': 'srinagar-jk',
         'distance_km': Decimal('2.10'),
         'latitude': Decimal('34.083656'),
         'longitude': Decimal('74.797371'),
-        'emergency_phone': '+91-000-000-3001',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 22,
         'beds': {
             Ward.WardType.ICU: (4, 10),
@@ -62,13 +57,13 @@ MULTI_CITY_DEMO_HOSPITALS = (
     },
     {
         'code': 'hosp-sgr-002',
-        'name': 'CareGrid Demo — Valley West Campus (Srinagar)',
-        'area': 'West Demo Sector',
+        'name': 'CareGrid — Valley West Campus (Srinagar)',
+        'area': 'West Sector',
         'city_id': 'srinagar-jk',
         'distance_km': Decimal('4.40'),
         'latitude': Decimal('34.091200'),
         'longitude': Decimal('74.772100'),
-        'emergency_phone': '+91-000-000-3002',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 29,
         'beds': {
             Ward.WardType.ICU: (2, 8),
@@ -85,13 +80,13 @@ MULTI_CITY_DEMO_HOSPITALS = (
     },
     {
         'code': 'hosp-jmu-001',
-        'name': 'CareGrid Demo — Tawi Central Campus (Jammu)',
-        'area': 'Central Demo Sector',
+        'name': 'CareGrid — Tawi Central Campus (Jammu)',
+        'area': 'Central Sector',
         'city_id': 'jammu-jk',
         'distance_km': Decimal('1.80'),
         'latitude': Decimal('32.726602'),
         'longitude': Decimal('74.857026'),
-        'emergency_phone': '+91-000-000-3003',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 19,
         'beds': {
             Ward.WardType.ICU: (3, 10),
@@ -109,13 +104,13 @@ MULTI_CITY_DEMO_HOSPITALS = (
     },
     {
         'code': 'hosp-jmu-002',
-        'name': 'CareGrid Demo — South Demo Campus (Jammu)',
-        'area': 'South Demo Sector',
+        'name': 'CareGrid — South Campus (Jammu)',
+        'area': 'South Sector',
         'city_id': 'jammu-jk',
         'distance_km': Decimal('5.10'),
         'latitude': Decimal('32.699400'),
         'longitude': Decimal('74.872200'),
-        'emergency_phone': '+91-000-000-3004',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 26,
         'beds': {
             Ward.WardType.ICU: (2, 8),
@@ -132,13 +127,13 @@ MULTI_CITY_DEMO_HOSPITALS = (
     },
     {
         'code': 'hosp-mum-001',
-        'name': 'CareGrid Demo — Harbor Central Campus (Mumbai)',
-        'area': 'Central Demo Sector',
+        'name': 'CareGrid — Harbor Central Campus (Mumbai)',
+        'area': 'Central Sector',
         'city_id': 'mumbai-mh',
         'distance_km': Decimal('2.50'),
         'latitude': Decimal('19.075984'),
         'longitude': Decimal('72.877656'),
-        'emergency_phone': '+91-000-000-3005',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 31,
         'beds': {
             Ward.WardType.ICU: (5, 12),
@@ -156,13 +151,13 @@ MULTI_CITY_DEMO_HOSPITALS = (
     },
     {
         'code': 'hosp-mum-002',
-        'name': 'CareGrid Demo — Coastal West Campus (Mumbai)',
-        'area': 'West Demo Sector',
+        'name': 'CareGrid — Coastal West Campus (Mumbai)',
+        'area': 'West Sector',
         'city_id': 'mumbai-mh',
         'distance_km': Decimal('6.00'),
         'latitude': Decimal('19.113645'),
         'longitude': Decimal('72.869734'),
-        'emergency_phone': '+91-000-000-3006',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 37,
         'beds': {
             Ward.WardType.ICU: (2, 10),
@@ -179,13 +174,13 @@ MULTI_CITY_DEMO_HOSPITALS = (
     },
     {
         'code': 'hosp-blr-001',
-        'name': 'CareGrid Demo — Garden Central Campus (Bengaluru)',
-        'area': 'Central Demo Sector',
+        'name': 'CareGrid — Garden Central Campus (Bengaluru)',
+        'area': 'Central Sector',
         'city_id': 'bengaluru-ka',
         'distance_km': Decimal('2.20'),
         'latitude': Decimal('12.971599'),
         'longitude': Decimal('77.594563'),
-        'emergency_phone': '+91-000-000-3007',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 24,
         'beds': {
             Ward.WardType.ICU: (5, 12),
@@ -203,13 +198,13 @@ MULTI_CITY_DEMO_HOSPITALS = (
     },
     {
         'code': 'hosp-blr-002',
-        'name': 'CareGrid Demo — Tech Park Campus (Bengaluru)',
-        'area': 'East Demo Sector',
+        'name': 'CareGrid — Tech Park Campus (Bengaluru)',
+        'area': 'East Sector',
         'city_id': 'bengaluru-ka',
         'distance_km': Decimal('5.70'),
         'latitude': Decimal('12.969819'),
         'longitude': Decimal('77.749972'),
-        'emergency_phone': '+91-000-000-3008',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 33,
         'beds': {
             Ward.WardType.ICU: (3, 10),
@@ -297,57 +292,10 @@ class Command(BaseCommand):
             '--require-env-passwords',
             action='store_true',
             help=(
-                'Require distinct, strong role-specific password env vars and reject '
-                'local fallback passwords. Automatically enforced when DEBUG=False '
-                'outside automated tests.'
+                'Validate role passwords for isolated local fixtures. Hosted accounts '
+                'start locked and need individual passwords set with changepassword.'
             ),
         )
-
-    def _resolve_passwords(self, *, strict: bool) -> tuple[dict[str, str], bool]:
-        if strict:
-            values = {}
-            missing = []
-            for env_name in MULTI_CITY_PASSWORD_ENV_VARS:
-                raw = os.environ.get(env_name, '').strip()
-                if not raw:
-                    missing.append(env_name)
-                    continue
-                if raw == LOCAL_FALLBACK_DEMO_PASSWORD:
-                    raise CommandError(
-                        f'{env_name} must not match the local development fallback password.'
-                    )
-                if len(raw) < MIN_HOSTED_PASSWORD_LENGTH:
-                    raise CommandError(
-                        f'{env_name} must be at least {MIN_HOSTED_PASSWORD_LENGTH} characters.'
-                    )
-                values[env_name] = raw
-
-            if missing:
-                raise CommandError(
-                    'Missing required password environment variable(s): '
-                    + ', '.join(missing)
-                    + '.'
-                )
-            if len(set(values.values())) != len(MULTI_CITY_PASSWORD_ENV_VARS):
-                raise CommandError(
-                    'CAREGRID_DEMO_NURSE_PASSWORD and '
-                    'CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD must be distinct.'
-                )
-            return values, False
-
-        shared_env = os.environ.get('CAREGRID_DEMO_PASSWORD', '').strip()
-        used_fallback = False
-        values = {}
-        for env_name in MULTI_CITY_PASSWORD_ENV_VARS:
-            raw = os.environ.get(env_name, '').strip()
-            if raw:
-                values[env_name] = raw
-            elif shared_env:
-                values[env_name] = shared_env
-            else:
-                values[env_name] = LOCAL_FALLBACK_DEMO_PASSWORD
-                used_fallback = True
-        return values, used_fallback
 
     def _preflight_conflicts(self, user_model) -> None:
         """Fail cleanly with CommandError before any write if a target code or user conflicts."""
@@ -406,11 +354,9 @@ class Command(BaseCommand):
                 )
 
     def handle(self, *args, **options):
-        running_tests = any(arg in ('test', 'pytest') for arg in sys.argv)
-        strict_passwords = bool(options.get('require_env_passwords')) or (
-            not settings.DEBUG and not running_tests
+        role_passwords = seed_passwords(
+            MULTI_CITY_PASSWORD_ENV_VARS, require_env=options['require_env_passwords']
         )
-        role_passwords, used_fallback = self._resolve_passwords(strict=strict_passwords)
 
         user_model = get_user_model()
         created_hospitals = 0
@@ -503,7 +449,8 @@ class Command(BaseCommand):
             for entry in MULTI_CITY_DEMO_HOSPITALS:
                 hospital = hospitals_by_code[entry['code']]
                 queue_spec = entry['queue']
-                max_seq = max((t[1] for t in queue_spec['tokens']), default=0)
+                tokens = queue_spec['tokens'] if settings.DEBUG else ()
+                max_seq = max((t[1] for t in tokens), default=0)
                 queue, queue_created = OpdQueue.objects.get_or_create(
                     hospital=hospital,
                     code=queue_spec['code'],
@@ -513,13 +460,14 @@ class Command(BaseCommand):
                         'last_token_seq': max_seq,
                     },
                 )
-                if queue_created:
-                    created_queues += 1
+                if not queue_created:
+                    continue
+                created_queues += 1
 
                 creator = users_by_username.get(
                     f"nurse_{entry['code'].split('-')[1]}001"
                 )
-                for tracking_code, seq, display_number, patient_ref, tok_status in queue_spec['tokens']:
+                for tracking_code, seq, display_number, patient_ref, tok_status in tokens:
                     is_called = tok_status == OpdToken.Status.CALLED
                     _, token_created = OpdToken.objects.get_or_create(
                         tracking_code=tracking_code,
@@ -540,12 +488,10 @@ class Command(BaseCommand):
                     if token_created:
                         created_tokens += 1
 
-        if used_fallback and created_users > 0:
-            self.stdout.write(
-                self.style.WARNING(
-                    'Multi-city demo staff created with local development fallback password.'
-                )
-            )
+        if created_users and None in role_passwords.values():
+            self.stdout.write(self.style.WARNING(
+                'Set individual staff passwords with manage.py changepassword.'
+            ))
 
         self.stdout.write(
             self.style.SUCCESS(

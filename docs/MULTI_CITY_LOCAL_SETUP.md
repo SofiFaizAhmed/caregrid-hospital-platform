@@ -1,6 +1,6 @@
-# CareGrid — Multi-City Local Setup Guide (Fictional Demo Data)
+# CareGrid local setup for simulated hospital operations
 
-> **Warning:** This guide is strictly for enabling **fictional local demo data** on your own developer machine. Do **not** run these demo seeding commands against production databases, real hospital environments, or any database you did not intend to modify.
+The public directory uses selected real hospital names and localities from the government sources linked in the interface. The commands here populate the separate simulation only. Never use real patient information.
 
 CareGrid's canonical city registry (`services/hospital-core-service/core/cities.py`) supports 6 demo cities with active hospitals plus distinct state-aware disambiguation for `"Aurangabad"`:
 
@@ -20,11 +20,11 @@ Unqualified `"Aurangabad"` always returns `400 CITY_AMBIGUOUS` with both state c
 
 ---
 
-## Understand Which Seed Command Overwrites Data
+## How setup preserves existing records
 
-Before running anything, know how the three commands differ:
+Run only the commands for the facilities you need.
 
-- **`seed_caregrid` (base New Delhi setup — OVERWRITES hospital edits):** Uses `Hospital.objects.update_or_create(...)` and `Ward.objects.update_or_create(...)` (`services/hospital-core-service/core/management/commands/seed_caregrid.py`). Re-running it on an existing database **overwrites** edited hospital names, areas, cities, `city_id`, coordinates, emergency phones, and average OPD wait times, and **sets `is_active=True`** (reactivating any disabled New Delhi demo hospital).
+- **New Delhi** uses `seed_caregrid`. It creates missing records and preserves existing hospital names, disabled states, bed statuses, staff passwords and queue settings. It skips existing usernames without a matching staff profile.
 - **`seed_maharashtra_demo` (additive):** Uses `get_or_create` for hospitals, wards, beds, OPD queues, and tokens — never overwrites existing records or staff passwords. If a target username (`nurse_csn001` or `admin_csn001`) already exists with a conflicting profile, it logs a warning and skips that account (`skipped conflicts: N`). It does not abort on a pre-existing `hosp-csn-*` hospital code with a mismatched `city_id`, so run the read-only conflict check in Scenario B first.
 - **`seed_multi_city_demo` (additive + fail-closed preflight):** Uses `get_or_create` only and runs a read-only conflict preflight before writing anything. It aborts immediately with `CommandError` and **zero changes** if a target hospital code exists with a different (or blank) `city_id`, or if a target demo username exists with a `PublicUserProfile`, a missing `StaffProfile`, a different role, or a different hospital assignment.
 
@@ -51,7 +51,7 @@ python manage.py seed_maharashtra_demo
 python manage.py seed_multi_city_demo
 ```
 
-If you run with `DEBUG=False` or pass `--require-env-passwords`, provide distinct strong passwords (at least 12 characters, not matching the local fallback):
+With `DJANGO_DEBUG=False`, fresh staff accounts are locked and sample visits are skipped. Set a unique password interactively with `python manage.py changepassword <username>` for each authorized account. Existing passwords remain unchanged. In local development, accounts without a configured password also start locked. To enforce distinct local role passwords with `--require-env-passwords`, set these variables in your private environment.
 - `seed_caregrid`: `CAREGRID_DEMO_NURSE_PASSWORD`, `CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD`, `CAREGRID_DEMO_CITY_ADMIN_PASSWORD`
 - `seed_maharashtra_demo` & `seed_multi_city_demo`: `CAREGRID_DEMO_NURSE_PASSWORD`, `CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD`
 
@@ -64,7 +64,7 @@ Skip ahead to **Verify City List & Expected Results** below.
 
 Use this when you **already** have a local New Delhi demo database (and may have edited hospital names, deactivated hospitals, changed bed statuses, or added staff accounts).
 
-**Do NOT run `seed_caregrid` in this scenario**, because `seed_caregrid` calls `update_or_create` and will overwrite your hospital edits and reactivate disabled hospitals.
+Skip the New Delhi command when those records already exist. Running it again can add missing fixture records.
 
 ### 1. Back up your local database first
 Before running any migration or seed command, create a local backup (adjust container/service/db variables to match your local setup):
@@ -135,7 +135,7 @@ docker compose exec backend python manage.py seed_multi_city_demo
 ```
 Both commands are safe to re-run — a second run leaves existing hospitals, inactive flags, bed edits, queues, tokens, and staff passwords unchanged.
 
-*(For `DEBUG=False` or `--require-env-passwords`, supply distinct strong `CAREGRID_DEMO_NURSE_PASSWORD` and `CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD` values.)*
+On a fresh hosted-mode database, queues start empty. Local sample counts below assume this guide’s development settings.
 
 *(Reminder: simply rebuilding `command-center` or refreshing the browser will **not** populate new cities in the database.)*
 

@@ -43,15 +43,19 @@ export DJANGO_DEBUG=False
 # 1. Apply additive schema migrations safely.
 python manage.py migrate --noinput
 
-# 2. Seed fictional hospitals, wards, beds, OPD queues, and role-separated demo accounts.
-#    All three passwords MUST be >= 12 chars, non-fallback, and DISTINCT.
-export CAREGRID_DEMO_NURSE_PASSWORD="<strong-unique-nurse-password>"
-export CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD="<strong-unique-hospital-admin-password>"
-export CAREGRID_DEMO_CITY_ADMIN_PASSWORD="<strong-unique-city-admin-password>"
-python manage.py seed_caregrid --require-env-passwords
+# 2. On a new practice database. Existing hospital names and disabled states are preserved.
+python manage.py seed_caregrid
+
+# 3. Set a unique password interactively for each authorized practice account.
+python manage.py changepassword nurse_hosp001
+python manage.py changepassword admin_hosp001
 ```
 
-This creates (idempotently, with `is_staff=False` and `is_superuser=False`):
+When `DJANGO_DEBUG=False`, newly seeded staff start with unusable passwords. Hosted queues start empty. Leave unused accounts locked. Rotate previously shared credentials individually. Seeding preserves existing passwords. Never enter real patient details or use example credentials on a hosted system.
+
+Keep `CAREGRID_ENABLE_STAFF_INVITATIONS=False` in Django and `VITE_ENABLE_STAFF_INVITATIONS=false` in the frontend until a delivery method is approved and tested. The directory contains public names and localities. The simulation has fictional facilities, counts and queues.
+
+Seeded accounts include
 - `nurse_hosp001` (`TRIAGE_NURSE`, `hosp-001`)
 - `nurse_hosp002` (`TRIAGE_NURSE`, `hosp-002`)
 - `admin_hosp001` (`HOSPITAL_ADMIN`, `hosp-001`)

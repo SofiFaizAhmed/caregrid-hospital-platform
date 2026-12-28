@@ -1,5 +1,4 @@
 import os
-import sys
 from decimal import Decimal
 
 from django.conf import settings
@@ -20,7 +19,7 @@ SEED_HOSPITALS = [
         'distance_km': Decimal('2.40'),
         'latitude': Decimal('28.613939'),
         'longitude': Decimal('77.209021'),
-        'emergency_phone': '+91-11-2300-1001',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 22,
         'beds': {
             Ward.WardType.ICU: (6, 20),
@@ -36,7 +35,7 @@ SEED_HOSPITALS = [
         'distance_km': Decimal('4.80'),
         'latitude': Decimal('28.704060'),
         'longitude': Decimal('77.102493'),
-        'emergency_phone': '+91-11-2300-1002',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 38,
         'beds': {
             Ward.WardType.ICU: (3, 15),
@@ -52,7 +51,7 @@ SEED_HOSPITALS = [
         'distance_km': Decimal('6.10'),
         'latitude': Decimal('28.627948'),
         'longitude': Decimal('77.295341'),
-        'emergency_phone': '+91-11-2300-1003',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 54,
         'beds': {
             Ward.WardType.ICU: (0, 18),
@@ -68,7 +67,7 @@ SEED_HOSPITALS = [
         'distance_km': Decimal('5.30'),
         'latitude': Decimal('28.651950'),
         'longitude': Decimal('77.089500'),
-        'emergency_phone': '+91-11-2300-1004',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 18,
         'beds': {
             Ward.WardType.ICU: (8, 24),
@@ -84,7 +83,7 @@ SEED_HOSPITALS = [
         'distance_km': Decimal('7.50'),
         'latitude': Decimal('28.524476'),
         'longitude': Decimal('77.185524'),
-        'emergency_phone': '+91-11-2300-1005',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 46,
         'beds': {
             Ward.WardType.ICU: (2, 16),
@@ -131,14 +130,28 @@ DEMO_STAFF_USERS = [
     },
 ]
 
-MIN_HOSTED_PASSWORD_LENGTH = 12
+MIN_ROLE_PASSWORD_LENGTH = 12
 PRIVILEGED_PASSWORD_ENV_VARS = (
     'CAREGRID_DEMO_NURSE_PASSWORD',
     'CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD',
     'CAREGRID_DEMO_CITY_ADMIN_PASSWORD',
 )
 
-LOCAL_FALLBACK_DEMO_PASSWORD = 'CareGrid-Local-Dev-2026!'
+
+def seed_passwords(names, *, require_env):
+    # None gives new Django users an unusable password until changepassword.
+    if not settings.DEBUG:
+        return dict.fromkeys(names)
+    shared = os.environ.get('CAREGRID_DEMO_PASSWORD', '').strip() or None
+    values = {key: os.environ.get(key, '').strip() for key in names}
+    if require_env:
+        for key, value in values.items():
+            if len(value) < MIN_ROLE_PASSWORD_LENGTH or value == shared:
+                raise CommandError(f'{key} needs a distinct password of at least 12 characters.')
+        if len(set(values.values())) != len(names):
+            raise CommandError('Role passwords must be distinct.')
+    return {key: value or shared for key, value in values.items()}
+
 
 SEED_OPD_QUEUES = [
     {
@@ -254,67 +267,14 @@ class Command(BaseCommand):
             '--require-env-passwords',
             action='store_true',
             help=(
-                'Require distinct, strong role-specific password env vars and reject '
-                'local fallback passwords. Automatically enforced when DEBUG=False '
-                'outside automated tests.'
+                'Validate role passwords for isolated local fixtures. Hosted accounts '
+                'start locked and need individual passwords set with changepassword.'
             ),
         )
 
-    def _resolve_role_passwords(self, *, strict: bool) -> tuple[dict[str, str], bool]:
-        if strict:
-            values = {}
-            missing = []
-            for env_name in PRIVILEGED_PASSWORD_ENV_VARS:
-                raw = os.environ.get(env_name, '').strip()
-                if not raw:
-                    missing.append(env_name)
-                    continue
-                if raw == LOCAL_FALLBACK_DEMO_PASSWORD:
-                    raise CommandError(
-                        f'{env_name} must not match the local development fallback password.'
-                    )
-                if len(raw) < MIN_HOSTED_PASSWORD_LENGTH:
-                    raise CommandError(
-                        f'{env_name} must be at least {MIN_HOSTED_PASSWORD_LENGTH} characters.'
-                    )
-                values[env_name] = raw
-
-            if missing:
-                raise CommandError(
-                    'Missing required password environment variable(s): '
-                    + ', '.join(missing)
-                    + '.'
-                )
-
-            if len(set(values.values())) != len(PRIVILEGED_PASSWORD_ENV_VARS):
-                raise CommandError(
-                    'CAREGRID_DEMO_NURSE_PASSWORD, CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD, '
-                    'and CAREGRID_DEMO_CITY_ADMIN_PASSWORD must all be distinct.'
-                )
-            return values, False
-
-        shared_env = os.environ.get('CAREGRID_DEMO_PASSWORD', '').strip()
-        used_fallback = False
-        values = {}
-        for env_name in PRIVILEGED_PASSWORD_ENV_VARS:
-            raw = os.environ.get(env_name, '').strip()
-            if raw:
-                values[env_name] = raw
-            elif shared_env:
-                values[env_name] = shared_env
-            else:
-                values[env_name] = LOCAL_FALLBACK_DEMO_PASSWORD
-                used_fallback = True
-        return values, used_fallback
-
     def handle(self, *args, **options):
-        running_tests = any(arg in ('test', 'pytest') for arg in sys.argv)
-        strict_passwords = bool(options.get('require_env_passwords')) or (
-            not settings.DEBUG and not running_tests
-        )
-        # Validate password policy BEFORE opening any DB transaction or mutating records.
-        role_passwords, used_fallback = self._resolve_role_passwords(
-            strict=strict_passwords
+        role_passwords = seed_passwords(
+            PRIVILEGED_PASSWORD_ENV_VARS, require_env=options['require_env_passwords']
         )
 
         created_hospitals = 0
@@ -344,7 +304,7 @@ class Command(BaseCommand):
                     'avg_opd_wait_mins': entry['avg_opd_wait_mins'],
                     'is_active': True,
                 }
-                hospital, hospital_created = Hospital.objects.update_or_create(
+                hospital, hospital_created = Hospital.objects.get_or_create(
                     code=entry['code'],
                     defaults=hospital_defaults,
                 )
@@ -354,7 +314,7 @@ class Command(BaseCommand):
 
                 for ward_type, (available_count, total_count) in entry['beds'].items():
                     ward_name, prefix = WARD_META[ward_type]
-                    ward, ward_created = Ward.objects.update_or_create(
+                    ward, ward_created = Ward.objects.get_or_create(
                         hospital=hospital,
                         name=ward_name,
                         defaults={'ward_type': ward_type},
@@ -401,7 +361,7 @@ class Command(BaseCommand):
 
                 if existing_user is not None:
                     existing_staff = StaffProfile.objects.filter(user=existing_user).first()
-                    if existing_staff is not None and (
+                    if existing_staff is None or (
                         existing_staff.role != staff['role']
                         or existing_staff.hospital_id
                         != (assigned_hospital.id if assigned_hospital else None)
@@ -409,14 +369,11 @@ class Command(BaseCommand):
                         self.stdout.write(
                             self.style.WARNING(
                                 f"Skipping demo staff seed for '{staff['username']}': "
-                                'existing StaffProfile has a different role or hospital scope.'
+                                'missing or different staff assignment.'
                             )
                         )
                         continue
                     user = existing_user
-                    if not user.has_usable_password():
-                        user.set_password(staff_password)
-                        user.save(update_fields=['password'])
                 else:
                     user = user_model.objects.create_user(
                         username=staff['username'],
@@ -428,7 +385,7 @@ class Command(BaseCommand):
                     created_users += 1
                 users_by_username[user.username] = user
 
-                StaffProfile.objects.update_or_create(
+                StaffProfile.objects.get_or_create(
                     user=user,
                     defaults={
                         'role': staff['role'],
@@ -438,27 +395,26 @@ class Command(BaseCommand):
 
             for queue_entry in SEED_OPD_QUEUES:
                 hospital = hospitals_by_code[queue_entry['hospital_code']]
-                max_seq = max((t['seq'] for t in queue_entry['tokens']), default=0)
-                queue, queue_created = OpdQueue.objects.update_or_create(
+                tokens = queue_entry['tokens'] if settings.DEBUG else ()
+                max_seq = max((t['seq'] for t in tokens), default=0)
+                queue, queue_created = OpdQueue.objects.get_or_create(
                     hospital=hospital,
                     code=queue_entry['code'],
                     defaults={
                         'name': queue_entry['name'],
                         'is_active': True,
+                        'last_token_seq': max_seq,
                     },
                 )
-                if queue_created:
-                    created_queues += 1
-
-                if queue.last_token_seq < max_seq:
-                    queue.last_token_seq = max_seq
-                    queue.save(update_fields=['last_token_seq', 'updated_at'])
+                if not queue_created:
+                    continue
+                created_queues += 1
 
                 creator = users_by_username.get(
                     f"nurse_{queue_entry['hospital_code'].replace('-', '')}"
                 )
 
-                for token_entry in queue_entry['tokens']:
+                for token_entry in tokens:
                     is_called = token_entry['status'] in (
                         OpdToken.Status.CALLED,
                         OpdToken.Status.TEMPORARILY_UNAVAILABLE,
@@ -483,13 +439,10 @@ class Command(BaseCommand):
                     if token_created:
                         created_tokens += 1
 
-        if used_fallback:
-            self.stdout.write(
-                self.style.WARNING(
-                    'CAREGRID_DEMO_PASSWORD not set; newly created demo staff users '
-                    f'use local dev password: {LOCAL_FALLBACK_DEMO_PASSWORD}'
-                )
-            )
+        if created_users and None in role_passwords.values():
+            self.stdout.write(self.style.WARNING(
+                'Set individual staff passwords with manage.py changepassword.'
+            ))
 
         self.stdout.write(
             self.style.SUCCESS(

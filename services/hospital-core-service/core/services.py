@@ -149,7 +149,6 @@ ALLOWED_HOSPITAL_PROFILE_FIELDS = frozenset({
     'name',
     'area',
     'city',
-    'emergencyPhone',
     'avgOpdWaitMins',
     'latitude',
     'longitude',
@@ -619,6 +618,13 @@ def format_utc_iso(dt):
     )
 
 
+def _practice_label(value):
+    # Preserve stored names while displaying older practice fixtures consistently.
+    return (value.replace('CareGrid Demo — ', 'CareGrid — ')
+            .replace('South Demo Campus', 'South Campus')
+            .replace(' Demo Sector', ' Sector'))
+
+
 def compute_hospital_status(icu_available: int, icu_total: int) -> str:
     """Compute hospital load status from ICU occupancy using shared thresholds.
 
@@ -830,7 +836,6 @@ def get_city_availability_payload(city=None, city_id=None) -> dict:
         'distance_km',
         'latitude',
         'longitude',
-        'emergency_phone',
         'avg_opd_wait_mins',
         'public_status_paused',
         'public_pause_reason',
@@ -853,12 +858,12 @@ def get_city_availability_payload(city=None, city_id=None) -> dict:
         if is_paused:
             hospitals.append({
                 'id': row['code'],
-                'name': row['name'],
-                'area': row['area'],
+                'name': _practice_label(row['name']),
+                'area': _practice_label(row['area']),
                 'distanceKm': float(row['distance_km']),
                 'latitude': lat,
                 'longitude': lon,
-                'emergencyPhone': row['emergency_phone'],
+                'emergencyPhone': 'Contact unavailable',
                 'beds': {
                     'icu': {'available': None, 'total': None},
                     'hdu': {'available': None, 'total': None},
@@ -880,12 +885,12 @@ def get_city_availability_payload(city=None, city_id=None) -> dict:
                 reporting_timestamps.append(last_updated_dt)
             hospitals.append({
                 'id': row['code'],
-                'name': row['name'],
-                'area': row['area'],
+                'name': _practice_label(row['name']),
+                'area': _practice_label(row['area']),
                 'distanceKm': float(row['distance_km']),
                 'latitude': lat,
                 'longitude': lon,
-                'emergencyPhone': row['emergency_phone'],
+                'emergencyPhone': 'Contact unavailable',
                 'beds': {
                     'icu': {
                         'available': row['icu_available'],
@@ -1003,11 +1008,11 @@ def _serialize_hospital_profile(hospital):
     lat, lon = normalize_validated_coordinates(hospital.latitude, hospital.longitude)
     return {
         'code': hospital.code,
-        'name': hospital.name,
-        'area': hospital.area,
+        'name': _practice_label(hospital.name),
+        'area': _practice_label(hospital.area),
         'city': hospital.city,
         'cityId': hospital.city_id,
-        'emergencyPhone': hospital.emergency_phone,
+        'emergencyPhone': 'Contact unavailable',
         'avgOpdWaitMins': hospital.avg_opd_wait_mins,
         'distanceKm': float(hospital.distance_km),
         'latitude': lat,
@@ -1091,15 +1096,6 @@ def update_hospital_profile(
         validated['city'] = resolved_city_name
         validated['city_id'] = resolved_city_id
 
-    if 'emergencyPhone' in payload:
-        raw = payload['emergencyPhone']
-        if not isinstance(raw, str) or not raw.strip():
-            raise BadRequestError('emergencyPhone must be a non-empty string.')
-        cleaned = raw.strip()
-        if len(cleaned) > 32:
-            raise BadRequestError('emergencyPhone must be 32 characters or fewer.')
-        validated['emergency_phone'] = cleaned
-
     if 'avgOpdWaitMins' in payload:
         raw = payload['avgOpdWaitMins']
         if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0 or raw > 1440:
@@ -1140,7 +1136,6 @@ def update_hospital_profile(
         'name': 'name',
         'area': 'area',
         'city': 'city',
-        'emergency_phone': 'emergencyPhone',
         'avg_opd_wait_mins': 'avgOpdWaitMins',
         'latitude': 'latitude',
         'longitude': 'longitude',
@@ -2269,7 +2264,7 @@ def get_public_token_status(tracking_code: str) -> dict:
         'trackingCode': token.tracking_code,
         'displayNumber': token.display_number,
         'hospitalCode': token.queue.hospital.code,
-        'hospitalName': token.queue.hospital.name,
+        'hospitalName': _practice_label(token.queue.hospital.name),
         'queueCode': token.queue.code,
         'department': token.queue.name,
         'status': token.status,
@@ -3357,7 +3352,7 @@ def redeem_staff_invitation(
                 'username': user.username,
                 'role': invitation.role,
                 'hospitalCode': invitation.hospital.code,
-                'hospitalName': invitation.hospital.name,
+                'hospitalName': _practice_label(invitation.hospital.name),
             }
 
     if deferred_error is not None:

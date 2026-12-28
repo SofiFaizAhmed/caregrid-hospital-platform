@@ -1,12 +1,13 @@
 import re
 import uuid
 
+from django.conf import settings
 from django.db import DatabaseError, connection
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.parsers import JSONParser
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
@@ -948,8 +949,15 @@ def hospital_audit_events(request, hospital_code):
     return Response(payload, status=status.HTTP_200_OK)
 
 
+class StaffInvitationsEnabled(BasePermission):
+    message = 'Staff invitations are disabled.'
+
+    def has_permission(self, request, view):
+        return settings.CAREGRID_ENABLE_STAFF_INVITATIONS
+
+
 @api_view(['GET', 'POST'])
-@permission_classes([IsAuthenticated, HasHospitalScope, IsHospitalAdminForHospital])
+@permission_classes([IsAuthenticated, HasHospitalScope, IsHospitalAdminForHospital, StaffInvitationsEnabled])
 def hospital_invitations_view(request, hospital_code):
     """List or create hospital-scoped staff invitations (HOSPITAL_ADMIN only)."""
     hospital = Hospital.objects.filter(code=hospital_code).first()
@@ -1001,7 +1009,7 @@ def hospital_invitations_view(request, hospital_code):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated, HasHospitalScope, IsHospitalAdminForHospital])
+@permission_classes([IsAuthenticated, HasHospitalScope, IsHospitalAdminForHospital, StaffInvitationsEnabled])
 def revoke_staff_invitation_view(request, hospital_code, invitation_id):
     """Revoke an active staff invitation belonging to this hospital."""
     hospital = Hospital.objects.filter(code=hospital_code).first()
@@ -1026,7 +1034,7 @@ def revoke_staff_invitation_view(request, hospital_code, invitation_id):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([StaffInvitationsEnabled])
 @throttle_classes([InviteVerifyEmailRateThrottle])
 def invite_verify_email_view(request):
     """Send a 6-digit email ownership verification code for a valid invitation."""
@@ -1055,7 +1063,7 @@ def invite_verify_email_view(request):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([StaffInvitationsEnabled])
 @throttle_classes([InviteRedeemRateThrottle])
 def invite_redeem_view(request):
     """Redeem a verified staff invitation with strict payload allowlisting."""

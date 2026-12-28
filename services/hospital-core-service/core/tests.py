@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import secrets
 import sys
 import threading
 import types
@@ -23,7 +24,6 @@ from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from config.settings import build_database_config, build_security_settings
 from config.urls import build_urlpatterns
-from core.management.commands.seed_caregrid import LOCAL_FALLBACK_DEMO_PASSWORD
 from core.models import (
     TRACKING_CODE_ALPHABET,
     Admission,
@@ -61,6 +61,19 @@ from core.views import (
     PublicTokenLookupThrottle,
     SignupRateThrottle,
 )
+
+
+TEST_PASSWORD = secrets.token_urlsafe(32)
+
+
+def seed_test_data(command, *args, **kwargs):
+    # Keep local fixtures and their temporary credentials out of hosted mode.
+    env = {'CAREGRID_DEMO_PASSWORD': TEST_PASSWORD}
+    if '--require-env-passwords' not in args:
+        for role in ('NURSE', 'HOSPITAL_ADMIN', 'CITY_ADMIN'):
+            env[f'CAREGRID_DEMO_{role}_PASSWORD'] = ''
+    with override_settings(DEBUG=True), patch.dict('os.environ', env):
+        call_command(command, *args, **kwargs)
 
 
 class HospitalWardBedModelTests(TestCase):
@@ -125,8 +138,8 @@ class HospitalWardBedModelTests(TestCase):
 
 class SeedCareGridCommandTests(TestCase):
     def test_seed_command_matches_counts_and_is_idempotent(self):
-        call_command('seed_caregrid')
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
+        seed_test_data('seed_caregrid')
 
         self.assertEqual(Hospital.objects.count(), 5)
         self.assertEqual(Ward.objects.count(), 15)
@@ -176,6 +189,29 @@ class SeedCareGridCommandTests(TestCase):
         self.assertEqual(admin_profile.role, StaffProfile.Role.HOSPITAL_ADMIN)
         self.assertEqual(admin_profile.hospital.code, 'hosp-001')
 
+    @override_settings(DEBUG=False)
+    def test_hosted_seed_keeps_accounts_locked_and_queues_empty(self):
+        for command in ('seed_caregrid', 'seed_maharashtra_demo', 'seed_multi_city_demo'):
+            call_command(command, stdout=StringIO())
+        users = get_user_model().objects.all()
+        self.assertGreater(users.count(), 0)
+        self.assertTrue(all(not account.has_usable_password() for account in users))
+        self.assertFalse(OpdToken.objects.exists())
+        self.assertFalse(OpdQueue.objects.exclude(last_token_seq=0).exists())
+
+    def test_repeating_setup_preserves_edits_and_never_assigns_existing_users(self):
+        unassigned = get_user_model().objects.create_user(username='nurse_hosp001')
+        seed_test_data('seed_caregrid')
+        hospital = Hospital.objects.get(code='hosp-001')
+        Hospital.objects.filter(pk=hospital.pk).update(name='Local training ward', is_active=False)
+        OpdQueue.objects.filter(hospital=hospital).update(is_active=False)
+        seed_test_data('seed_caregrid')
+        hospital.refresh_from_db()
+        self.assertEqual(hospital.name, 'Local training ward')
+        self.assertFalse(hospital.is_active)
+        self.assertFalse(OpdQueue.objects.filter(hospital=hospital, is_active=True).exists())
+        self.assertFalse(StaffProfile.objects.filter(user=unassigned).exists())
+
     def test_seed_uses_separate_role_passwords_and_preserves_existing_mismatch(self):
         user_model = get_user_model()
         # Existing admin_hosp001 with mismatched role (DOCTOR) must NOT be overwritten.
@@ -204,7 +240,7 @@ class SeedCareGridCommandTests(TestCase):
             'CAREGRID_DEMO_CITY_ADMIN_PASSWORD': 'CityAdmin-Unique-Password-2026!',
         }
         with patch.dict('os.environ', env, clear=False):
-            call_command('seed_caregrid', '--require-env-passwords')
+            seed_test_data('seed_caregrid', '--require-env-passwords')
 
         # Existing mismatched StaffProfile preserved.
         existing_admin.refresh_from_db()
@@ -229,14 +265,14 @@ class SeedCareGridCommandTests(TestCase):
         bad_cases = [
             {**base_env, 'CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD': ''},
             {**base_env, 'CAREGRID_DEMO_CITY_ADMIN_PASSWORD': 'short-pw'},
-            {**base_env, 'CAREGRID_DEMO_NURSE_PASSWORD': LOCAL_FALLBACK_DEMO_PASSWORD},
+            {**base_env, 'CAREGRID_DEMO_NURSE_PASSWORD': TEST_PASSWORD},
             {**base_env, 'CAREGRID_DEMO_CITY_ADMIN_PASSWORD': base_env['CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD']},
             {**base_env, 'CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD': base_env['CAREGRID_DEMO_NURSE_PASSWORD']},
         ]
         for bad_env in bad_cases:
             with patch.dict('os.environ', bad_env, clear=False):
                 with self.assertRaises(CommandError):
-                    call_command('seed_caregrid', '--require-env-passwords')
+                    seed_test_data('seed_caregrid', '--require-env-passwords')
             # Zero DB records created when validation fails.
             self.assertEqual(Hospital.objects.count(), 0)
             self.assertEqual(StaffProfile.objects.count(), 0)
@@ -265,7 +301,7 @@ class CityAvailabilityAPITests(TestCase):
         self.url = reverse('city-availability')
 
     def test_seeded_endpoint_contract_ordering_and_single_query(self):
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
 
         # Inactive hospital must be excluded even with available beds.
         inactive = Hospital.objects.create(
@@ -341,7 +377,7 @@ class CityAvailabilityAPITests(TestCase):
             self.assertIsInstance(item['distanceKm'], float)
             self.assertIsInstance(item['latitude'], float)
             self.assertIsInstance(item['longitude'], float)
-            self.assertIsInstance(item['emergencyPhone'], str)
+            self.assertEqual(item['emergencyPhone'], 'Contact unavailable')
             self.assertIsInstance(item['avgOpdWaitMins'], int)
             self.assertIn(item['status'], {'NORMAL', 'HIGH_LOAD', 'DIVERSION', 'PAUSED'})
             self.assertIs(item['publicStatusPaused'], False)
@@ -689,7 +725,7 @@ class StaffProfileModelTests(TestCase):
 class JWTAuthAndMultiTenantRBACTests(TestCase):
     def setUp(self):
         cache.clear()
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
         self.login_url = reverse('auth-login')
         self.refresh_url = reverse('auth-refresh')
         self.me_url = reverse('auth-me')
@@ -697,7 +733,7 @@ class JWTAuthAndMultiTenantRBACTests(TestCase):
         self.healthz_url = reverse('healthz')
         self.hosp1_beds_url = reverse('hospital-beds', args=['hosp-001'])
         self.hosp2_beds_url = reverse('hospital-beds', args=['hosp-002'])
-        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.demo_password = TEST_PASSWORD
 
     def _login(self, username, password=None):
         return self.client.post(
@@ -916,11 +952,11 @@ class BedHoldConcurrencyTests(TransactionTestCase):
 class BedHoldAndAdmissionAPITests(TestCase):
     def setUp(self):
         cache.clear()
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
         self.login_url = reverse('auth-login')
         self.public_url = reverse('city-availability')
         self.admissions_url = reverse('create-admission')
-        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.demo_password = TEST_PASSWORD
 
         self.hosp1 = Hospital.objects.get(code='hosp-001')
         self.icu_bed = Bed.objects.filter(
@@ -1646,9 +1682,9 @@ class PublicTokenStatusAPITests(TestCase):
 class OpdQueueAPITests(TestCase):
     def setUp(self):
         cache.clear()
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
         self.login_url = reverse('auth-login')
-        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.demo_password = TEST_PASSWORD
         self.hosp1 = Hospital.objects.get(code='hosp-001')
         self.queue = OpdQueue.objects.get(hospital=self.hosp1, code='GEN-OPD')
 
@@ -2368,11 +2404,11 @@ class OpdQueueConcurrencyTests(TransactionTestCase):
 class BedLifecycleAPITests(TestCase):
     def setUp(self):
         cache.clear()
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
         self.login_url = reverse('auth-login')
         self.public_url = reverse('city-availability')
         self.admissions_url = reverse('create-admission')
-        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.demo_password = TEST_PASSWORD
 
         self.hosp1 = Hospital.objects.get(code='hosp-001')
         self.icu_bed = Bed.objects.filter(
@@ -2816,9 +2852,9 @@ class CorsPreflightTests(TestCase):
 class AuditTrailTests(TestCase):
     def setUp(self):
         cache.clear()
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
         self.login_url = reverse('auth-login')
-        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.demo_password = TEST_PASSWORD
         self.hosp1 = Hospital.objects.get(code='hosp-001')
         self.hosp2 = Hospital.objects.get(code='hosp-002')
         self.icu_bed = Bed.objects.filter(
@@ -3142,10 +3178,10 @@ class AuditTrailTests(TestCase):
 class StaleDischargeProtectionTests(TestCase):
     def setUp(self):
         cache.clear()
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
         self.login_url = reverse('auth-login')
         self.admissions_url = reverse('create-admission')
-        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.demo_password = TEST_PASSWORD
         self.hosp1 = Hospital.objects.get(code='hosp-001')
         self.icu_bed = Bed.objects.filter(
             ward__hospital=self.hosp1,
@@ -3344,10 +3380,10 @@ class StaleDischargeProtectionTests(TestCase):
 class IdempotencyMismatchAPITests(TestCase):
     def setUp(self):
         cache.clear()
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
         self.login_url = reverse('auth-login')
         self.admissions_url = reverse('create-admission')
-        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.demo_password = TEST_PASSWORD
         self.hosp1 = Hospital.objects.get(code='hosp-001')
         icu_beds = list(
             Bed.objects.filter(
@@ -3515,12 +3551,12 @@ class IdempotencyConcurrencyTests(TransactionTestCase):
 class PublicVisibilityPauseTests(TestCase):
     def setUp(self):
         cache.clear()
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
         self.login_url = reverse('auth-login')
         self.public_url = reverse('city-availability')
         self.vis_url = reverse('hospital-public-visibility', args=['hosp-001'])
         self.beds_url = reverse('hospital-beds', args=['hosp-001'])
-        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.demo_password = TEST_PASSWORD
         self.hosp1 = Hospital.objects.get(code='hosp-001')
 
         user_model = get_user_model()
@@ -4396,7 +4432,7 @@ class PublicSignupAndAccessProfileTests(TestCase):
         )
         PublicUserProfile.objects.create(user=pub_user, saved_city='Mumbai')
 
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
 
         pub_user.refresh_from_db()
         self.assertFalse(StaffProfile.objects.filter(user=pub_user).exists())
@@ -4433,7 +4469,7 @@ class PublicSignupAndAccessProfileTests(TestCase):
 
 class PendingCheckAndBulkBedAdditionAPITests(TestCase):
     def setUp(self):
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
         self.password = 'CareGrid-Test-Pass-2026!'
         user_model = get_user_model()
 
@@ -4865,7 +4901,7 @@ class BulkBedAdditionConcurrencyTests(TransactionTestCase):
 
 class HospitalProfileAndDepartmentManagementTests(TestCase):
     def setUp(self):
-        call_command('seed_caregrid')
+        seed_test_data('seed_caregrid')
         self.password = 'CareGrid-Test-Pass-2026!'
         user_model = get_user_model()
 
@@ -4962,6 +4998,7 @@ class HospitalProfileAndDepartmentManagementTests(TestCase):
         # Reject protected/unexpected fields with 400.
         for bad_payload in (
             {'code': 'hosp-hacked'},
+            {'emergencyPhone': 'disabled'},
             {'isActive': False},
             {'is_active': False},
             {'publicStatusPaused': True},
@@ -4985,7 +5022,6 @@ class HospitalProfileAndDepartmentManagementTests(TestCase):
                 'name': '  City General Central  ',
                 'area': '  Midtown District  ',
                 'city': '  Navi   Mumbai  ',
-                'emergencyPhone': '+91-22-4000-1001',
                 'avgOpdWaitMins': 25,
             },
             content_type='application/json',
@@ -4996,7 +5032,7 @@ class HospitalProfileAndDepartmentManagementTests(TestCase):
         self.assertEqual(data['name'], 'City General Central')
         self.assertEqual(data['area'], 'Midtown District')
         self.assertEqual(data['city'], 'Navi Mumbai')
-        self.assertEqual(data['emergencyPhone'], '+91-22-4000-1001')
+        self.assertEqual(data['emergencyPhone'], 'Contact unavailable')
         self.assertEqual(data['avgOpdWaitMins'], 25)
 
         # Public cities & city-availability (still 1 query!) reflect the update.
@@ -5025,7 +5061,6 @@ class HospitalProfileAndDepartmentManagementTests(TestCase):
                     'area',
                     'avgOpdWaitMins',
                     'city',
-                    'emergencyPhone',
                     'latitude',
                     'longitude',
                     'name',
@@ -5369,6 +5404,20 @@ class HostedReadinessHardeningTests(TestCase):
             sys.modules.pop(urlconf_name, None)
             clear_url_caches()
 
+    @override_settings(CAREGRID_ENABLE_STAFF_INVITATIONS=False)
+    def test_invite_endpoints_closed_before_validation_or_email(self):
+        for route in ('auth-invite-verify-email', 'auth-invite-redeem'):
+            response = self.client.post(reverse(route), {}, content_type='application/json')
+            self.assertIn(response.status_code, (401, 403))
+
+    def test_database_url_preserves_ca_and_channel_binding(self):
+        config = build_database_config({
+            'DATABASE_URL': 'postgresql://localhost/db?sslrootcert=system&channel_binding=require',
+        })
+        self.assertEqual(config['OPTIONS']['sslmode'], 'verify-full')
+        self.assertEqual(config['OPTIONS']['sslrootcert'], 'system')
+        self.assertEqual(config['OPTIONS']['channel_binding'], 'require')
+
     def test_hosted_security_settings_when_debug_is_false(self):
         hosted = build_security_settings(False, {})
         self.assertEqual(hosted['SECURE_PROXY_SSL_HEADER'], ('HTTP_X_FORWARDED_PROTO', 'https'))
@@ -5437,12 +5486,13 @@ class HostedReadinessHardeningTests(TestCase):
             self.assertEqual(f3.status_code, 429)
 
 
+@override_settings(CAREGRID_ENABLE_STAFF_INVITATIONS=True)
 class StaffInvitationAPITests(TestCase):
     """Verify hospital-scoped invitation creation, masking, revocation, CLI, and audit privacy."""
 
     def setUp(self):
         cache.clear()
-        call_command('seed_caregrid', stdout=StringIO())
+        seed_test_data('seed_caregrid', stdout=StringIO())
         user_model = get_user_model()
         self.hosp1 = Hospital.objects.get(code='hosp-001')
         self.hosp2 = Hospital.objects.get(code='hosp-002')
@@ -5778,12 +5828,13 @@ class StaffInvitationAPITests(TestCase):
             )
 
 
+@override_settings(CAREGRID_ENABLE_STAFF_INVITATIONS=True)
 class StaffInvitationRedemptionTests(TestCase):
     """Verify 2-step email ownership verification, redemption, collisions, and throttles."""
 
     def setUp(self):
         cache.clear()
-        call_command('seed_caregrid', stdout=StringIO())
+        seed_test_data('seed_caregrid', stdout=StringIO())
         user_model = get_user_model()
         self.hosp1 = Hospital.objects.get(code='hosp-001')
         self.admin_h1 = user_model.objects.get(username='admin_hosp001')
@@ -6231,6 +6282,7 @@ class StaffInvitationRedemptionTests(TestCase):
             self.assertEqual(codes, [400, 400, 429])
 
 
+@override_settings(CAREGRID_ENABLE_STAFF_INVITATIONS=True)
 class StaffInvitationConcurrencyTests(TransactionTestCase):
     """Verify two concurrent redemptions of one verified invitation create strictly 1 user."""
 
@@ -6312,13 +6364,13 @@ class StaffInvitationConcurrencyTests(TransactionTestCase):
 class MultiCityAndMaharashtraSeedTests(TestCase):
     def setUp(self):
         cache.clear()
-        call_command('seed_caregrid')
-        call_command('seed_maharashtra_demo')
+        seed_test_data('seed_caregrid')
+        seed_test_data('seed_maharashtra_demo')
         self.login_url = reverse('auth-login')
         self.cities_url = reverse('public-cities')
         self.availability_url = reverse('city-availability')
         self.signup_url = reverse('auth-signup')
-        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.demo_password = TEST_PASSWORD
 
     def tearDown(self):
         cache.clear()
@@ -6645,7 +6697,7 @@ class MultiCityAndMaharashtraSeedTests(TestCase):
         )
 
         # Re-run additive seed command a SECOND time
-        call_command('seed_maharashtra_demo')
+        seed_test_data('seed_maharashtra_demo')
 
         hosp_after = Hospital.objects.get(code='hosp-csn-001')
         bed_after = Bed.objects.get(id=bed.id)
@@ -6670,7 +6722,7 @@ class MultiCityAndMaharashtraSeedTests(TestCase):
             is_superuser=False,
         )
         PublicUserProfile.objects.create(user=blocker, saved_city='New Delhi')
-        call_command('seed_maharashtra_demo')
+        seed_test_data('seed_maharashtra_demo')
         self.assertFalse(StaffProfile.objects.filter(user=blocker).exists())
         self.assertTrue(PublicUserProfile.objects.filter(user=blocker).exists())
 
@@ -6682,7 +6734,7 @@ class MultiCityStep2B1Tests(TestCase):
         self.cities_url = reverse('public-cities')
         self.availability_url = reverse('city-availability')
         self.signup_url = reverse('auth-signup')
-        self.demo_password = LOCAL_FALLBACK_DEMO_PASSWORD
+        self.demo_password = TEST_PASSWORD
 
     def tearDown(self):
         cache.clear()
@@ -6697,7 +6749,7 @@ class MultiCityStep2B1Tests(TestCase):
         return {'HTTP_AUTHORIZATION': f"Bearer {res.json()['access']}"}
 
     def test_fresh_db_seed_multi_city_demo_and_aliases_including_mismatched_state(self):
-        call_command('seed_multi_city_demo')
+        seed_test_data('seed_multi_city_demo')
 
         self.assertEqual(Hospital.objects.count(), 8)
         self.assertEqual(Ward.objects.count(), 24)
@@ -6772,9 +6824,9 @@ class MultiCityStep2B1Tests(TestCase):
         self.assertEqual(signup_res.json()['savedCity'], 'Bengaluru, Karnataka')
 
     def test_existing_data_db_seed_twice_is_idempotent_and_preserves_edits(self):
-        call_command('seed_caregrid')
-        call_command('seed_maharashtra_demo')
-        call_command('seed_multi_city_demo')
+        seed_test_data('seed_caregrid')
+        seed_test_data('seed_maharashtra_demo')
+        seed_test_data('seed_multi_city_demo')
 
         # Total: 5 (ND) + 2 (CSN MH) + 8 (4 new cities) = 15 hospitals
         self.assertEqual(Hospital.objects.count(), 15)
@@ -6813,7 +6865,7 @@ class MultiCityStep2B1Tests(TestCase):
         audit_before = AuditEvent.objects.count()
 
         # Run seed_multi_city_demo a SECOND time
-        call_command('seed_multi_city_demo')
+        seed_test_data('seed_multi_city_demo')
 
         counts_after_second = (
             Hospital.objects.count(),
@@ -6847,7 +6899,7 @@ class MultiCityStep2B1Tests(TestCase):
             is_active=True,
         )
         with self.assertRaises(CommandError):
-            call_command('seed_multi_city_demo')
+            seed_test_data('seed_multi_city_demo')
         self.assertEqual(Hospital.objects.count(), 1)
         self.assertEqual(StaffProfile.objects.count(), 0)
         Hospital.objects.filter(code='hosp-mum-001').delete()
@@ -6865,7 +6917,7 @@ class MultiCityStep2B1Tests(TestCase):
             is_active=True,
         )
         with self.assertRaises(CommandError):
-            call_command('seed_multi_city_demo')
+            seed_test_data('seed_multi_city_demo')
         self.assertEqual(Hospital.objects.count(), 1)
         self.assertEqual(StaffProfile.objects.count(), 0)
         Hospital.objects.filter(code='hosp-mum-001').delete()
@@ -6878,7 +6930,7 @@ class MultiCityStep2B1Tests(TestCase):
         )
         PublicUserProfile.objects.create(user=pub_user, saved_city='New Delhi')
         with self.assertRaises(CommandError):
-            call_command('seed_multi_city_demo')
+            seed_test_data('seed_multi_city_demo')
         self.assertEqual(Hospital.objects.count(), 0)
         self.assertFalse(StaffProfile.objects.filter(user=pub_user).exists())
         pub_user.delete()
@@ -6905,12 +6957,12 @@ class MultiCityStep2B1Tests(TestCase):
             hospital=other_hosp,
         )
         with self.assertRaises(CommandError):
-            call_command('seed_multi_city_demo')
+            seed_test_data('seed_multi_city_demo')
         self.assertEqual(Hospital.objects.count(), 1)
         self.assertEqual(StaffProfile.objects.get(user=other_user).hospital_id, other_hosp.id)
 
     def test_cross_hospital_isolation_within_newly_seeded_city(self):
-        call_command('seed_multi_city_demo')
+        seed_test_data('seed_multi_city_demo')
         mum_hosp2_bed = Bed.objects.filter(
             ward__hospital__code='hosp-mum-002', status=Bed.BedStatus.AVAILABLE
         ).first()

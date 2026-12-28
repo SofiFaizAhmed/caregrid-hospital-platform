@@ -1,18 +1,13 @@
-import os
-import sys
 from decimal import Decimal
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
 
 from core.cities import CANONICAL_CITIES_BY_ID
-from core.management.commands.seed_caregrid import (
-    LOCAL_FALLBACK_DEMO_PASSWORD,
-    MIN_HOSTED_PASSWORD_LENGTH,
-)
+from core.management.commands.seed_caregrid import seed_passwords
 from core.models import (
     Bed,
     Hospital,
@@ -28,14 +23,14 @@ MH_CITY = CANONICAL_CITIES_BY_ID['chhatrapati-sambhajinagar-mh']
 MAHARASHTRA_DEMO_HOSPITALS = (
     {
         'code': 'hosp-csn-001',
-        'name': 'CareGrid Demo — Central Campus (Chhatrapati Sambhajinagar)',
-        'area': 'Central Demo Sector',
+        'name': 'CareGrid — Central Campus (Chhatrapati Sambhajinagar)',
+        'area': 'Central Sector',
         'city': MH_CITY.name,
         'city_id': MH_CITY.city_id,
         'distance_km': Decimal('1.90'),
         'latitude': Decimal('19.876165'),
         'longitude': Decimal('75.343314'),
-        'emergency_phone': '+91-000-000-2001',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 20,
         'beds': {
             Ward.WardType.ICU: (4, 10),
@@ -45,14 +40,14 @@ MAHARASHTRA_DEMO_HOSPITALS = (
     },
     {
         'code': 'hosp-csn-002',
-        'name': 'CareGrid Demo — West Campus (Chhatrapati Sambhajinagar)',
-        'area': 'West Demo Sector',
+        'name': 'CareGrid — West Campus (Chhatrapati Sambhajinagar)',
+        'area': 'West Sector',
         'city': MH_CITY.name,
         'city_id': MH_CITY.city_id,
         'distance_km': Decimal('4.20'),
         'latitude': Decimal('19.882500'),
         'longitude': Decimal('75.311200'),
-        'emergency_phone': '+91-000-000-2002',
+        'emergency_phone': 'Contact unavailable',
         'avg_opd_wait_mins': 28,
         'beds': {
             Ward.WardType.ICU: (2, 8),
@@ -143,65 +138,15 @@ class Command(BaseCommand):
             '--require-env-passwords',
             action='store_true',
             help=(
-                'Require distinct, strong role-specific password env vars and reject '
-                'local fallback passwords. Automatically enforced when DEBUG=False '
-                'outside automated tests.'
+                'Validate role passwords for isolated local fixtures. Hosted accounts '
+                'start locked and need individual passwords set with changepassword.'
             ),
         )
 
-    def _resolve_passwords(self, *, strict: bool) -> tuple[dict[str, str], bool]:
-        if strict:
-            values = {}
-            missing = []
-            for env_name in MAHARASHTRA_PASSWORD_ENV_VARS:
-                raw = os.environ.get(env_name, '').strip()
-                if not raw:
-                    missing.append(env_name)
-                    continue
-                if raw == LOCAL_FALLBACK_DEMO_PASSWORD:
-                    raise CommandError(
-                        f'{env_name} must not match the local development fallback password.'
-                    )
-                if len(raw) < MIN_HOSTED_PASSWORD_LENGTH:
-                    raise CommandError(
-                        f'{env_name} must be at least {MIN_HOSTED_PASSWORD_LENGTH} characters.'
-                    )
-                values[env_name] = raw
-
-            if missing:
-                raise CommandError(
-                    'Missing required password environment variable(s): '
-                    + ', '.join(missing)
-                    + '.'
-                )
-            if len(set(values.values())) != len(MAHARASHTRA_PASSWORD_ENV_VARS):
-                raise CommandError(
-                    'CAREGRID_DEMO_NURSE_PASSWORD and '
-                    'CAREGRID_DEMO_HOSPITAL_ADMIN_PASSWORD must be distinct.'
-                )
-            return values, False
-
-        shared_env = os.environ.get('CAREGRID_DEMO_PASSWORD', '').strip()
-        used_fallback = False
-        values = {}
-        for env_name in MAHARASHTRA_PASSWORD_ENV_VARS:
-            raw = os.environ.get(env_name, '').strip()
-            if raw:
-                values[env_name] = raw
-            elif shared_env:
-                values[env_name] = shared_env
-            else:
-                values[env_name] = LOCAL_FALLBACK_DEMO_PASSWORD
-                used_fallback = True
-        return values, used_fallback
-
     def handle(self, *args, **options):
-        running_tests = any(arg in ('test', 'pytest') for arg in sys.argv)
-        strict_passwords = bool(options.get('require_env_passwords')) or (
-            not settings.DEBUG and not running_tests
+        role_passwords = seed_passwords(
+            MAHARASHTRA_PASSWORD_ENV_VARS, require_env=options['require_env_passwords']
         )
-        # Validate password policy BEFORE opening any DB transaction.
-        role_passwords, used_fallback = self._resolve_passwords(strict=strict_passwords)
 
         created_hospitals = 0
         created_wards = 0
@@ -313,7 +258,8 @@ class Command(BaseCommand):
 
             for queue_entry in MAHARASHTRA_DEMO_QUEUES:
                 hospital = hospitals_by_code[queue_entry['hospital_code']]
-                max_seq = max((t['seq'] for t in queue_entry['tokens']), default=0)
+                tokens = queue_entry['tokens'] if settings.DEBUG else ()
+                max_seq = max((t['seq'] for t in tokens), default=0)
                 queue, queue_created = OpdQueue.objects.get_or_create(
                     hospital=hospital,
                     code=queue_entry['code'],
@@ -323,11 +269,12 @@ class Command(BaseCommand):
                         'last_token_seq': max_seq,
                     },
                 )
-                if queue_created:
-                    created_queues += 1
+                if not queue_created:
+                    continue
+                created_queues += 1
 
                 creator = users_by_username.get('nurse_csn001')
-                for token_entry in queue_entry['tokens']:
+                for token_entry in tokens:
                     is_called = token_entry['status'] == OpdToken.Status.CALLED
                     _, token_created = OpdToken.objects.get_or_create(
                         tracking_code=token_entry['tracking_code'],
@@ -348,12 +295,10 @@ class Command(BaseCommand):
                     if token_created:
                         created_tokens += 1
 
-        if used_fallback and created_users > 0:
-            self.stdout.write(
-                self.style.WARNING(
-                    'Maharashtra demo staff created with local development fallback password.'
-                )
-            )
+        if created_users and None in role_passwords.values():
+            self.stdout.write(self.style.WARNING(
+                'Set individual staff passwords with manage.py changepassword.'
+            ))
 
         self.stdout.write(
             self.style.SUCCESS(
