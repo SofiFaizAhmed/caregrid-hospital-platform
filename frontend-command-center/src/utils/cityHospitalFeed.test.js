@@ -397,7 +397,7 @@ describe('cityHospitalFeed helpers', () => {
     assert.deepEqual(ambig.ambiguousCandidates, candidates)
   })
 
-  it('shows Demo · Updates every 15s only for active demo data and never implies real-time reporting for other states', () => {
+  it('shows Simulation · Updates every 15s only for active demo data and never implies real-time reporting for other states', () => {
     for (const status of ['idle', 'loading', 'ambiguous', 'stale', 'offline']) {
       const badge = getCityFeedBadge({
         status,
@@ -432,7 +432,7 @@ describe('cityHospitalFeed helpers', () => {
       status: 'live',
       totals: computeCityBedTotals([HOSP_ND_LIVE]),
     })
-    assert.equal(activeDemoBadge.label, 'Demo · Updates every 15s')
+    assert.equal(activeDemoBadge.label, 'Simulation · Updates every 15s')
     assert.equal(/live/i.test(activeDemoBadge.label), false)
     assert.match(activeDemoBadge.className, /success/)
   })

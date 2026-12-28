@@ -272,8 +272,8 @@ function CityOverview({
                   >
                     <div className="card-body d-flex flex-column gap-3">
                       <div className="d-flex align-items-start justify-content-between gap-2">
-                        <div>
-                          <h3 className="h6 fw-bold text-dark mb-1">
+                        <div className="caregrid-flex-text">
+                          <h3 className="h6 fw-bold text-dark mb-1 caregrid-hospital-name">
                             {hospital.name}
                           </h3>
                           <p className="text-secondary small mb-0">
@@ -327,7 +327,7 @@ function CityOverview({
                             ? 'Feed paused'
                             : `Avg OPD wait: ${hospital.avgOpdWaitMins} mins`}
                         </span>
-                        <span>{hospital.emergencyPhone}</span>
+                        <span>Contact unavailable</span>
                       </div>
                     </div>
                   </article>

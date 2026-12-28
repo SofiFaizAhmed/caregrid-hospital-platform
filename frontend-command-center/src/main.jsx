@@ -6,12 +6,23 @@ import App from './App.jsx'
 import './index.css'
 import { store } from './store/store.js'
 
-createRoot(document.getElementById('root')).render(
-  <StrictMode>
-    <Provider store={store}>
-      <BrowserRouter>
-        <App />
-      </BrowserRouter>
-    </Provider>
-  </StrictMode>
-)
+// The local preview API allows one browser origin. Keep links and hashes intact.
+if (
+  import.meta.env.DEV &&
+  window.location.origin === 'http://localhost:5184' &&
+  import.meta.env.VITE_API_BASE_URL === 'http://127.0.0.1:8011'
+) {
+  const url = new URL(window.location.href)
+  url.hostname = '127.0.0.1'
+  window.location.replace(url.href)
+} else {
+  createRoot(document.getElementById('root')).render(
+    <StrictMode>
+      <Provider store={store}>
+        <BrowserRouter>
+          <App />
+        </BrowserRouter>
+      </Provider>
+    </StrictMode>
+  )
+}

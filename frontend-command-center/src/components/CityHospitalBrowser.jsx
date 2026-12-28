@@ -23,6 +23,15 @@ import {
   suggestCityFromLocation,
 } from '../utils/citySuggestion.js'
 import {
+  armLocationErrorDismissFocus,
+  armLocationToggleFocus,
+  consumeLocationToggleFocus,
+  createLocationFocusState,
+  disarmLocationToggleFocus,
+  getLocationDisclosureState,
+  toggleLocationControls,
+} from '../utils/locationFocus.js'
+import {
   annotateAndSortHospitalsByDistance,
   createInitialLocationState,
   formatStraightLineDistance,
@@ -72,9 +81,11 @@ function CityHospitalBrowser({
   const cityOptionsRef = useRef(cityOptions)
   const isMountedRef = useRef(true)
   const citySelectRef = useRef(null)
+  const searchInputRef = useRef(null)
   const hasFocusedCityRef = useRef(false)
   const locationToggleBtnRef = useRef(null)
-  const focusLocationToggleRef = useRef(false)
+  const useMyLocationBtnRef = useRef(null)
+  const focusLocationToggleRef = useRef(createLocationFocusState())
 
   useEffect(() => {
     if (!focusCitySelector) {
@@ -91,6 +102,9 @@ function CityHospitalBrowser({
     isMountedRef.current = true
     return () => {
       isMountedRef.current = false
+      focusLocationToggleRef.current = disarmLocationToggleFocus(
+        focusLocationToggleRef.current
+      )
       locationRequestSeqRef.current += 1
     }
   }, [])
@@ -110,6 +124,9 @@ function CityHospitalBrowser({
       return
     }
     prevAuthEpochRef.current = authEpochKey
+    focusLocationToggleRef.current = disarmLocationToggleFocus(
+      focusLocationToggleRef.current
+    )
     const requestId = nextLocationRequestId()
     setCitySuggestion(null)
     setSuggestionNotice('')
@@ -284,6 +301,9 @@ function CityHospitalBrowser({
     abortActiveRequest()
     requestSeqRef.current += 1
     // Reset sample location, clear city suggestion, and cancel any pending GPS lookup.
+    focusLocationToggleRef.current = disarmLocationToggleFocus(
+      focusLocationToggleRef.current
+    )
     const requestId = nextLocationRequestId()
     setCitySuggestion(null)
     setSuggestionNotice('')
@@ -299,6 +319,10 @@ function CityHospitalBrowser({
   }
 
   function handleUseMyLocation() {
+    if (isLocating) return
+    focusLocationToggleRef.current = disarmLocationToggleFocus(
+      focusLocationToggleRef.current
+    )
     const requestId = nextLocationRequestId()
     setCitySuggestion(null)
     setSuggestionNotice('')
@@ -381,6 +405,9 @@ function CityHospitalBrowser({
     const targetName = citySuggestion.city.name
     abortActiveRequest()
     requestSeqRef.current += 1
+    focusLocationToggleRef.current = disarmLocationToggleFocus(
+      focusLocationToggleRef.current
+    )
     const requestId = nextLocationRequestId()
     dispatchLocation({ type: 'CANCEL_PENDING', requestId })
     setCitySuggestion(null)
@@ -392,6 +419,9 @@ function CityHospitalBrowser({
   }
 
   function handleKeepCurrentCity() {
+    focusLocationToggleRef.current = disarmLocationToggleFocus(
+      focusLocationToggleRef.current
+    )
     const requestId = nextLocationRequestId()
     dispatchLocation({ type: 'CANCEL_PENDING', requestId })
     setCitySuggestion(null)
@@ -406,6 +436,9 @@ function CityHospitalBrowser({
     if (!sample) {
       return
     }
+    focusLocationToggleRef.current = disarmLocationToggleFocus(
+      focusLocationToggleRef.current
+    )
     const requestId = nextLocationRequestId()
     setCitySuggestion(null)
     setSuggestionNotice('')
@@ -414,7 +447,17 @@ function CityHospitalBrowser({
 
   function handleClearLocation() {
     const requestId = nextLocationRequestId()
-    focusLocationToggleRef.current = !showLocationControls
+    focusLocationToggleRef.current = armLocationToggleFocus()
+    setCitySuggestion(null)
+    setSuggestionNotice('')
+    dispatchLocation({ type: 'CLEAR', requestId })
+  }
+
+  function handleDismissLocationError() {
+    const requestId = nextLocationRequestId()
+    focusLocationToggleRef.current = armLocationErrorDismissFocus({
+      locationPanelExpanded,
+    })
     setCitySuggestion(null)
     setSuggestionNotice('')
     dispatchLocation({ type: 'CLEAR', requestId })
@@ -449,16 +492,23 @@ function CityHospitalBrowser({
     isLocationActive ||
     isLocating ||
     Boolean(citySuggestion) ||
-    Boolean(suggestionNotice) ||
-    Boolean(locationError)
+    Boolean(suggestionNotice)
   const locationPanelExpanded = showLocationControls || hasForcedLocationOpen
+  const locationDisclosure = getLocationDisclosureState({
+    showLocationControls,
+    hasForcedLocationOpen,
+    isLocating,
+  })
 
   useEffect(() => {
-    if (!hasForcedLocationOpen && focusLocationToggleRef.current) {
-      focusLocationToggleRef.current = false
-      locationToggleBtnRef.current?.focus({ preventScroll: true })
-    }
-  }, [hasForcedLocationOpen])
+    const result = consumeLocationToggleFocus({
+      state: focusLocationToggleRef.current,
+      hasForcedLocationOpen,
+      targetElement: locationToggleBtnRef.current,
+      retryElement: useMyLocationBtnRef.current,
+    })
+    focusLocationToggleRef.current = result.nextState
+  }, [hasForcedLocationOpen, locationError])
 
   return (
     <section aria-labelledby="city-browser-heading">
@@ -513,6 +563,7 @@ function CityHospitalBrowser({
               Search hospitals
             </label>
             <input
+              ref={searchInputRef}
               id="city-hospital-search"
               type="search"
               className="form-control"
@@ -537,7 +588,7 @@ function CityHospitalBrowser({
               className="badge rounded-pill bg-info-subtle text-info-emphasis border border-info-subtle small fw-semibold px-2 py-1"
               role="status"
             >
-              {isLocating ? 'Location request active' : 'Location options active'}
+              {locationDisclosure.label}
             </span>
           ) : (
             <button
@@ -546,9 +597,9 @@ function CityHospitalBrowser({
               className="btn btn-sm btn-link px-0 py-0 text-decoration-none fw-semibold caregrid-teal-link"
               aria-expanded={locationPanelExpanded}
               aria-controls="city-location-controls"
-              onClick={() => setShowLocationControls((prev) => !prev)}
+              onClick={() => setShowLocationControls(toggleLocationControls)}
             >
-              {showLocationControls ? 'Hide location options' : 'Location options'}
+              {locationDisclosure.label}
             </button>
           )}
 
@@ -572,16 +623,35 @@ function CityHospitalBrowser({
           </div>
         </div>
 
+        {/* Keep geolocation errors visible even when Location options is collapsed */}
+        {locationError && (
+          <div
+            className="alert alert-warning small mt-2 mb-0 py-2 px-3 d-flex align-items-start justify-content-between gap-2"
+            role="status"
+            aria-live="polite"
+          >
+            <span className="caregrid-flex-text">{locationError}</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary fw-semibold flex-shrink-0"
+              onClick={handleDismissLocationError}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Opt-in nearby sorting disclosure (strictly client-side memory) */}
         {locationPanelExpanded && (
           <div id="city-location-controls" className="mt-2 pt-2 border-top">
             <div className="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2">
               <div className="d-flex flex-wrap align-items-center gap-2">
                 <button
+                  ref={useMyLocationBtnRef}
                   type="button"
                   className="btn btn-sm btn-outline-primary fw-semibold"
                   onClick={handleUseMyLocation}
-                  disabled={isLocating}
+                  aria-disabled={isLocating}
                 >
                   {isLocating ? 'Requesting location...' : 'Use My Location'}
                 </button>
@@ -613,7 +683,7 @@ function CityHospitalBrowser({
                   }`}
                 >
                   {userLocation.source === 'sample'
-                    ? userLocation.label || 'Sample Demo Location'
+                    ? userLocation.label || 'Sample location'
                     : 'Sorted by your device location'}
                 </span>
               )}
@@ -658,15 +728,6 @@ function CityHospitalBrowser({
               <div className="small text-secondary mt-2" role="status">
                 No sample location is available for this city yet. You can still
                 browse hospitals manually or use your device location.
-              </div>
-            )}
-
-            {locationError && (
-              <div
-                className="alert alert-warning small mt-2 mb-0 py-2 px-3"
-                role="status"
-              >
-                {locationError}
               </div>
             )}
 
@@ -747,6 +808,9 @@ function CityHospitalBrowser({
                 onClick={() => {
                   abortActiveRequest()
                   requestSeqRef.current += 1
+                  focusLocationToggleRef.current = disarmLocationToggleFocus(
+                    focusLocationToggleRef.current
+                  )
                   const requestId = nextLocationRequestId()
                   setCitySuggestion(null)
                   setSuggestionNotice('')
@@ -766,7 +830,7 @@ function CityHospitalBrowser({
       {feed.status === 'offline' && (
         <div className="alert alert-danger mb-3 small" role="alert">
           <strong className="d-block">
-            Demo bed availability is currently unavailable
+            Simulated bed availability is currently unavailable
           </strong>
           <span>
             Could not load hospitals for <strong>{selectedCity}</strong>. No
@@ -795,7 +859,7 @@ function CityHospitalBrowser({
         >
           <div className="spinner-border text-primary mb-2" aria-hidden="true" />
           <p className="text-secondary small mb-0">
-            Loading demo hospitals for {selectedCity}…
+            Loading fictional hospitals for {selectedCity}…
           </p>
         </div>
       ) : feed.status === 'offline' || feed.status === 'ambiguous' ? null : feed.hospitals.length === 0 ? (
@@ -822,7 +886,7 @@ function CityHospitalBrowser({
                 {totals.pausedCount === 1 ? 'hospital' : 'hospitals'} in{' '}
                 <strong>{selectedCity}</strong>{' '}
                 {totals.pausedCount === 1 ? 'is' : 'are'} currently paused.
-                Numeric bed totals are hidden until demo reporting resumes.
+                Numeric bed totals are hidden until reporting resumes.
               </span>
             </div>
           ) : (
@@ -837,10 +901,10 @@ function CityHospitalBrowser({
                   <strong className="caregrid-navy">{selectedCity}</strong>
                   {' · '}
                   {totals.pausedCount > 0
-                    ? `${totals.liveCount} active in demo · ${totals.pausedCount} paused (excluded)`
+                    ? `${totals.liveCount} in simulation · ${totals.pausedCount} paused (excluded)`
                     : `${totals.liveCount} ${
                         totals.liveCount === 1 ? 'hospital' : 'hospitals'
-                      } active in demo`}
+                      } in simulation`}
                 </div>
 
                 <div className="d-flex flex-wrap align-items-center gap-3 small">
@@ -873,7 +937,10 @@ function CityHospitalBrowser({
               <button
                 type="button"
                 className="btn btn-sm btn-outline-secondary mt-2"
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('')
+                  searchInputRef.current?.focus({ preventScroll: true })
+                }}
               >
                 Clear search
               </button>
@@ -914,9 +981,9 @@ function CityHospitalBrowser({
                       }`}
                     >
                       <div className="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 gap-md-3">
-                        <div className="flex-grow-1 text-start">
+                        <div className="flex-grow-1 text-start caregrid-flex-text">
                           <div className="d-flex flex-wrap align-items-center gap-2 mb-1">
-                            <h3 className="h6 fw-bold caregrid-navy mb-0">
+                            <h3 className="h6 fw-bold caregrid-navy mb-0 caregrid-hospital-name">
                               {hospital.name}
                             </h3>
                             <span
@@ -940,7 +1007,7 @@ function CityHospitalBrowser({
                                 : `Avg OPD wait: ${hospital.avgOpdWaitMins} mins`}
                             </span>
                             <span aria-hidden="true">·</span>
-                            <span>Demo contact unavailable</span>
+                            <span>Contact unavailable</span>
                           </div>
 
                           {isLocationActive && (

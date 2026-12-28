@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   admitPatientThunk,
   dischargeBedThunk,
@@ -58,6 +58,7 @@ function BedGrid({
   const [wardFilter, setWardFilter] = useState('ALL')
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [searchQuery, setSearchQuery] = useState('')
+  const searchInputRef = useRef(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [selectedBedForAdmit, setSelectedBedForAdmit] = useState(null)
   const [dischargeSnapshot, setDischargeSnapshot] = useState(null)
@@ -141,6 +142,7 @@ function BedGrid({
     setWardFilter('ALL')
     setStatusFilter('ALL')
     setSearchQuery('')
+    searchInputRef.current?.focus({ preventScroll: true })
   }
 
   function handleOpenAdmitModal(bed) {
@@ -450,6 +452,7 @@ function BedGrid({
                 Search bed code
               </label>
               <input
+                ref={searchInputRef}
                 id="bed-search-input"
                 type="search"
                 className="form-control form-control-sm"

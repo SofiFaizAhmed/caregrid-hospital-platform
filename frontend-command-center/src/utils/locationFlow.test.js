@@ -444,7 +444,7 @@ describe('multi-request location UI sequence & sync regression tests', () => {
     })
     snap = ui.snapshot()
     assert.equal(snap.citySuggestion, null)
-    assert.match(snap.suggestionNotice, /outside our currently supported demo cities/i)
+    assert.match(snap.suggestionNotice, /outside our currently supported cities/i)
     assert.equal(snap.showLocationBadge, false)
 
     // Even when a city IS selected, 0 visible hospitals hides "Sorted by your device location"
@@ -537,18 +537,13 @@ describe('multi-request location UI sequence & sync regression tests', () => {
     )
   })
 
-  it('verifies CityHospitalBrowser, UserHomePage, and GuestHospitalsPage wire one authoritative request ID and helpers', () => {
+  it('verifies CityHospitalBrowser, and HospitalsPage wire one authoritative request ID and helpers', () => {
     const here = path.dirname(fileURLToPath(import.meta.url))
     const browserSource = fs.readFileSync(
       path.join(here, '../components/CityHospitalBrowser.jsx'),
       'utf8'
     )
-    const homeSource = fs.readFileSync(path.join(here, '../pages/UserHomePage.jsx'), 'utf8')
-    const guestSource = fs.readFileSync(
-      path.join(here, '../pages/GuestHospitalsPage.jsx'),
-      'utf8'
-    )
-
+    const page = fs.readFileSync(path.join(here, '../pages/HospitalsPage.jsx'), 'utf8')
     // Exactly one increment inside nextLocationRequestId() and one in unmount cleanup
     const increments = browserSource.match(/locationRequestSeqRef\.current\s*\+=\s*1/g) || []
     assert.equal(increments.length, 2)
@@ -565,7 +560,7 @@ describe('multi-request location UI sequence & sync regression tests', () => {
     assert.ok(browserSource.includes('shouldShowLocationBadge({'))
     assert.equal(browserSource.includes('localStorage'), false)
     assert.equal(browserSource.includes('sessionStorage'), false)
-    assert.ok(homeSource.includes('<CityHospitalBrowser'))
-    assert.ok(guestSource.includes('<CityHospitalBrowser'))
+    assert.ok(page.includes('<CityHospitalBrowser'))
+    assert.ok(page.includes('initialCity={savedCity}'))
   })
 })

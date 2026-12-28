@@ -3,6 +3,7 @@ import { useSelector } from 'react-redux'
 import { useLocation, useNavigate } from 'react-router-dom'
 import CareGridHeader from '../components/CareGridHeader.jsx'
 import CityHospitalBrowser from '../components/CityHospitalBrowser.jsx'
+import HospitalDirectory from '../components/HospitalDirectory.jsx'
 import OpdTokenTracker from '../components/OpdTokenTracker.jsx'
 import {
   HEADER_TRACK_OPD_BUTTON_ID,
@@ -13,10 +14,12 @@ import {
   shouldPushOpdTrackerHistory,
 } from '../utils/opdTrackerToggle.js'
 
-function GuestHospitalsPage() {
+function HospitalsPage({ signedIn = false }) {
   const { pathname, search, hash } = useLocation()
   const navigate = useNavigate()
-  const sessionId = useSelector((state) => state.auth.sessionId)
+  const { sessionId, user } = useSelector((state) => state.auth)
+  const savedCity = signedIn ? user?.savedCity || '' : ''
+  const simulation = new URLSearchParams(search).get('view') === 'simulation'
   const isTrackerOpen = isOpdTrackerHash(hash)
   const focusCitySelector = hash === '#city-selector'
   const returnFocusRef = useRef(false)
@@ -73,41 +76,43 @@ function GuestHospitalsPage() {
   return (
     <div className="d-flex flex-column min-vh-100 caregrid-public-page">
       <CareGridHeader
-        showGuestAuthLinks
+        showGuestAuthLinks={!signedIn}
         showTrackOpd
+        showAmbulance={simulation}
         onTrackOpdClick={handleOpenTracker}
       />
 
       <main className="container caregrid-public-container px-3 py-3 py-md-4 flex-grow-1">
-        <div className="mb-2 mb-md-3">
-          <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2">
-            <h1 className="h4 fw-bold caregrid-navy mb-0 caregrid-page-title">
-              Find a hospital
-            </h1>
-            <span className="small text-secondary caregrid-lead-copy">
-              No account required
-            </span>
-          </div>
-          <p className="text-warning-emphasis fw-semibold small mb-0 mt-1 caregrid-lead-copy" role="note">
-            Fictional demo · Simulated bed counts and waits
-          </p>
+        <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-3">
+          <h1 className="h4 fw-bold caregrid-navy mb-0 caregrid-page-title">
+            {simulation ? 'Hospital operations' : 'Find a hospital'}
+          </h1>
+          {signedIn && <span className="text-break">Hello, <strong>{user?.username}</strong></span>}
+        </div>
+        <div className="directory-switch" role="group" aria-label="Hospital view">
+          <button type="button" className="btn" aria-pressed={!simulation}
+            onClick={() => navigate(pathname)}>Directory</button>
+          <button type="button" className="btn" aria-pressed={simulation}
+            onClick={() => navigate({ pathname, search: '?view=simulation' })}>Simulation</button>
         </div>
 
         {isTrackerOpen && (
           <OpdTokenTracker key={sessionId} onClose={handleCloseTracker} />
         )}
 
-        <CityHospitalBrowser focusCitySelector={focusCitySelector} />
+        {simulation ? (
+          <>
+            <p className="text-warning-emphasis fw-semibold mb-3" role="note">
+              Fictional hospitals, simulated beds and waits. Do not use for medical decisions.
+            </p>
+            <CityHospitalBrowser key={sessionId} initialCity={savedCity} focusCitySelector={focusCitySelector} />
+          </>
+        ) : (
+          <HospitalDirectory key={sessionId} savedCity={savedCity} />
+        )}
       </main>
-
-      <footer className="bg-white border-top py-3 mt-auto">
-        <div className="container caregrid-public-container px-3 d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
-          <span>CareGrid Public Directory</span>
-          <span>Fictional simulation data · Confirm directly with hospitals</span>
-        </div>
-      </footer>
     </div>
   )
 }
 
-export default GuestHospitalsPage
+export default HospitalsPage

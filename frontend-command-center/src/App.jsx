@@ -1,12 +1,13 @@
+import { lazy, Suspense } from 'react'
 import { useSelector } from 'react-redux'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import ProtectedRoute from './components/ProtectedRoute.jsx'
-import DashboardPage from './pages/DashboardPage.jsx'
-import GuestHospitalsPage from './pages/GuestHospitalsPage.jsx'
+import HospitalsPage from './pages/HospitalsPage.jsx'
 import LoginPage from './pages/LoginPage.jsx'
 import SignupPage from './pages/SignupPage.jsx'
-import UserHomePage from './pages/UserHomePage.jsx'
 import { getDefaultRouteForRole } from './utils/roleRouting.js'
+
+const DashboardPage = lazy(() => import('./pages/DashboardPage.jsx'))
 
 function RoleAwareRedirect() {
   const { accessToken, user } = useSelector((state) => state.auth)
@@ -21,12 +22,12 @@ function App() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/signup" element={<SignupPage />} />
-      <Route path="/hospitals" element={<GuestHospitalsPage />} />
+      <Route path="/hospitals" element={<HospitalsPage />} />
       <Route
         path="/home"
         element={
           <ProtectedRoute requiredArea="public">
-            <UserHomePage />
+            <HospitalsPage signedIn />
           </ProtectedRoute>
         }
       />
@@ -34,7 +35,9 @@ function App() {
         path="/dashboard"
         element={
           <ProtectedRoute requiredArea="staff">
-            <DashboardPage />
+            <Suspense fallback={<p role="status" className="p-4">Opening workspace…</p>}>
+              <DashboardPage />
+            </Suspense>
           </ProtectedRoute>
         }
       />

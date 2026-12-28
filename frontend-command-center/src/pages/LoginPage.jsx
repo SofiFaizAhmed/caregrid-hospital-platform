@@ -16,6 +16,7 @@ import {
 } from '../store/authSlice.js'
 import {
   GUEST_LINKS,
+  getAvailableModesForPortal,
   PORTAL_IDS,
   buildLoginCredentialsPayload,
   createInitialPortalFormState,
@@ -691,13 +692,15 @@ function LoginPage() {
                 </form>
 
                 <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 caregrid-auth-actions caregrid-auth-hint">
-                  <button
-                    type="button"
-                    className="btn btn-link btn-sm p-0 fw-semibold text-decoration-none caregrid-teal-link caregrid-auth-hint"
-                    onClick={() => handleSelectMode(portalMeta.secondaryMode)}
-                  >
-                    {portalMeta.secondaryToggleLabel}
-                  </button>
+                  {getAvailableModesForPortal(portalMeta.id).includes(portalMeta.secondaryMode) && (
+                    <button
+                      type="button"
+                      className="btn btn-link btn-sm p-0 fw-semibold text-decoration-none caregrid-teal-link caregrid-auth-hint"
+                      onClick={() => handleSelectMode(portalMeta.secondaryMode)}
+                    >
+                      {portalMeta.secondaryToggleLabel}
+                    </button>
+                  )}
                   <span className="text-secondary small caregrid-auth-hint">
                     Workspace follows your account
                   </span>
@@ -1118,9 +1121,8 @@ function LoginPage() {
             className="alert alert-warning small caregrid-auth-demo-note"
             role="note"
           >
-            <strong className="caregrid-navy">Fictional demo data only.</strong>{' '}
-            Not for real medical emergencies or clinical decisions. Sessions
-            stay private in this tab.
+            <strong className="caregrid-navy">Practice accounts only.</strong>{' '}
+            Beds and queues are simulated. Use fictional details only. This site cannot request emergency care.
           </div>
         </div>
       </main>

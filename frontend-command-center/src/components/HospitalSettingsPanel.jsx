@@ -673,7 +673,7 @@ function HospitalSettingsPanel({ hospitalCode }) {
                     Emergency Phone (read-only)
                   </div>
                   <div className="form-control-plaintext fw-semibold text-dark py-1">
-                    {profile.emergencyPhone}
+                    Contact unavailable
                   </div>
                   <div className="form-text mt-0">
                     Managed outside this panel for safety; never edited here.

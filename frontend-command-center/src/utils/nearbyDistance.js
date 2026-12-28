@@ -4,7 +4,7 @@ export const SAMPLE_DEMO_LOCATION = {
   latitude: 28.6139,
   longitude: 77.209,
   accuracyMeters: null,
-  label: 'Sample Demo Location (Central New Delhi)',
+  label: 'Sample location (Central New Delhi)',
   source: 'sample',
   cityId: 'new-delhi',
 }
@@ -13,7 +13,7 @@ export const SAMPLE_DEMO_LOCATION_CSN_MH = {
   latitude: 19.8762,
   longitude: 75.3433,
   accuracyMeters: null,
-  label: 'Sample Demo Location (Central Chhatrapati Sambhajinagar)',
+  label: 'Sample location (Central Chhatrapati Sambhajinagar)',
   source: 'sample',
   cityId: 'chhatrapati-sambhajinagar-mh',
 }
@@ -29,7 +29,7 @@ export const SAMPLE_DEMO_LOCATIONS_BY_CITY_ID = Object.freeze({
     latitude: 34.0837,
     longitude: 74.7974,
     accuracyMeters: null,
-    label: 'Sample Demo Location (Central Srinagar)',
+    label: 'Sample location (Central Srinagar)',
     source: 'sample',
     cityId: 'srinagar-jk',
   },
@@ -37,7 +37,7 @@ export const SAMPLE_DEMO_LOCATIONS_BY_CITY_ID = Object.freeze({
     latitude: 32.7266,
     longitude: 74.857,
     accuracyMeters: null,
-    label: 'Sample Demo Location (Central Jammu)',
+    label: 'Sample location (Central Jammu)',
     source: 'sample',
     cityId: 'jammu-jk',
   },
@@ -45,7 +45,7 @@ export const SAMPLE_DEMO_LOCATIONS_BY_CITY_ID = Object.freeze({
     latitude: 19.076,
     longitude: 72.8777,
     accuracyMeters: null,
-    label: 'Sample Demo Location (Central Mumbai)',
+    label: 'Sample location (Central Mumbai)',
     source: 'sample',
     cityId: 'mumbai-mh',
   },
@@ -53,7 +53,7 @@ export const SAMPLE_DEMO_LOCATIONS_BY_CITY_ID = Object.freeze({
     latitude: 12.9716,
     longitude: 77.5946,
     accuracyMeters: null,
-    label: 'Sample Demo Location (Central Bengaluru)',
+    label: 'Sample location (Central Bengaluru)',
     source: 'sample',
     cityId: 'bengaluru-ka',
   },
@@ -230,15 +230,15 @@ export function annotateAndSortHospitalsByDistance(
 export function mapGeolocationError(error) {
   const code = error?.code
   if (code === 1) {
-    return 'Location permission was denied. Manual city selection still works normally — or try the sample demo location.'
+    return 'Location permission was denied. Manual city selection still works normally — or try the sample location.'
   }
   if (code === 2) {
-    return 'Your device could not determine a location right now. Manual city selection still works normally — or try the sample demo location.'
+    return 'Your device could not determine a location right now. Manual city selection still works normally — or try the sample location.'
   }
   if (code === 3) {
-    return 'Location request timed out. Manual city selection still works normally — or try the sample demo location.'
+    return 'Location request timed out. Manual city selection still works normally — or try the sample location.'
   }
-  return 'Browser location is unavailable on this device. Manual city selection still works normally — or try the sample demo location.'
+  return 'Browser location is unavailable on this device. Manual city selection still works normally — or try the sample location.'
 }
 
 /**

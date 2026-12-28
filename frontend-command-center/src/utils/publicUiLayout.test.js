@@ -8,14 +8,14 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const read = (rel) => fs.readFileSync(path.join(here, rel), 'utf8')
 
 describe('public UI simplification layout invariants', () => {
-  it('keeps CareGridHeader to one wordmark, quiet Track OPD, single Sign in, and simulated-only Ambulance (Demo)', () => {
+  it('keeps CareGridHeader to one wordmark, quiet Track OPD, single Sign in, and simulated-only Ambulance simulation', () => {
     const source = read('../components/CareGridHeader.jsx')
     const logoImgs = source.match(/<img\b/g) || []
     assert.equal(logoImgs.length, 1, 'Expected exactly one CareGrid logo image')
     assert.ok(source.includes('/brand/caregrid.svg'))
     assert.ok(source.includes('Track OPD'))
     assert.ok(source.includes('Sign in'))
-    assert.ok(source.includes('Ambulance (Demo)'))
+    assert.ok(source.includes('Ambulance simulation'))
     assert.equal(source.includes('Create account'), false)
     assert.equal(source.includes('tel:'), false)
 
@@ -24,15 +24,15 @@ describe('public UI simplification layout invariants', () => {
     assert.equal(/window\.open/i.test(modalSource), false)
   })
 
-  it('keeps GuestHospitalsPage and UserHomePage leading with Find a hospital and compact greetings', () => {
-    const guest = read('../pages/GuestHospitalsPage.jsx')
-    const home = read('../pages/UserHomePage.jsx')
-
-    assert.ok(guest.includes('Find a hospital'))
-    assert.ok(home.includes('Find a hospital'))
-    assert.equal(home.includes('Wishing you a healthy day'), false)
-    assert.equal(guest.includes('opdTrackerToggle.js') && guest.indexOf('<CityHospitalBrowser') > guest.indexOf('{isTrackerOpen && ('), true)
-    assert.equal(home.includes('opdTrackerToggle.js') && home.indexOf('<CityHospitalBrowser') > home.indexOf('{isTrackerOpen && ('), true)
+  it('shares one directory and simulation across guest and signed-in routes', () => {
+    const page = read('../pages/HospitalsPage.jsx')
+    const routes = read('../App.jsx')
+    assert.ok(routes.includes('<HospitalsPage signedIn />'))
+    assert.ok(routes.includes('<HospitalsPage />'))
+    assert.ok(page.includes('Find a hospital'))
+    assert.ok(page.includes('<HospitalDirectory'))
+    assert.ok(page.includes('showAmbulance={simulation}'))
+    assert.ok(page.indexOf('<CityHospitalBrowser') > page.indexOf('{isTrackerOpen && ('))
   })
 
   it('keeps CityHospitalBrowser compact with location disclosure, consistent hospital list, and zero hardcoded example city', () => {
@@ -71,7 +71,7 @@ describe('public UI simplification layout invariants', () => {
     assert.ok(source.includes('role="tablist"'))
     assert.ok(source.includes('role="tab"'))
     assert.ok(source.includes('cancelPendingLogin()'))
-    assert.ok(source.includes('Fictional demo data only.'))
+    assert.ok(source.includes('Practice accounts only.'))
     assert.ok(source.includes('caregrid-auth-card'))
     assert.equal(source.includes('btn-group w-100'), false, 'Use quiet link instead of competing button group')
 
@@ -132,22 +132,50 @@ describe('public UI simplification layout invariants', () => {
   })
 
   it('shows clear demo notice before hospital counts, hides raw phone-like strings, and avoids a dead location toggle', () => {
-    const notice = 'Fictional demo · Simulated bed counts and waits'
-    for (const rel of ['../pages/GuestHospitalsPage.jsx', '../pages/UserHomePage.jsx']) {
-      const page = read(rel)
-      const noticeIdx = page.indexOf(notice)
-      const browserIdx = page.indexOf('<CityHospitalBrowser')
-      assert.ok(noticeIdx !== -1 && browserIdx !== -1 && noticeIdx < browserIdx, rel)
-    }
+    const page = read('../pages/HospitalsPage.jsx')
+    const notice = page.indexOf('Fictional hospitals, simulated beds and waits.')
+    assert.ok(notice >= 0 && notice < page.indexOf('<CityHospitalBrowser'))
 
     const browser = read('../components/CityHospitalBrowser.jsx')
-    assert.ok(browser.includes('Demo contact unavailable'))
+    assert.ok(browser.includes('Contact unavailable'))
     assert.equal(browser.includes('hospital.emergencyPhone'), false)
     assert.equal(browser.includes('reporting live'), false)
-    assert.ok(browser.includes('Location options active'))
-    assert.ok(browser.includes('Location request active'))
+    const focusHelper = read('./locationFocus.js')
+    assert.ok(focusHelper.includes('Location options active'))
+    assert.ok(focusHelper.includes('Location request active'))
+    assert.ok(browser.includes('getLocationDisclosureState({'))
     assert.ok(browser.includes('hasForcedLocationOpen ? ('))
     assert.ok(browser.includes('locationToggleBtnRef'))
     assert.ok(browser.includes('focusLocationToggleRef'))
+  })
+
+  it('renders locationError outside the collapsed disclosure with Dismiss, wraps long hospital names, and restores filter-clear focus', () => {
+    const browser = read('../components/CityHospitalBrowser.jsx')
+    const errorIdx = browser.indexOf('{locationError && (')
+    const panelIdx = browser.indexOf('{locationPanelExpanded && (')
+    assert.ok(errorIdx !== -1 && panelIdx !== -1 && errorIdx < panelIdx)
+    assert.ok(browser.includes('onClick={handleDismissLocationError}'))
+    assert.ok(browser.includes('Dismiss'))
+    const forcedBlock = browser.match(/const hasForcedLocationOpen =[\s\S]*?\n\s*const locationPanelExpanded/)
+    assert.ok(forcedBlock && !forcedBlock[0].includes('locationError'))
+
+    const css = read('../index.css')
+    assert.ok(/\.caregrid-flex-text\s*\{[^}]*min-width:\s*0/.test(css))
+    assert.ok(/\.caregrid-hospital-name\s*\{[^}]*overflow-wrap:\s*anywhere/.test(css))
+
+    const overview = read('../components/CityOverview.jsx')
+    assert.ok(browser.includes('caregrid-flex-text'))
+    assert.ok(browser.includes('caregrid-hospital-name'))
+    assert.ok(overview.includes('caregrid-flex-text'))
+    assert.ok(overview.includes('caregrid-hospital-name'))
+    assert.equal(browser.includes('min-w-0'), false, 'Do not rely on nonexistent Bootstrap min-w-0')
+    assert.equal(overview.includes('min-w-0'), false, 'Do not rely on nonexistent Bootstrap min-w-0')
+
+    const directory = read('../components/HospitalDirectory.jsx')
+    assert.ok(directory.includes('queryInputRef.current?.focus({ preventScroll: true })'))
+    assert.ok(browser.includes('searchInputRef.current?.focus({ preventScroll: true })'))
+
+    const bedGrid = read('../components/BedGrid.jsx')
+    assert.ok(bedGrid.includes('searchInputRef.current?.focus({ preventScroll: true })'))
   })
 })

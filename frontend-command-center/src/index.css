@@ -55,7 +55,6 @@ body {
   color: var(--cg-navy);
 }
 
-.login-card,
 .caregrid-auth-card {
   max-width: 28rem;
   width: 100%;
@@ -124,6 +123,14 @@ body {
   border: 1px solid var(--cg-border);
   border-radius: 0.5rem;
   padding: 0.375rem 0.5rem;
+}
+
+.caregrid-flex-text {
+  min-width: 0;
+}
+
+.caregrid-hospital-name {
+  overflow-wrap: anywhere;
 }
 
 @media (min-width: 576px) {
@@ -282,3 +289,49 @@ body {
   border-radius: 50%;
   flex-shrink: 0;
 }
+
+/* Hospital names lead each entry. Locations and sources are supporting details. */
+.directory-tools, .directory-list {
+  background: white;
+  border: 1px solid var(--cg-border);
+  border-radius: 0.8rem;
+}
+.directory-tools { padding: clamp(1rem, 2vw, 1.5rem); }
+.directory-note {
+  padding: .8rem 1rem;
+  margin: .85rem 0 0;
+  border-left: 3px solid var(--cg-teal);
+  background: var(--cg-teal-soft);
+}
+.directory-group { margin: 1.75rem 0; }
+.directory-group small, .directory-list span {
+  display: block;
+  color: #52677b;
+  font-size: .9rem;
+  font-weight: 400;
+  margin-top: .25rem;
+}
+.directory-list {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 0;
+  list-style: none;
+  overflow: clip;
+}
+.directory-list li {
+  flex: 1 1 20rem;
+  min-width: 0;
+  padding: 1.15rem;
+  overflow-wrap: anywhere;
+  box-shadow: 0 0 0 1px var(--cg-border);
+}
+.directory-switch {
+  display: inline-flex;
+  gap: .25rem;
+  margin-bottom: 1rem;
+  padding: .22rem;
+  background: #e1e9f2;
+  border-radius: .65rem;
+}
+.directory-switch button { color: var(--cg-navy); font-weight: 600; }
+.directory-switch button[aria-pressed="true"] { background: var(--cg-navy); color: white; }

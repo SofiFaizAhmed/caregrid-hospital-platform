@@ -6,6 +6,7 @@ import BedGrid from '../components/BedGrid.jsx'
 import CityOverview from '../components/CityOverview.jsx'
 import HospitalSettingsPanel from '../components/HospitalSettingsPanel.jsx'
 import OpdQueuePanel from '../components/OpdQueuePanel.jsx'
+import { invitationsEnabled } from '../utils/authPortal.js'
 import StaffInvitationsPanel from '../components/StaffInvitationsPanel.jsx'
 import {
   QUIET_REFRESH_INTERVAL_MS,
@@ -215,6 +216,7 @@ function DashboardPage() {
       <StaffNavbar />
 
       <main className="container py-4 py-md-5 flex-grow-1">
+        <p className="small fw-semibold text-secondary" role="note">Simulation · Use fictional records only.</p>
         {isIdleWarning && (
           <div
             className="alert alert-warning border shadow-sm d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-4"
@@ -254,7 +256,7 @@ function DashboardPage() {
                 role="alert"
               >
                 <div>
-                  <strong className="d-block">Unable to load live data</strong>
+                  <strong className="d-block">Unable to load hospital data</strong>
                   <span className="small">{error}</span>
                 </div>
                 <button
@@ -293,8 +295,8 @@ function DashboardPage() {
                   <span className="small text-secondary">
                     {isPublicPaused
                       ? hospitalData.publicPauseReason ||
-                        'Public bed counts are hidden until you resume live reporting.'
-                      : 'Public bed counts for this hospital are currently live on the Public Status Portal.'}
+                        'Public bed counts are hidden until you resume reporting.'
+                      : 'Public bed counts for this hospital are visible in the public simulation.'}
                   </span>
                 </div>
                 <button
@@ -455,10 +457,12 @@ function DashboardPage() {
                   key={`${sessionId}-${hospitalCode}`}
                   hospitalCode={hospitalCode}
                 />
-                <StaffInvitationsPanel
-                  key={`invites-${sessionId}-${hospitalCode}`}
-                  hospitalCode={hospitalCode}
-                />
+                {invitationsEnabled && (
+                  <StaffInvitationsPanel
+                    key={`invites-${sessionId}-${hospitalCode}`}
+                    hospitalCode={hospitalCode}
+                  />
+                )}
               </div>
             ) : (
               <div role="tabpanel" id="panel-beds" aria-labelledby="tab-beds">
@@ -479,7 +483,7 @@ function DashboardPage() {
                           Loading beds for {hospitalCode}…
                         </h1>
                         <p className="text-secondary small mb-0">
-                          Fetching live bed availability for this hospital.
+                          Fetching simulated availability for this hospital.
                         </p>
                       </div>
                     </div>
@@ -529,7 +533,7 @@ function DashboardPage() {
       <footer className="bg-white border-top py-3 mt-auto">
         <div className="container d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
           <span>CareGrid Hospital Workspace</span>
-          <span>Fictional demonstration data · Live beds &amp; OPD queues</span>
+          <span>Simulated beds and OPD queues</span>
         </div>
       </footer>
 

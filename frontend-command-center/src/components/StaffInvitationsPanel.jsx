@@ -441,7 +441,7 @@ function StaffInvitationsPanel({ hospitalCode }) {
                   className={`form-control form-control-sm ${
                     formErrors.intendedEmail ? 'is-invalid' : ''
                   }`}
-                  placeholder="name@hospital.demo"
+                  placeholder="name@hospital.example"
                   value={intendedEmail}
                   onChange={(event) => {
                     setIntendedEmail(event.target.value)

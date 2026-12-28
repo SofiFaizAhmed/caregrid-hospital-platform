@@ -188,7 +188,7 @@ describe('citySuggestion local in-memory matcher & rules', () => {
       'Expected mobile badge wrap classes on userLocation.label badge'
     )
     assert.ok(
-      browserSource.includes("userLocation.label || 'Sample Demo Location'"),
+      browserSource.includes("userLocation.label || 'Sample location'"),
       'Expected full readable userLocation.label preserved in badge'
     )
     assert.equal(

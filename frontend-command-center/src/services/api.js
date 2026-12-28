@@ -43,7 +43,9 @@ async function requestJsonWithMeta(path, options = {}) {
       throw error
     }
     throw new ApiError(
-      `Unable to reach the CareGrid Core API at ${API_BASE_URL}. Confirm the backend server is running and try again.`,
+      import.meta.env?.DEV
+        ? 'CareGrid could not connect. Check the local API server and the allowed browser address.'
+        : 'CareGrid could not connect. Check your connection and try again.',
       { status: 0, type: 'network' }
     )
   }

@@ -1,9 +1,14 @@
 export const PORTAL_IDS = ['user', 'staff', 'admin']
 
+const invitationFlag = import.meta.env?.VITE_ENABLE_STAFF_INVITATIONS
+export const invitationsEnabled = invitationFlag === undefined
+  ? !import.meta.env?.PROD
+  : invitationFlag === 'true'
+
 export const PORTAL_MODES = {
   user: ['signin', 'signup'],
-  staff: ['signin', 'invite'],
-  admin: ['signin', 'invite'],
+  staff: invitationsEnabled ? ['signin', 'invite'] : ['signin'],
+  admin: invitationsEnabled ? ['signin', 'invite'] : ['signin'],
 }
 
 export const GUEST_LINKS = {
@@ -17,7 +22,7 @@ const PORTAL_META = {
     label: 'User',
     heading: 'Patient & Public Portal',
     description:
-      'Check live hospital bed availability, track OPD tokens, or save your preferred city.',
+      'Find hospitals by name or area and save your preferred city.',
     badge: 'Public Access',
     badgeClass:
       'bg-success-subtle text-success-emphasis border border-success-subtle',

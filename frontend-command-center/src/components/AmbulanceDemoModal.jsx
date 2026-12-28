@@ -38,7 +38,7 @@ function AmbulanceDemoModal({ onClose }) {
                   id="ambulance-demo-modal-title"
                   className="modal-title h5 fw-bold text-dark mb-0"
                 >
-                  Call Ambulance · Demo Simulation
+                  Ambulance simulation
                 </h2>
                 <p className="text-secondary small mb-0">
                   Preview dialog only — no emergency action performed
@@ -47,7 +47,7 @@ function AmbulanceDemoModal({ onClose }) {
               <button
                 type="button"
                 className="btn-close"
-                aria-label="Close ambulance demo dialog"
+                aria-label="Close ambulance simulation"
                 onClick={onClose}
               />
             </div>
@@ -73,7 +73,7 @@ function AmbulanceDemoModal({ onClose }) {
                 className="btn btn-sm btn-primary fw-semibold"
                 onClick={onClose}
               >
-                Close Demo
+                Close
               </button>
             </div>
           </div>

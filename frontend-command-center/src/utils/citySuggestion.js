@@ -123,7 +123,7 @@ export function suggestCityFromLocation({
       status: 'unsupported',
       city: null,
       message:
-        'No supported demo cities are available to match right now. Please select a city manually.',
+        'No supported cities are available to match right now. Please select a city manually.',
     }
   }
 
@@ -133,7 +133,7 @@ export function suggestCityFromLocation({
       status: 'unsupported',
       city: null,
       message:
-        'Your location is outside our currently supported demo cities (more than 60 km from the nearest supported city). Please select a city manually.',
+        'Your location is outside our currently supported cities (more than 60 km from the nearest supported city). Please select a city manually.',
     }
   }
 

@@ -18,8 +18,6 @@ import {
   validateTrackingCode,
 } from '../utils/tokenTracker.js'
 
-const DEMO_SAMPLE_CODE = 'CG-9Z3C-7M4K'
-
 function OpdTokenTracker({ onClose = null }) {
   // Strictly in-memory React state — never stored in browser storage, Redux, or URLs.
   const [inputCode, setInputCode] = useState('')
@@ -219,15 +217,6 @@ function OpdTokenTracker({ onClose = null }) {
     dispatch({ type: 'CLEAR' })
   }
 
-  function handleDemoFill() {
-    setInputCode(DEMO_SAMPLE_CODE)
-    setInputError('')
-    runLookup(DEMO_SAMPLE_CODE, {
-      isBackground:
-        DEMO_SAMPLE_CODE === activeCodeRef.current && feed.hasLiveToken,
-    })
-  }
-
   const isLoading = feed.status === 'loading'
   const isStale = feed.status === 'stale'
   const isRateLimited = feed.status === 'rate_limited'
@@ -281,7 +270,7 @@ function OpdTokenTracker({ onClose = null }) {
             tabIndex={-1}
             className="h5 fw-bold caregrid-navy mb-0"
           >
-            Track Your OPD Token
+            Track a simulated OPD token
           </h2>
           {onClose && (
             <button
@@ -332,26 +321,9 @@ function OpdTokenTracker({ onClose = null }) {
             )}
           </div>
           <div id="opd-tracking-code-help" className="form-text small mt-1 mb-0">
-            Enter the private code on your receipt (CG-XXXX-XXXX). Codes stay in
-            browser memory only and no personal details are shown.
+            Enter the private code on your receipt (CG-XXXX-XXXX). The queue number and patient reference won’t work here.
           </div>
         </form>
-
-        <div className="d-flex flex-wrap align-items-center gap-2 mt-3">
-          <span className="small text-secondary fw-semibold">
-            Fictional Demo Hint:
-          </span>
-          <button
-            type="button"
-            className="btn btn-sm btn-outline-secondary rounded-pill"
-            onClick={handleDemoFill}
-          >
-            {DEMO_SAMPLE_CODE}
-          </button>
-          <span className="small text-secondary">
-            (fictional simulation data)
-          </span>
-        </div>
 
         {inputError && (
           <div className="alert alert-warning mt-3 mb-0 py-2 px-3 small" role="alert">

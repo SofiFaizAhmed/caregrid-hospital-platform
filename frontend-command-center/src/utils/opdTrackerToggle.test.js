@@ -50,23 +50,19 @@ describe('opdTrackerToggle helpers', () => {
     )
   })
 
-  it('wires on-demand toggle, direct hash support, Close replace, and keyboard focus on GuestHospitalsPage and UserHomePage', () => {
-    for (const rel of [
-      '../pages/GuestHospitalsPage.jsx',
-      '../pages/UserHomePage.jsx',
-    ]) {
-      const source = fs.readFileSync(path.join(here, rel), 'utf8')
-      assert.ok(source.includes('isOpdTrackerHash(hash)'), rel)
-      assert.ok(source.includes('{isTrackerOpen && ('), rel)
-      assert.ok(source.includes('<OpdTokenTracker'), rel)
-      assert.ok(source.includes('onClose={handleCloseTracker}'), rel)
-      assert.ok(source.includes('onTrackOpdClick={handleOpenTracker}'), rel)
-      assert.ok(source.includes('shouldPushOpdTrackerHistory(hash)'), rel)
-      assert.ok(source.includes('replace: true'), rel)
-      assert.ok(source.includes('HEADER_TRACK_OPD_BUTTON_ID'), rel)
-      assert.ok(source.includes('OPD_TRACKER_HEADING_ID'), rel)
-      assert.equal(source.includes('trackingCode'), false, rel)
-    }
+  it('wires on-demand toggle, direct hash support, Close replace, and keyboard focus on the shared hospital page', () => {
+    const rel = '../pages/HospitalsPage.jsx'
+    const source = fs.readFileSync(path.join(here, rel), 'utf8')
+    assert.ok(source.includes('isOpdTrackerHash(hash)'), rel)
+    assert.ok(source.includes('{isTrackerOpen && ('), rel)
+    assert.ok(source.includes('<OpdTokenTracker'), rel)
+    assert.ok(source.includes('onClose={handleCloseTracker}'), rel)
+    assert.ok(source.includes('onTrackOpdClick={handleOpenTracker}'), rel)
+    assert.ok(source.includes('shouldPushOpdTrackerHistory(hash)'), rel)
+    assert.ok(source.includes('replace: true'), rel)
+    assert.ok(source.includes('HEADER_TRACK_OPD_BUTTON_ID'), rel)
+    assert.ok(source.includes('OPD_TRACKER_HEADING_ID'), rel)
+    assert.equal(source.includes('trackingCode'), false, rel)
 
     const trackerSource = fs.readFileSync(
       path.join(here, '../components/OpdTokenTracker.jsx'),

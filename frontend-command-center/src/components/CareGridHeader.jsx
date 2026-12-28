@@ -13,6 +13,7 @@ import AmbulanceDemoModal from './AmbulanceDemoModal.jsx'
 function CareGridHeader({
   showGuestAuthLinks = false,
   showTrackOpd = false,
+  showAmbulance = false,
   onTrackOpdClick = null,
 }) {
   const dispatch = useDispatch()
@@ -80,17 +81,16 @@ function CareGridHeader({
                   </Link>
                 ))}
 
-              <button
-                type="button"
-                className="btn btn-sm btn-outline-danger fw-semibold text-nowrap px-2 px-sm-3 caregrid-header-btn"
-                onClick={() => setShowAmbulanceModal(true)}
-              >
-                Ambulance (Demo)
-              </button>
+              {showAmbulance && (
+                <button type="button" className="btn btn-sm btn-outline-secondary caregrid-header-btn"
+                  onClick={() => setShowAmbulanceModal(true)}>
+                  Ambulance simulation
+                </button>
+              )}
 
               {isAuthenticated && (
-                <div className="d-flex align-items-center gap-2 px-2 py-1 rounded-pill bg-light border small">
-                  <span className="fw-semibold caregrid-navy">
+                <div className="d-flex flex-wrap align-items-center gap-2 px-2 py-1 rounded bg-light border small">
+                  <span className="fw-semibold text-break caregrid-navy">
                     {user?.username}
                   </span>
                   <span
