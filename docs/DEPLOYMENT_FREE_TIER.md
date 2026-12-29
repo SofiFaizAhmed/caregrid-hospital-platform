@@ -1,5 +1,7 @@
 # CareGrid — Free-Tier Deployment Runbook (Render Free + Neon PostgreSQL)
 
+> **Private rehearsal** — Follow [the one-service instructions](PRIVATE_REHEARSAL.md) on `preview/private-rehearsal`. The separate static site and API plan below does not include the access screen.
+
 > **Planning only.** This runbook covers a portfolio with fictional data. Never use it for care, patient data or emergency requests. Review [the release checklist](RELEASE_REVIEW.md) before creating any services. Deployment needs separate approval.
 
 For a private online rehearsal, enable the two hosted portfolio settings below. Use one dedicated fictional database shared by the participants. The visitor sees sample hospitals after sign-in. The public directory has real names with unknown availability. Staff and city managers use passwords. Never publish the Mac launcher or its sign-in shortcuts. With both portfolio settings off, the standard build excludes trips. See [the role walkthrough and local evidence](HOSTED_PORTFOLIO.md).
