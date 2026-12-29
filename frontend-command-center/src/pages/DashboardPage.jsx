@@ -1,7 +1,8 @@
 import { usePracticeFeed } from '../hooks/usePracticeFeed.js'
 import { fetchPracticeCapacity } from '../services/api.js'
 import CityCapacity from '../components/CityCapacity.jsx'
-import { localPractice } from '../utils/practice.js'
+import { localPractice, practiceTripsEnabled } from '../utils/practice.js'
+import PracticeAmbulance from '../components/PracticeAmbulance.jsx'
 import { practiceSites } from '../utils/practiceSites.js'
 import { useEffect, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
@@ -236,6 +237,8 @@ function DashboardPage() {
           {practiceSites.find(site => site.id === hospitalCode)?.name}
         </h1>}
         {localPractice && hospitalCode && <StaffPracticeStatus key={sessionId} code={hospitalCode} />}
+        {practiceTripsEnabled && hospitalCode &&
+          <PracticeAmbulance key={sessionId + '-' + hospitalCode} code={hospitalCode} />}
         {isIdleWarning && (
           <div
             className="alert alert-warning border shadow-sm d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-4"

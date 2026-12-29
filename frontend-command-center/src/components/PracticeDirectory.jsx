@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import AmbulanceDemoModal from './AmbulanceDemoModal.jsx'
+import { PracticeRequest, TripTracker } from './PracticeAmbulance.jsx'
+import { usePracticeTrips } from '../hooks/usePracticeTrips.js'
 import { usePracticeFeed } from '../hooks/usePracticeFeed.js'
 import { fetchPracticeCapacity } from '../services/api.js'
-import { getPracticeRows, practiceCities, practiceNumber } from '../utils/practice.js'
+import { getPracticeRows, practiceCities, practiceNumber, practiceTripsEnabled } from '../utils/practice.js'
 import { suggestCityFromLocation } from '../utils/citySuggestion.js'
 import { getAmbiguousDirectoryChoices } from '../utils/hospitalDirectory.js'
 import { computeCityBedTotals } from '../utils/cityHospitalFeed.js'
@@ -83,7 +85,7 @@ function Numbers({ beds }) {
   )}</div>
 }
 
-function Facility({ row, failed, loading, showDistance }) {
+function Facility({ row, failed, loading, showDistance, trips }) {
   const [opened, setOpened] = useState(false)
   const { name, area, group, data, distance, site } = row
   const available = data && !failed && !data.publicStatusPaused
@@ -110,7 +112,15 @@ function Facility({ row, failed, loading, showDistance }) {
           onClick={() => setOpened(true)}>Preview ambulance</button>
       </div>
       {opened && <AmbulanceDemoModal destination={name} number={practiceNumber(site?.id)}
-        onClose={() => setOpened(false)} />}
+        onClose={() => setOpened(false)}>
+        {practiceTripsEnabled && !trips && <div className="mt-3 small">
+          <a href="/login?portal=user">Sign in</a> to try a practice request with staff.
+        </div>}
+        {trips && available && <PracticeRequest feed={trips} code={site.id} onSent={() => {
+          setOpened(false)
+          requestAnimationFrame(() => document.getElementById('practice-trip')?.focus())
+        }} />}
+      </AmbulanceDemoModal>}
     </article>
   )
 }
@@ -119,6 +129,8 @@ export default function PracticeDirectory({ groups, cityId, selectedCity, onCity
   const [position, setPosition] = useState(null)
   if (position && position.cityId !== cityId) setPosition(null)
   const { data, checked, busy, error, refresh } = usePracticeFeed(fetchPracticeCapacity)
+  const canRequest = practiceTripsEnabled && signedIn
+  const trips = usePracticeTrips(null, canRequest)
   const point = position && position.cityId === cityId ? position.point : null
   const rows = getPracticeRows(groups, point, data || [])
   const city = practiceCities.find(c => c.cityId === cityId)
@@ -129,6 +141,7 @@ export default function PracticeDirectory({ groups, cityId, selectedCity, onCity
     <section className="cg-directory" aria-label="Hospital results">
       <Nearby key={cityId || selectedCity} cityId={cityId} onCity={onCity} position={position}
         setPosition={setPosition} signedIn={signedIn} />
+      {canRequest && <TripTracker feed={trips} />}
       <div className="cg-legend" role="note">
         <div><strong>Portfolio preview</strong> · Sample data only. Live availability unknown. No calls or dispatch.</div>
         <div className="d-flex gap-2 align-items-center">
@@ -153,7 +166,8 @@ export default function PracticeDirectory({ groups, cityId, selectedCity, onCity
         </div>
         <div className="cg-rows">
           {rows.filter(r => r.group.cityId === group.cityId).map(row => (
-            <Facility key={row.name} row={row} failed={error} loading={busy} showDistance={!!point} />
+            <Facility key={row.name} row={row} failed={error} loading={busy} showDistance={!!point}
+              trips={canRequest ? trips : null} />
           ))}
         </div>
       </section>)}

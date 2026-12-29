@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 // An older request can never finish over a newer edit or a different session.
-export function usePracticeFeed(load) {
+export function usePracticeFeed(load, intervalMs = 15000) {
   const [state, setState] = useState({ data: null, busy: true, error: false })
   const active = useRef(null)
   const refresh = useCallback(async (replace = false) => {
@@ -22,9 +22,10 @@ export function usePracticeFeed(load) {
     }
   }, [load])
   useEffect(() => {
+    if (!load) return
     const check = () => { if (!document.hidden) refresh() }
     check()
-    const timer = setInterval(check, 15000)
+    const timer = setInterval(check, intervalMs)
     document.addEventListener('visibilitychange', check)
     window.addEventListener('focus', check)
     return () => {
@@ -34,6 +35,6 @@ export function usePracticeFeed(load) {
       active.current?.abort()
       active.current = null
     }
-  }, [refresh])
+  }, [refresh, load, intervalMs])
   return { ...state, refresh }
 }

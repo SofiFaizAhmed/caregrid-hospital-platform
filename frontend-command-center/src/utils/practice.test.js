@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { directory, findHospitals } from './hospitalDirectory.js'
 import { practiceSites } from './practiceSites.js'
-import { accountChoices, getPracticeRows, localPractice, practiceNumber } from './practice.js'
+import { accountChoices, getPracticeRows, localPractice, practiceNumber, practiceTripsEnabled } from './practice.js'
+import { changePracticeTrip, fetchPracticeTrips } from '../services/api.js'
 
 test('practice numbers are masked and distinct for every listed hospital', () => {
   const numbers = practiceSites.map(site => practiceNumber(site.id))
@@ -13,6 +14,33 @@ test('practice numbers are masked and distinct for every listed hospital', () =>
 
 test('the private preview requires explicit development settings', () => {
   assert.equal(localPractice, false)
+  assert.equal(practiceTripsEnabled, false)
+})
+
+test('practice trip status is private, uncached and scoped to the chosen hospital', async t => {
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({}))
+  const signal = new AbortController().signal
+  await fetchPracticeTrips('test', null, signal)
+  await fetchPracticeTrips('test', 'first', signal)
+  const [[visitor, options], [admin]] = request.mock.calls.map(c => c.arguments)
+  assert.equal(new URL(visitor).search, '')
+  assert.equal(new URL(admin).search, '?hospitalCode=first')
+  assert.equal(options.cache, 'no-store')
+  assert.equal(options.headers.Authorization, 'Bearer test')
+  assert.equal(options.signal, signal)
+})
+
+test('a trip update sends the request identifier in the body and surfaces a stale update', async t => {
+  const request = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ detail: 'Refresh status.' }, { status: 409 }))
+  const update = { action: 'accept', hospitalCode: 'first', tripId: 'example' }
+  await assert.rejects(changePracticeTrip('test', update), { status: 409, message: 'Refresh status.' })
+  const [url, options] = request.mock.calls[0].arguments
+  assert.equal(new URL(url).pathname, '/api/core/practice/ambulance')
+  assert.equal(new URL(url).search, '')
+  assert.equal(options.method, 'POST')
+  assert.deepEqual(JSON.parse(options.body), update)
+  assert.equal(request.mock.calls.length, 1)
 })
 
 test('every directory entry has one stable site, two staff choices and a city manager', () => {

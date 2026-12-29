@@ -1204,6 +1204,21 @@ export async function fetchPracticeCapacity(signal) {
   return (await fetchCityAvailability(signal)).hospitals
 }
 
+export function fetchPracticeTrips(accessToken, hospitalCode, signal) {
+  const query = hospitalCode ? '?hospitalCode=' + encodeURIComponent(hospitalCode) : ''
+  return requestJson('/api/core/practice/ambulance' + query, {
+    headers: { Authorization: `Bearer ${accessToken}` }, signal, cache: 'no-store',
+  })
+}
+
+export function changePracticeTrip(accessToken, body) {
+  return requestJson('/api/core/practice/ambulance', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
 export function updatePracticeDesks(accessToken, { hospitalCode, desks, previous }) {
   return requestJson('/api/core/city/capacity', {
     method: 'PATCH',

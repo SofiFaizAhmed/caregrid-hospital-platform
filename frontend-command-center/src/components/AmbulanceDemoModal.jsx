@@ -12,8 +12,8 @@ function PracticeTimer() {
   return <span className="cg-elapsed">{minutes}:{String(seconds % 60).padStart(2, '0')}</span>
 }
 
-// All transitions happen in this dialog. No phone or dispatch service is involved.
-export default function AmbulanceDemoModal({ destination = 'CareGrid', number = '+91 XXXXX 00000', onClose }) {
+// The timer is independent of any explicit request to the practice dashboard.
+export default function AmbulanceDemoModal({ destination = 'CareGrid', number = '+91 XXXXX 00000', onClose, children }) {
   const dialog = useRef(null)
   const [connected, setConnected] = useState(false)
   useLayoutEffect(() => {
@@ -46,6 +46,7 @@ export default function AmbulanceDemoModal({ destination = 'CareGrid', number = 
           </svg>
           End call
         </button>
+        {children}
       </div>
     </dialog>
   )

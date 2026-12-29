@@ -41,7 +41,19 @@ If the account selector is missing, check the port. If the API is unavailable, c
 
 Choose Aurangabad, Maharashtra → AIMS Hospital → Preview ambulance. A practice call opens immediately. Check the hospital name and masked number, then wait for the simulated connection and the elapsed time. Select End call or press Escape to return to the same result. Try another hospital to see its own practice line.
 
-This is a visitor-only interaction. It cannot call a phone, access a microphone, notify a hospital or dispatch a vehicle. Staff and admin dashboards stay unchanged.
+Opening the timer alone leaves staff and admin dashboards unchanged. No call, microphone access, real notification or vehicle dispatch occurs. Only a separate, explicit practice request changes the local database.
+
+### Show the ambulance handoff
+
+Use the accounts above in separate browser profiles. Each hospital starts with two sample vehicles. Visible screens check for changes every five seconds.
+
+1. Admin → select AIMS Hospital → Practice ambulances. The starting count is 2/2 free. To try a smaller fleet, set Fleet size to 1 and click Save fleet.
+2. Signed-in visitor → AIMS Hospital → Preview ambulance → Send practice request. The dialog closes and the tracker shows Waiting for staff. Guests can see only the timer. Visitors may cancel while waiting and can have one active request at a time.
+3. Nurse or doctor at AIMS → Practice ambulances → Accept & assign. The first free practice unit is assigned. The visitor sees Vehicle assigned, and the admin sees one fewer free vehicle. Other hospitals cannot take the request.
+4. Staff → Start journey → wait for On the way on the visitor screen → Complete trip. The visitor sees Trip completed and the vehicle becomes available again. The admin sees only summary counts for the selected hospital.
+5. If all vehicles are busy, existing requests can wait. If a hospital has zero vehicles or its feed is paused, it cannot take new practice requests. After an error, refresh status before retrying. Busy units cannot be removed from the fleet.
+
+In `services/hospital-core-service/core/ambulance.py`, Django checks the signed-in account and locks the hospital record while assigning a vehicle. The constraints in `core/models.py` prevent two active requests for the same visitor or two assignments to the same vehicle. The exercise is disabled unless the local launcher enables it. `frontend-command-center/src/components/PracticeAmbulance.jsx` displays the role-specific actions, and `frontend-command-center/src/hooks/usePracticeTrips.js` refreshes their status.
 
 In `frontend-command-center/src/components/PracticeDirectory.jsx`, clicking the button opens the dialog and passes the selected hospital name and a masked number from `frontend-command-center/src/utils/practice.js`. The number comes from the full directory, so a search cannot change it. `frontend-command-center/src/components/AmbulanceDemoModal.jsx` advances the display with a short delay and runs a timer while open. Closing the dialog clears both timers and returns focus to the button. `frontend-command-center/src/components/AmbulanceDemoModal.css` controls sizing and contrast.
 
@@ -66,6 +78,7 @@ The sample wait divides a fixed practice workload plus ten minutes per waiting r
 - If someone changes the selected hospital in their browser, where does the server check their permission?
 - Why should missing map coordinates leave a hospital unranked?
 - What stops a timer from a closed call from updating a later preview?
-- Why do staff see a newly allocated bed but never receive a call from the preview?
+- What changes after Send practice request that does not happen when opening the timer?
+- Why does Django check a vehicle again when a second staff member clicks Accept & assign?
 
 Suggested commit message for a later review — `feat(portfolio): connect city capacity, hospital staff and local hospital search`.

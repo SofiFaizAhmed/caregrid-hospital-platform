@@ -53,7 +53,7 @@ def populate():
                 facility = Hospital.objects.create(
                     name=site['name'], code=code, area=site['area'], city_id=city['id'],
                     city=city['name'], distance_km=0, emergency_phone='',
-                    practice_opd_desks=1, avg_opd_wait_mins=12 + (7 * i % 30))
+                    practice_opd_desks=1, practice_vehicles=2, avg_opd_wait_mins=12 + (7 * i % 30))
                 for role, label in [('TRIAGE_NURSE', 'nurse'), ('DOCTOR', 'doctor')]:
                     StaffProfile.objects.create(user=account(label + '_' + code),
                                                 role=role, hospital=facility)
@@ -126,7 +126,8 @@ def run(path):
             del passwords
             threading.Thread(target=server.serve_forever, daemon=True).start()
             env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'LANG', 'TMPDIR')}
-            env.update(VITE_LOCAL_PRACTICE='true', VITE_API_BASE_URL=f'{LOCAL}:{API_PORT}',
+            env.update(VITE_LOCAL_PRACTICE='true', VITE_PRACTICE_TRIPS='true',
+                       VITE_API_BASE_URL=f'{LOCAL}:{API_PORT}',
                        VITE_ENABLE_STAFF_INVITATIONS='false')
             print(f'Open {LOCAL}:{FRONT_PORT}/hospitals · Ctrl+C discards practice data', flush=True)
             with subprocess.Popen(['node', 'node_modules/vite/bin/vite.js', '--host', '127.0.0.1',

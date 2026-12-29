@@ -1,5 +1,6 @@
 from django.urls import path
 
+from .ambulance import practice_ambulance
 from .views import (
     CareGridTokenObtainPairView,
     CareGridTokenRefreshView,
@@ -32,6 +33,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path('practice/ambulance', practice_ambulance, name='practice-ambulance'),
     path('city/capacity', city_capacity, name='city-capacity'),
     path('healthz', healthz, name='healthz'),
     path('public/cities', public_cities, name='public-cities'),

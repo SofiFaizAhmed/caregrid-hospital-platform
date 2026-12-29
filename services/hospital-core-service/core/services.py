@@ -97,6 +97,8 @@ AUDIT_METADATA_ALLOWLIST = frozenset({
     'changedFields',
     'previousDesks',
     'practiceDesks',
+    'previousVehicles',
+    'practiceVehicles',
     'accountType',
     'savedCity',
     'invitationId',

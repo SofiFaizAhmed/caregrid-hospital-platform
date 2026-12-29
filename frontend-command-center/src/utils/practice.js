@@ -8,6 +8,8 @@ export const localPractice = Boolean(
   window.location.hostname === '127.0.0.1'
 )
 
+export const practiceTripsEnabled = localPractice && import.meta.env?.VITE_PRACTICE_TRIPS === 'true'
+
 export const practiceCities = directory.map(group => ({
   ...group, name: group.backendName, shortId: practiceSites.find(s => s.cityId === group.cityId)?.id.slice(0, 3),
 }))
