@@ -1,6 +1,6 @@
 # Environment Configuration & Secrets Guide
 
-CareGrid keeps all secrets out of Git and Docker images. This guide covers local development with fictional data only (not a production deployment guide).
+Keep all secrets out of Git and Docker images. An old development password appears in Git history. Treat it as exposed until the owner confirms rotation everywhere it was reused. See [the release review](RELEASE_REVIEW.md). This guide covers local development with fictional data only.
 
 ## 1. First-Time Local Setup
 

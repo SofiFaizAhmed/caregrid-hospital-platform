@@ -12,20 +12,22 @@ If the browser cannot connect, open Terminal in the project root and run the fol
 services/hospital-core-service/.venv/bin/python -B scripts/local_preview.py
 ```
 
-Wait for Vite to say it is ready. Leave Terminal running. The app uses ports 5186 and 8016 on this Mac and a new PostgreSQL cluster in a private temporary folder. Ctrl+C stops a foreground launch and discards that run's accounts and data. Sign in again with the new temporary passwords after a restart. This launcher is for local development only. The combined list requires the development setting and the 127.0.0.1 hostname. The normal production build retains separate views.
+Wait for Vite to say it is ready. Leave Terminal running. The app uses ports 5186 and 8016 on this Mac and a new PostgreSQL cluster in a private temporary folder. Ctrl+C stops a foreground launch and discards that run's accounts and data. Reload any old tabs after restarting. The normal production build retains separate views and requires authorized credentials.
 
 ## Sign in
 
-Use separate browser profiles for each role when showing the handoff. Open /login, choose the tab and select a local practice account. The username fills automatically.
+Use a separate browser profile for each role. Open [Sign in](http://127.0.0.1:5186/login). Practice dashboard buttons work immediately. Anyone who can reach the preview on this Mac can use the sample accounts. Keep the preview private. Never forward these ports.
 
-| Tab | Example username | Task |
+| Tab | What to select | Task |
 |---|---|---|
-| User | `visitor` | Search Aurangabad, Maharashtra and track a receipt |
-| Admin | `admin_csn` | Choose one of the eight listed hospitals in that city |
-| Staff | `nurse_csn01` | Verify AIMS beds and issue OPD receipts |
-| Staff | `doctor_csn01` | Open the AIMS staff workspace |
+| User | Open visitor dashboard | Search for AIMS in Aurangabad, Maharashtra |
+| Admin | Aurangabad → Open city dashboard | Choose AIMS Hospital and review capacity |
+| Staff | Aurangabad → AIMS Hospital → Nurse → Open nurse dashboard | Verify beds, issue receipts and manage practice requests |
+| Staff | Aurangabad → AIMS Hospital → Doctor → Open doctor dashboard | Open the AIMS doctor workspace |
 
-In Finder, open the project's `scripts` folder and double-click `Copy CareGrid Password.command`. Enter the exact username from the form. Paste with Command+V in Password, select Sign In, then copy some harmless text to replace the clipboard contents. The helper reads the owner's private temporary account file. It requires exactly one active preview. Never send the file or put passwords in a screenshot. The launcher leaves existing accounts alone.
+For your own fictional public account choose User → Create Account. To return, select Sign in with password. The server looks up your actual role even if you select another tab. A restart removes accounts created in the disposable database.
+
+The default launcher keeps generated passwords in memory. For a manual password-form test only, a fresh launch with `--password-helper` also creates an owner-only temporary file. The optional `scripts/Copy CareGrid Password.command` accepts `visitor`, `nurse_csn01`, `doctor_csn01` or `admin_csn` for the examples above. Clear the clipboard after use and stop that preview when finished. Never share the file or credentials.
 
 If the account selector is missing, check the port. If the API is unavailable, check the Terminal window before retrying. If the hospital list has no matches, select Clear filters. Location is optional. Choose Use my location and confirm a supported city, or choose a city yourself. No precise device position is needed to search manually.
 
@@ -81,4 +83,13 @@ The sample wait divides a fixed practice workload plus ten minutes per waiting r
 - What changes after Send practice request that does not happen when opening the timer?
 - Why does Django check a vehicle again when a second staff member clicks Accept & assign?
 
-Suggested commit message for a later review — `feat(portfolio): connect city capacity, hospital staff and local hospital search`.
+## How the practice buttons work
+
+`frontend-command-center/src/components/PracticeLogin.jsx` holds the choices on screen. Changing city resets the hospital so an old selection cannot follow you. `src/utils/practice.js` in the same app resolves those choices to a fictional account. `src/pages/LoginPage.jsx` starts the same sign-in process as the password form. `src/store/authSlice.js` and `src/services/api.js` ask Django for the account profile before opening a workspace.
+
+Only `scripts/local_preview.py` registers the shortcut, after checking the temporary database. The launcher matches one generated account in memory and uses the regular login checks. Without that boundary, a shortcut could grant privileged access in another environment.
+
+- Why does changing city clear the previous hospital selection?
+- Why does a public password entered under Staff still open the public page?
+
+Suggested next commit — `feat(auth): simplify disposable sign-in and guard hosted settings`.

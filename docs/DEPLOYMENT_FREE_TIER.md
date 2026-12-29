@@ -1,6 +1,10 @@
 # CareGrid — Free-Tier Deployment Runbook (Render Free + Neon PostgreSQL)
 
-> **Fictional Data Notice:** This runbook is strictly for deploying a fictional-data simulation of CareGrid. It is **not** approved or hardened for clinical use, real hospital operations, or real patient data.
+> **Planning only.** This runbook covers a portfolio with fictional data. Never use it for care, patient data or emergency requests. Review [the release checklist](RELEASE_REVIEW.md) before creating any services. Deployment needs separate approval.
+
+The local Mac launcher offers practice dashboards, combined hospital cards and simulated ambulance trips. The hosted build uses the normal password form and separate directory and practice views. It excludes the launcher and the ambulance workflow. Keep local flags off. To show trips online later, first design isolated fictional workspaces with authorized accounts, protected status changes and a safe reset process.
+
+Check the [Render free service limits](https://render.com/docs/free) and [Neon plans](https://neon.com/docs/introduction/plans) again when ready. Render shares 750 free web service hours per workspace each calendar month. Plan for cold starts. Neon limits apply per project. Close unused polling tabs. Review bandwidth, build allowances and billing settings before activation.
 
 ---
 
@@ -23,22 +27,22 @@
    - **Pooled URL** — pasted into Render as `DATABASE_URL` for live web traffic.
 3. Ensure both URLs enforce verified TLS:
    - CareGrid's `config/settings.py` automatically defaults `sslmode` to **`verify-full`** when `DATABASE_URL` has no explicit `sslmode` parameter.
-   - If Neon gives `?sslmode=require&channel_binding=require`, you may upgrade `sslmode=require` to `sslmode=verify-full` (root CA certificates are already present inside `python:3.13-slim`).
+   - Replace `sslmode=require` with `sslmode=verify-full`. Preserve channel binding. Hosted startup rejects weaker TLS modes. The app defaults to `sslrootcert=system` for current libpq. Verify trust roots in the actual runtime and test both endpoints before use. See [PostgreSQL certificate verification](https://www.postgresql.org/docs/current/libpq-ssl.html).
 
 ---
 
 ## 3. Manual Migrations & One-Time Seeding (From Your Mac Over TLS)
 
-Because **Render Free has no interactive shell, no pre-deploy commands, and no one-off jobs**, run migrations and initial demo seeding directly from your local machine against Neon's **direct (non-pooled)** URL:
+Only after approval, use an isolated checkout with no local .env. Inject the backend settings from section 4 privately into an ephemeral shell, using the direct database URL for maintenance. Never type credentials into tracked files, shell history or build commands. Verify the target project and branch, confirm a recoverable backup and inspect the migration plan before any write.
 
 ```bash
 cd services/hospital-core-service
 source .venv/bin/activate
 
-# Export strictly in your current shell session (never write hosted secrets into Git).
-export DATABASE_URL="postgresql://USER:PASSWORD@DIRECT_HOST.neon.tech/DBNAME?sslmode=verify-full"
-export DJANGO_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')"
-export DJANGO_DEBUG=False
+export CAREGRID_HOSTED=true
+export PYTHON_DOTENV_DISABLED=1
+python manage.py check --deploy
+python manage.py migrate --plan
 
 # 1. Apply additive schema migrations safely.
 python manage.py migrate --noinput
@@ -59,7 +63,7 @@ Seeded accounts include
 - `nurse_hosp001` (`TRIAGE_NURSE`, `hosp-001`)
 - `nurse_hosp002` (`TRIAGE_NURSE`, `hosp-002`)
 - `admin_hosp001` (`HOSPITAL_ADMIN`, `hosp-001`)
-- `city_admin` (`CITY_AUTHORITY`, city-wide)
+- `city_admin` (`CITY_AUTHORITY`, no managed city assigned by this seed). Leave it locked unless a specific city scope has been provisioned and verified.
 
 Existing `PublicUserProfile` accounts are never promoted, and existing staff accounts with different roles/hospitals are never overwritten.
 
@@ -71,6 +75,9 @@ Existing `PublicUserProfile` accounts are never promoted, and existing staff acc
 - **Root Directory:** `services/hospital-core-service`
 - **Health Check Path:** `/api/core/healthz`
 - **Required Environment Variables:**
+  - `CAREGRID_HOSTED=true` enables the hosted safeguards even outside Render.
+  - `DJANGO_ALLOWED_HOSTS=<your-render-api>.onrender.com` uses an exact hostname. Render's supplied hostname is also recognized.
+  - `CAREGRID_ENABLE_STAFF_INVITATIONS=False` keeps onboarding closed. Outgoing email is disabled in the hosted portfolio.
   - `DATABASE_URL` → Neon **pooled** URL (`sslmode=verify-full`)
   - `DJANGO_SECRET_KEY` → random 50+ char key (different from local)
   - `DJANGO_DEBUG=False`
@@ -86,7 +93,7 @@ Existing `PublicUserProfile` accounts are never promoted, and existing staff acc
   - `THROTTLE_RATE_PUBLIC_SIGNUP=10/hour`
   - `POSTGRES_CONN_MAX_AGE=0`
 - **Important note on `DJANGO_NUM_PROXIES`:** Render routes requests through Cloudflare's edge and internal load balancers. Before raising `DJANGO_NUM_PROXIES` above `0`, inspect the real `X-Forwarded-For` header chain on a live test request so DRF's throttling extracts the genuine client IP without trusting spoofed headers.
-- **Important note on throttle cache:** Django's default `LocMemCache` works accurately for 1 Gunicorn worker while awake, but resets whenever Render spins down or restarts.
+- Django's in-memory request limits are approximate, per process and reset on restarts. Verify the proxy chain and a persistent abuse control before public access. See [DRF throttling](https://www.django-rest-framework.org/api-guide/throttling/).
 
 ---
 
@@ -96,6 +103,8 @@ Existing `PublicUserProfile` accounts are never promoted, and existing staff acc
 - **Build Command:** `npm ci && npm run build`
 - **Publish Directory:** `dist`
 - **Build-Time Environment Variables** *(public — NEVER put secrets here)*:
+  - `CAREGRID_HOSTED=true` for the build process
+  - `VITE_ENABLE_STAFF_INVITATIONS=false`. Leave every local practice flag unset.
   - `VITE_API_BASE_URL=https://<your-render-api>.onrender.com`
   - `VITE_IDLE_TIMEOUT_MS=300000`
   - `VITE_IDLE_WARNING_MS=60000`
@@ -116,4 +125,5 @@ Existing `PublicUserProfile` accounts are never promoted, and existing staff acc
   2. Keep all Django migrations **additive** so rolling back app code never breaks older columns.
 - **Rollback — Backend (Render Web Service):** Open Render Dashboard → **Deploys** → click **Rollback** on the previous working deploy.
 - **Rollback — Frontend (Render Static Site):** Run `git revert <bad-commit>` and push to trigger an automatic clean rebuild (or redeploy a prior working commit).
-- **Post-Deploy Smoke Checklist:** Verify `GET /api/core/healthz` returns `200`, `GET /admin/` returns `404`, `GET /api/core/public/cities` returns `200`, `POST /api/core/public/tokens/lookup` returns `Cache-Control: no-store` (and retired `GET /api/core/public/tokens/CG-0000-0000` returns `404` with no redirect), login/RBAC works for `admin_hosp001`, `nurse_hosp001`, and `city_admin`, and refreshing `/dashboard` and `/hospitals` returns `200`. Confirm hosting-provider access-log and reverse-proxy header behavior does not capture request bodies containing private tracking codes.
+- **Restore rehearsal** — Restore a backup into a separate branch, verify fictional row counts, permissions and pending migrations. Record the last recoverable time and recovery duration. A code rollback alone cannot recover lost data.
+- **Hosted smoke test before sharing** — Check HTTPS, health and public cities. Confirm the Django admin and preview sign-in routes are absent. Refresh deep links for login, hospitals and dashboard. In separate sessions check a public signup, scoped staff and hospital-admin credentials, a bed verification and one fictional receipt. Check private responses for no-store. Verify that hosted logs omit credentials, request bodies, codes and location. Stop traffic on any role mismatch or data leak and return both services to their last compatible versions.

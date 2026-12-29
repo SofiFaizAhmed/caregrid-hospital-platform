@@ -12,15 +12,15 @@ files = [p for p in Path('/private/tmp').glob('caregrid-private-*/accounts.json'
          if p.parent.stat().st_uid == os.getuid() and p.stat().st_uid == os.getuid()
          and not p.is_symlink() and p.stat().st_mode & 0o077 == 0]
 if len(files) != 1:
-    sys.exit('Start exactly one private CareGrid preview before opening this helper.')
+    sys.exit('Use the dashboard buttons on /login. The optional helper requires one preview started with --password-helper.')
 users = json.loads(files[0].read_text())
 result = subprocess.run(['osascript', '-e',
-    'text returned of (display dialog "Enter the practice username shown on the login page. Its temporary password will be copied to your clipboard." default answer "" with title "CareGrid · Local preview")'],
+    'text returned of (display dialog "Enter a practice username from the local guide. Its temporary password will be copied to your clipboard." default answer "" with title "CareGrid · Local preview")'],
     capture_output=True, text=True)
 if result.returncode == 0:
     name = result.stdout.strip()
     if name not in users:
-        sys.exit('Unknown practice username. Check the username shown on /login.')
+        sys.exit('Unknown practice username. See docs/LOCAL_PORTFOLIO.md.')
     subprocess.run(['pbcopy'], input=users[name], text=True, check=True)
     print('Copied. Paste into the password field, then clear your clipboard.')
 PY

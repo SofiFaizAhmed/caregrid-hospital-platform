@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { directory, findHospitals } from './hospitalDirectory.js'
 import { practiceSites } from './practiceSites.js'
-import { accountChoices, getPracticeRows, localPractice, practiceNumber, practiceTripsEnabled } from './practice.js'
-import { changePracticeTrip, fetchPracticeTrips } from '../services/api.js'
+import { practiceAccount, getPracticeRows, localPractice, practiceNumber, practiceTripsEnabled, quickPractice } from './practice.js'
+import { changePracticeTrip, fetchPracticeTrips, loginPracticeAccount, loginStaff } from '../services/api.js'
 
 test('practice numbers are masked and distinct for every listed hospital', () => {
   const numbers = practiceSites.map(site => practiceNumber(site.id))
@@ -15,6 +15,33 @@ test('practice numbers are masked and distinct for every listed hospital', () =>
 test('the private preview requires explicit development settings', () => {
   assert.equal(localPractice, false)
   assert.equal(practiceTripsEnabled, false)
+  assert.equal(quickPractice, false)
+})
+
+test('a normal build cannot submit a shortcut login', async t => {
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({}))
+  await assert.rejects(loginPracticeAccount('visitor'), /local preview/)
+  assert.equal(request.mock.calls.length, 0)
+})
+
+test('password sign-in uses the normal API without requesting a role', async t => {
+  const request = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ access: 'example', refresh: 'example' }))
+  await loginStaff('example', 'sample')
+  const [url, options] = request.mock.calls[0].arguments
+  assert.equal(new URL(url).pathname, '/api/core/auth/login')
+  assert.equal(options.cache, 'no-store')
+  assert.deepEqual(Object.keys(JSON.parse(options.body)).sort(), ['password', 'username'])
+})
+
+test('practice selection changes scope when changing cities and roles', () => {
+  const city = 'chhatrapati-sambhajinagar-mh'
+  assert.equal(practiceAccount('user'), 'visitor')
+  assert.equal(practiceAccount('admin', city), 'admin_csn')
+  assert.equal(practiceAccount('staff', city, 'csn01', 'doctor'), 'doctor_csn01')
+  assert.equal(practiceAccount('staff', city, 'blr01', 'nurse'), null)
+  assert.equal(practiceAccount('staff', city, 'csn01', 'admin'), null)
+  assert.equal(practiceAccount('admin', 'unknown'), null)
 })
 
 test('practice trip status is private, uncached and scoped to the chosen hospital', async t => {
@@ -48,8 +75,10 @@ test('every directory entry has one stable site, two staff choices and a city ma
   assert.equal(rows.length, 40)
   assert.equal(practiceSites.length, rows.length)
   assert.equal(new Set(rows.map(r => r.site.id)).size, 40)
-  assert.equal(new Set(accountChoices('staff').map(([key]) => key)).size, 80)
-  assert.equal(new Set(accountChoices('admin').map(([key]) => key)).size, 6)
+  const accounts = practiceSites.flatMap(s => ['nurse', 'doctor'].map(role =>
+    practiceAccount('staff', s.cityId, s.id, role)))
+  assert.equal(new Set(accounts).size, 80)
+  assert.equal(new Set(directory.map(c => practiceAccount('admin', c.cityId))).size, 6)
   for (const row of rows) {
     assert.equal(row.site.cityId, row.group.cityId)
     assert.equal(row.site.name, row.name)

@@ -1,5 +1,5 @@
 import { createAsyncThunk, createSlice } from '@reduxjs/toolkit'
-import { ApiError, fetchCurrentStaff, loginStaff } from '../services/api.js'
+import { ApiError, fetchCurrentStaff, loginPracticeAccount, loginStaff } from '../services/api.js'
 
 const initialState = {
   // Tokens live strictly in Redux memory (never persisted in browser storage).
@@ -17,9 +17,11 @@ const initialState = {
 
 export const loginAndLoadProfile = createAsyncThunk(
   'auth/loginAndLoadProfile',
-  async ({ username, password }, { getState, requestId, rejectWithValue }) => {
+  async ({ username, password, practiceUsername }, { getState, requestId, rejectWithValue }) => {
     try {
-      const tokens = await loginStaff(username.trim(), password)
+      const tokens = practiceUsername
+        ? await loginPracticeAccount(practiceUsername)
+        : await loginStaff(username.trim(), password)
       if (getState().auth.activeLoginRequestId !== requestId) {
         return rejectWithValue({ staleLogin: true })
       }

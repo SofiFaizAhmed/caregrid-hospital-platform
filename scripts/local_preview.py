@@ -1,4 +1,5 @@
 """Run a loopback-only portfolio with disposable data. Never connect to a configured database."""
+import argparse
 import getpass
 import io
 import json
@@ -72,6 +73,36 @@ def populate():
     return passwords
 
 
+def install_practice_login(passwords):
+    """Only the disposable launcher registers this route. Never ship it in the API image."""
+    from django.urls import path
+    from rest_framework.exceptions import PermissionDenied
+    from rest_framework.parsers import JSONParser
+    from config.urls import urlpatterns
+    from core.views import CareGridTokenObtainPairView
+
+    class PracticeLogin(CareGridTokenObtainPairView):
+        parser_classes = [JSONParser]
+
+        def get_serializer(self, *args, **kwargs):
+            request = self.request
+            if (request.META.get('REMOTE_ADDR') != '127.0.0.1'
+                    or request.get_host() != f'127.0.0.1:{API_PORT}'
+                    or request.headers.get('Origin') != f'{LOCAL}:{FRONT_PORT}'):
+                raise PermissionDenied()
+            body = kwargs.get('data')
+            if not isinstance(body, dict) or set(body) != {'username'}:
+                raise PermissionDenied()
+            name = body['username']
+            if not isinstance(name, str) or name not in passwords:
+                raise PermissionDenied()
+            # Reuse normal password validation, account status, role lookup, audit and throttling.
+            kwargs['data'] = {'username': name, 'password': passwords[name]}
+            return super().get_serializer(*args, **kwargs)
+
+    urlpatterns.insert(0, path('api/core/practice/sign-in', PracticeLogin.as_view()))
+
+
 class Quiet(WSGIRequestHandler):
     def log_message(self, *args):
         pass
@@ -81,7 +112,9 @@ class LocalServer(socketserver.ThreadingMixIn, WSGIServer):
     daemon_threads = True
 
 
-def run(path):
+def run(path, *, password_helper=False):
+    if any(os.environ.get(key) for key in ('RENDER', 'RENDER_EXTERNAL_HOSTNAME', 'CAREGRID_HOSTED')):
+        raise RuntimeError('The disposable launcher only runs on a local workstation.')
     cluster = path / 'postgres'
     os.umask(0o077)
     for key in list(os.environ):
@@ -93,7 +126,8 @@ def run(path):
         POSTGRES_SSLMODE='disable', DJANGO_SETTINGS_MODULE='config.settings',
         DJANGO_DEBUG='False', DJANGO_SECRET_KEY=secrets.token_urlsafe(52),
         DJANGO_SECURE_SSL_REDIRECT='False', DJANGO_ALLOWED_HOSTS='127.0.0.1',
-        CAREGRID_ENABLE_STAFF_INVITATIONS='False',
+        CAREGRID_ENABLE_STAFF_INVITATIONS='False', DJANGO_ENABLE_ADMIN='False',
+        PYTHON_DOTENV_DISABLED='1',
         DJANGO_EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
         CORS_ALLOWED_ORIGINS=f'{LOCAL}:{FRONT_PORT}',
     )
@@ -121,12 +155,14 @@ def run(path):
         call_command('migrate', interactive=False, verbosity=0, stdout=io.StringIO())
         with make_server('127.0.0.1', API_PORT, app, server_class=LocalServer, handler_class=Quiet) as server:
             passwords = populate()
-            # Owner-only local helper. No passwords in JS, arguments or logs.
-            (path / 'accounts.json').write_text(json.dumps(passwords))
+            install_practice_login(passwords)
+            if password_helper:
+                # Optional legacy Mac helper. The default keeps passwords in memory only.
+                (path / 'accounts.json').write_text(json.dumps(passwords))
             del passwords
             threading.Thread(target=server.serve_forever, daemon=True).start()
             env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'LANG', 'TMPDIR')}
-            env.update(VITE_LOCAL_PRACTICE='true', VITE_PRACTICE_TRIPS='true',
+            env.update(VITE_LOCAL_PRACTICE='true', VITE_PRACTICE_TRIPS='true', VITE_QUICK_PRACTICE='true',
                        VITE_API_BASE_URL=f'{LOCAL}:{API_PORT}',
                        VITE_ENABLE_STAFF_INVITATIONS='false')
             print(f'Open {LOCAL}:{FRONT_PORT}/hospitals · Ctrl+C discards practice data', flush=True)
@@ -142,9 +178,13 @@ def run(path):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--password-helper', action='store_true',
+                        help='Allow the Mac clipboard helper to read a temporary private password file.')
+    options = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         with tempfile.TemporaryDirectory(prefix='caregrid-private-', dir='/private/tmp') as folder:
-            run(Path(folder))
+            run(Path(folder), password_helper=options.password_helper)
     except KeyboardInterrupt:
         pass

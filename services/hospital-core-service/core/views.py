@@ -4,6 +4,8 @@ import uuid
 from django.conf import settings
 from django.db import DatabaseError, connection, transaction
 from django.db.models import Count, Q
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import AuthenticationFailed
@@ -137,6 +139,7 @@ def _log_service_access_denied(request, profile, exc, *, target_type='', target_
     )
 
 
+@method_decorator(never_cache, name='dispatch')
 class CareGridTokenObtainPairView(TokenObtainPairView):
     """Public login endpoint returning access and refresh JWTs with RBAC claims."""
 
@@ -194,6 +197,7 @@ class CareGridTokenObtainPairView(TokenObtainPairView):
         return Response(serializer.validated_data, status=status.HTTP_200_OK)
 
 
+@method_decorator(never_cache, name='dispatch')
 class CareGridTokenRefreshView(TokenRefreshView):
     """Fail-closed JWT refresh endpoint enforcing active user and single valid profile."""
 
@@ -366,6 +370,7 @@ class PublicTokenLookupView(APIView):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
+@never_cache
 def auth_me(request):
     """Return the authenticated user's resolved role and hospital or city scope."""
     try:

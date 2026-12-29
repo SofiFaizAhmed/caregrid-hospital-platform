@@ -1,4 +1,5 @@
 import { buildInviteRedemptionPayload } from '../utils/authPortal.js'
+import { quickPractice } from '../utils/practice.js'
 import {
   canFetchCityAvailability,
   normalizeCityName,
@@ -117,13 +118,23 @@ async function requestJson(path, options = {}) {
  * Returns { access, refresh }.
  */
 export async function loginStaff(username, password) {
-  const data = await requestJson('/api/core/auth/login', {
+  return requestTokens('/api/core/auth/login', { username, password })
+}
+
+export async function loginPracticeAccount(username) {
+  if (!quickPractice) throw new ApiError('Start the local preview to use a practice account.')
+  return requestTokens('/api/core/practice/sign-in', { username })
+}
+
+async function requestTokens(path, credentials) {
+  const data = await requestJson(path, {
     method: 'POST',
+    cache: 'no-store',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
     },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify(credentials),
   })
 
   if (
