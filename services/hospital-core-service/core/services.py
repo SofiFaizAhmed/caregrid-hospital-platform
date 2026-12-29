@@ -47,6 +47,7 @@ from .models import (
     Ward,
 )
 from .permissions import (
+    can_allocate_beds,
     BED_MANAGEMENT_ROLES,
     BED_READY_ROLES,
     CLINICAL_CONSULTATION_ROLES,
@@ -94,6 +95,8 @@ AUDIT_METADATA_ALLOWLIST = frozenset({
     'dischargedAdmissionCount',
     'adminOperation',
     'changedFields',
+    'previousDesks',
+    'practiceDesks',
     'accountType',
     'savedCity',
     'invitationId',
@@ -917,6 +920,20 @@ def get_city_availability_payload(city=None, city_id=None) -> dict:
         format_utc_iso(max(reporting_timestamps)) if reporting_timestamps else None
     )
 
+    # Only the isolated launcher enables practice desks. Keep the default public API unchanged.
+    if getattr(settings, 'LOCAL_PORTFOLIO', False):
+        desks = dict(Hospital.objects.filter(is_active=True, practice_opd_desks__gt=0)
+                     .values_list('code', 'practice_opd_desks'))
+        waiting = dict(OpdToken.objects.filter(
+            queue__is_active=True, status=OpdToken.Status.WAITING, service_date=timezone.localdate(),
+        ).order_by().values_list('queue__hospital__code').annotate(total=Count('id')))
+        for site in hospitals:
+            count = desks.get(site['id'])
+            if count and not site['publicStatusPaused']:
+                site['practiceDesks'] = count
+                site['avgOpdWaitMins'] = math.ceil(
+                    (site['avgOpdWaitMins'] + 10 * waiting.get(site['id'], 0)) / count
+                )
     return {
         'updatedAt': updated_at,
         'hospitals': hospitals,
@@ -1972,7 +1989,7 @@ def _fetch_existing_bed_batch(
     )
     if batch is None:
         return None
-    if batch.hospital_id != profile.hospital_id:
+    if not can_allocate_beds(profile, batch.hospital):
         raise BedPermissionError(
             'This Idempotency-Key belongs to another hospital.',
             reason_code='HOSPITAL_SCOPE_DENIED',
@@ -2030,14 +2047,10 @@ def add_beds_to_ward(
 
     Returns (payload, created). created=False indicates replay or dryRun preview.
     """
-    if (
-        profile is None
-        or profile.role != StaffProfile.Role.HOSPITAL_ADMIN
-        or profile.hospital_id is None
-        or profile.hospital.code != hospital_code
-    ):
+    target = Hospital.objects.filter(code=hospital_code).first()
+    if not can_allocate_beds(profile, target) or profile.user_id != user.pk:
         raise BedPermissionError(
-            'Only a hospital administrator for this hospital can add beds.',
+            'Only the assigned hospital or city administrator can add beds.',
             reason_code='ROLE_NOT_AUTHORIZED',
         )
 
@@ -2086,7 +2099,7 @@ def add_beds_to_ward(
         except Ward.DoesNotExist as exc:
             raise BedNotFoundError('Ward not found.') from exc
 
-        if ward.hospital_id != profile.hospital_id or ward.hospital.code != hospital_code:
+        if ward.hospital_id != target.pk or not can_allocate_beds(profile, ward.hospital):
             raise BedPermissionError(
                 'You do not have permission to add beds to a ward at another hospital.',
                 reason_code='HOSPITAL_SCOPE_DENIED',

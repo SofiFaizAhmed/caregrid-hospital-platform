@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { directory, findHospitals } from './hospitalDirectory.js'
+import { practiceSites } from './practiceSites.js'
+import { accountChoices, getPracticeRows, localPractice, practiceNumber } from './practice.js'
+
+test('practice numbers are masked and distinct for every listed hospital', () => {
+  const numbers = practiceSites.map(site => practiceNumber(site.id))
+  assert.equal(new Set(numbers).size, practiceSites.length)
+  for (const number of numbers) assert.match(number, /^\+91 XXXXX \d{5}$/)
+  assert.equal(practiceNumber('unknown'), '+91 XXXXX 00000')
+})
+
+test('the private preview requires explicit development settings', () => {
+  assert.equal(localPractice, false)
+})
+
+test('every directory entry has one stable site, two staff choices and a city manager', () => {
+  const rows = getPracticeRows(directory, null, [])
+  assert.equal(rows.length, 40)
+  assert.equal(practiceSites.length, rows.length)
+  assert.equal(new Set(rows.map(r => r.site.id)).size, 40)
+  assert.equal(new Set(accountChoices('staff').map(([key]) => key)).size, 80)
+  assert.equal(new Set(accountChoices('admin').map(([key]) => key)).size, 6)
+  for (const row of rows) {
+    assert.equal(row.site.cityId, row.group.cityId)
+    assert.equal(row.site.name, row.name)
+    assert.equal(row.distance, null)
+  }
+})
+
+test('sorting uses mapped distances and only joins matching IDs and names', () => {
+  const groups = findHospitals('chhatrapati-sambhajinagar-mh', '')
+  const target = practiceSites.find(s => s.id === 'csn01')
+  const rows = getPracticeRows(groups, target, [{ id: 'csn01', name: 'Wrong facility' }])
+  assert.equal(rows[0].distance, 0)
+  assert.equal(rows[0].name, 'AIMS Hospital')
+  assert.equal(rows[0].data, null)
+  assert.equal(rows.at(-1).distance, null)
+  const sample = { id: target.id, name: target.name, publicStatusPaused: true }
+  const filtered = getPracticeRows(findHospitals(groups[0].cityId, 'CIDCO'), null, [sample])
+  assert.equal(filtered.length, 1)
+  assert.equal(filtered[0].data, sample)
+})

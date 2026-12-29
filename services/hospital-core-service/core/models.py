@@ -33,6 +33,8 @@ class Hospital(models.Model):
     )
     emergency_phone = models.CharField(max_length=32)
     avg_opd_wait_mins = models.PositiveIntegerField(default=0)
+    # Only set for facilities created by the isolated portfolio launcher.
+    practice_opd_desks = models.PositiveSmallIntegerField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
     public_status_paused = models.BooleanField(default=False)
     public_pause_reason = models.CharField(max_length=160, blank=True, default='')
@@ -192,6 +194,8 @@ class StaffProfile(models.Model):
         related_name='staff_profile',
     )
     role = models.CharField(max_length=32, choices=Role.choices)
+    # Explicitly assigned capacity managers only. Legacy observers have no write scope.
+    managed_city_id = models.CharField(max_length=64, blank=True, default='')
     hospital = models.ForeignKey(
         Hospital,
         null=True,

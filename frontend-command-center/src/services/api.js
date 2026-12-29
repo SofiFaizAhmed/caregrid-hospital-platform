@@ -199,6 +199,7 @@ export async function fetchCurrentStaff(accessToken) {
     role: data.role ?? null,
     hospitalCode: data.hospitalCode ?? null,
     savedCity: data.savedCity ?? null,
+    ...(data.managedCityId ? { managedCityId: data.managedCityId } : {}),
   }
 }
 
@@ -1191,4 +1192,22 @@ export async function revokeHospitalInvitation({
   }
 
   return data
+}
+
+export function fetchCityCapacity(accessToken, signal) {
+  return requestJson('/api/core/city/capacity', {
+    headers: { Authorization: `Bearer ${accessToken}` }, signal,
+  })
+}
+
+export async function fetchPracticeCapacity(signal) {
+  return (await fetchCityAvailability(signal)).hospitals
+}
+
+export function updatePracticeDesks(accessToken, { hospitalCode, desks, previous }) {
+  return requestJson('/api/core/city/capacity', {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hospitalCode, desks, previous }),
+  })
 }

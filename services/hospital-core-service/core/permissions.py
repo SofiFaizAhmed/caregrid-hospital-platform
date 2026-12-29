@@ -83,7 +83,7 @@ def _log_permission_denied(
 
 
 class HasHospitalScope(BasePermission):
-    """Allow CITY_AUTHORITY any hospital; restrict staff strictly to their own."""
+    """Hospital records are outside the remit of a scoped city capacity manager."""
 
     message = 'You do not have permission to access records for this hospital.'
 
@@ -99,7 +99,7 @@ class HasHospitalScope(BasePermission):
             return False
 
         if profile.role == StaffProfile.Role.CITY_AUTHORITY:
-            return True
+            return not profile.managed_city_id  # Existing read-only observer policy.
 
         if not hospital_code or profile.hospital_id is None:
             _log_permission_denied(
@@ -119,6 +119,30 @@ class HasHospitalScope(BasePermission):
                 hospital_code=hospital_code,
             )
         return allowed
+
+
+def can_allocate_beds(profile, hospital):
+    if not profile or not hospital or not hospital.is_active:
+        return False
+    if profile.role == StaffProfile.Role.HOSPITAL_ADMIN:
+        return profile.hospital_id == hospital.pk
+    return bool(
+        profile.role == StaffProfile.Role.CITY_AUTHORITY
+        and profile.hospital_id is None
+        and profile.managed_city_id
+        and profile.managed_city_id == hospital.city_id
+    )
+
+
+class CanAllocateBeds(BasePermission):
+    def has_permission(self, request, view):
+        profile = get_staff_profile(request.user)
+        code = view.kwargs.get('hospital_code')
+        if can_allocate_beds(profile, Hospital.objects.filter(code=code).first()):
+            return True
+        _log_permission_denied(request, reason_code='HOSPITAL_SCOPE_DENIED',
+                               profile=profile, hospital_code=code)
+        return False
 
 
 class CanManageHospitalBeds(BasePermission):

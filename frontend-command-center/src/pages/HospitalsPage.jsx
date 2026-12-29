@@ -1,3 +1,5 @@
+import PracticeDirectory from '../components/PracticeDirectory.jsx'
+import { localPractice } from '../utils/practice.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -54,7 +56,7 @@ function HospitalsPage({ signedIn = false }) {
   )
 
   const [, setFilterRevision] = useState(0)
-  const isSimulationOpen = new URLSearchParams(search).get('view') === 'simulation'
+  const isSimulationOpen = !localPractice && new URLSearchParams(search).get('view') === 'simulation'
   const isTrackerOpen = isOpdTrackerHash(hash)
   const focusCitySelector = hash === '#city-selector'
 
@@ -254,7 +256,7 @@ function HospitalsPage({ signedIn = false }) {
 
         {/* One unified shared search bar (free-text search stays strictly in JS heap memory) */}
         <section className="directory-tools mb-3" aria-label="Search hospitals">
-          <div className="row g-2 align-items-end">
+          <div className="row g-2 align-items-start">
             <div className="col-12 col-md-5 caregrid-flex-text">
               <label
                 className="form-label small fw-semibold caregrid-navy mb-1"
@@ -279,13 +281,14 @@ function HospitalsPage({ signedIn = false }) {
                 )}
                 {directory.map((group) => (
                   <option key={group.cityId} value={group.cityId}>
-                    {group.city}, {group.state}
+                    {localPractice && group.cityId === 'chhatrapati-sambhajinagar-mh'
+                      ? 'Aurangabad, Maharashtra' : `${group.city}, ${group.state}`}
                   </option>
                 ))}
               </select>
-              {selectedCityDisplayLabel.length > 28 && (
+              {!localPractice && selectedCityDisplayLabel.length > 28 && (
                 <p
-                  className="small text-secondary mb-0 mt-1 caregrid-hospital-name d-md-none"
+                  className="small text-secondary mb-0 mt-1 caregrid-hospital-name d-xl-none"
                   aria-hidden="true"
                 >
                   {selectedCityDisplayLabel}
@@ -327,7 +330,7 @@ function HospitalsPage({ signedIn = false }) {
               )}
             </div>
 
-            <button
+            {!localPractice && <button
               id="simulated-availability-toggle"
               type="button"
               className="btn btn-sm caregrid-sim-toggle-btn fw-semibold flex-shrink-0"
@@ -338,7 +341,7 @@ function HospitalsPage({ signedIn = false }) {
               {isSimulationOpen
                 ? 'Hide simulated availability'
                 : 'Explore simulated availability'}
-            </button>
+            </button>}
           </div>
         </section>
 
@@ -381,21 +384,27 @@ function HospitalsPage({ signedIn = false }) {
           </section>
         )}
 
-        <HospitalDirectory
-          key={`dir-${sessionId}`}
-          savedCity={savedCity}
-          selectedCity={selectedCity}
-          onCityChange={handleSharedCityChange}
-          searchQuery={searchQuery}
-          onSearchQueryChange={handleSharedSearchChange}
-          onClearFilters={handleClearSharedFilters}
-          onClearSearch={handleClearSearchOnly}
-          onFocusCity={focusCityControl}
-          onFocusSearch={focusSearchControl}
-          isSimulationOpen={isSimulationOpen}
-          onExploreSimulation={handleExploreSimulationFromEmpty}
-          hideSearchControls
-        />
+        {localPractice ? (
+          <PracticeDirectory key={`practice-${sessionId}`} groups={directoryGroups}
+            cityId={selectedCityId} selectedCity={selectedCity} onCity={handleSharedCityChange}
+            clear={handleClearSharedFilters} signedIn={signedIn} />
+        ) : (
+          <HospitalDirectory
+            key={`dir-${sessionId}`}
+            savedCity={savedCity}
+            selectedCity={selectedCity}
+            onCityChange={handleSharedCityChange}
+            searchQuery={searchQuery}
+            onSearchQueryChange={handleSharedSearchChange}
+            onClearFilters={handleClearSharedFilters}
+            onClearSearch={handleClearSearchOnly}
+            onFocusCity={focusCityControl}
+            onFocusSearch={focusSearchControl}
+            isSimulationOpen={isSimulationOpen}
+            onExploreSimulation={handleExploreSimulationFromEmpty}
+            hideSearchControls
+          />
+        )}
       </main>
     </div>
   )

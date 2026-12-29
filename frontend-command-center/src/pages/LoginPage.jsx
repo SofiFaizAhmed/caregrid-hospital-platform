@@ -1,3 +1,4 @@
+import { accountChoices, localPractice } from '../utils/practice.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useDispatch, useSelector, useStore } from 'react-redux'
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
@@ -640,6 +641,22 @@ function LoginPage() {
                 )}
 
                 <form onSubmit={handleSignInSubmit} noValidate>
+                  {localPractice && (
+                    <div className="mb-3">
+                      <label className="form-label small fw-semibold" htmlFor="practice-account">Local practice account</label>
+                      <select id="practice-account" className="form-select" disabled={isLoading}
+                        value={loginUsername} onChange={e => {
+                          setFormState(prev => ({ ...syncFormContext(prev), loginUsername: e.target.value,
+                            loginPassword: '', loginValidationError: null, loginNotice: null }))
+                          dispatch(clearAuthError())
+                        }}>
+                        <option value="">Choose an account or enter your own</option>
+                        {accountChoices(activePortal).map(([id, label]) =>
+                          <option key={id} value={id}>{label}</option>)}
+                      </select>
+                      <p className="form-text">For a practice account, run Copy CareGrid Password.command on your Mac. Enter the username below and paste the temporary password here.</p>
+                    </div>
+                  )}
                   <div className="caregrid-auth-field">
                     <label
                       htmlFor="login-username"

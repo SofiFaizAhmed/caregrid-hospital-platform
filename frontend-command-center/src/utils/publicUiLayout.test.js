@@ -22,6 +22,9 @@ describe('public UI simplification layout invariants', () => {
     const modalSource = read('../components/AmbulanceDemoModal.jsx')
     assert.equal(/href\s*=\s*[{"'`]tel:/i.test(modalSource), false)
     assert.equal(/window\.open/i.test(modalSource), false)
+    assert.doesNotMatch(modalSource, /\btel:|getUserMedia|\bfetch\s*\(|sendBeacon|window\.location/i)
+    assert.ok(modalSource.includes('No one is contacted'))
+    assert.ok(modalSource.includes('End call'))
   })
 
   it('unifies HospitalsPage with one shared search bar, default real directory, and collapsible Explore simulated availability section', () => {

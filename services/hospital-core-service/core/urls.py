@@ -8,6 +8,7 @@ from .views import (
     auth_me,
     call_next_token_view,
     city_availability,
+    city_capacity,
     create_admission_view,
     discharge_bed_view,
     healthz,
@@ -31,6 +32,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path('city/capacity', city_capacity, name='city-capacity'),
     path('healthz', healthz, name='healthz'),
     path('public/cities', public_cities, name='public-cities'),
     path('public/city-availability', city_availability, name='city-availability'),

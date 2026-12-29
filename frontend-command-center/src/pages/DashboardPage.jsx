@@ -1,3 +1,8 @@
+import { usePracticeFeed } from '../hooks/usePracticeFeed.js'
+import { fetchPracticeCapacity } from '../services/api.js'
+import CityCapacity from '../components/CityCapacity.jsx'
+import { localPractice } from '../utils/practice.js'
+import { practiceSites } from '../utils/practiceSites.js'
 import { useEffect, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import AddBedsPanel from '../components/AddBedsPanel.jsx'
@@ -30,6 +35,15 @@ import {
 } from '../store/bedsSlice.js'
 
 const PUBLIC_VISIBILITY_ROLES = new Set(['HOSPITAL_ADMIN', 'TRIAGE_NURSE'])
+
+function StaffPracticeStatus({ code }) {
+  const { data, error } = usePracticeFeed(fetchPracticeCapacity)
+  const site = data?.find(item => item.id === code)
+  if (error) return <p role="alert">Unable to refresh sample desk counts.</p>
+  if (!site) return null
+  return <p className="text-secondary">{site.publicStatusPaused ? 'Public updates paused' :
+    `OPD desks · ${site.practiceDesks} · Sample wait ${site.avgOpdWaitMins} min`}</p>
+}
 
 function DashboardPage() {
   const dispatch = useDispatch()
@@ -92,6 +106,7 @@ function DashboardPage() {
       return undefined
     }
 
+    if (isCityAuthority && user.managedCityId) return undefined
     if (isCityAuthority) {
       // Load city choices only — never request unfiltered availability automatically.
       const promise = dispatch(loadCityOverviewCities())
@@ -217,6 +232,10 @@ function DashboardPage() {
 
       <main className="container py-4 py-md-5 flex-grow-1">
         <p className="small fw-semibold text-secondary" role="note">Simulation · Use fictional records only.</p>
+        {localPractice && hospitalCode && <h1 className="h4 fw-bold mb-3">
+          {practiceSites.find(site => site.id === hospitalCode)?.name}
+        </h1>}
+        {localPractice && hospitalCode && <StaffPracticeStatus key={sessionId} code={hospitalCode} />}
         {isIdleWarning && (
           <div
             className="alert alert-warning border shadow-sm d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-4"
@@ -403,7 +422,9 @@ function DashboardPage() {
               </ul>
             )}
 
-            {isCityAuthority ? (
+            {isCityAuthority && user.managedCityId ? (
+              <CityCapacity key={sessionId} cityId={user.managedCityId} />
+            ) : isCityAuthority ? (
               <CityOverview
                 cities={cityOverviewCities}
                 citiesLoading={cityOverviewCitiesLoading}

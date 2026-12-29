@@ -2,7 +2,8 @@ import re
 import uuid
 
 from django.conf import settings
-from django.db import DatabaseError, connection
+from django.db import DatabaseError, connection, transaction
+from django.db.models import Count, Q
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import AuthenticationFailed
@@ -14,8 +15,9 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from .cities import CityAmbiguousError
-from .models import AuditEvent, Hospital
+from .models import AuditEvent, Bed, Hospital, StaffProfile, Ward
 from .permissions import (
+    CanAllocateBeds,
     CanManageHospitalBeds,
     CanManageHospitalQueue,
     CanManagePublicVisibility,
@@ -70,6 +72,7 @@ from .services import (
     list_hospital_opd_queues,
     list_queue_tokens,
     mark_bed_ready,
+    record_audit_event,
     record_security_audit_event,
     redeem_staff_invitation,
     release_bed_hold,
@@ -396,6 +399,8 @@ def auth_me(request):
         {
             'username': request.user.username,
             'role': resolved.role,
+            **({'managedCityId': resolved.staff_profile.managed_city_id}
+               if resolved.staff_profile.managed_city_id else {}),
             'hospitalCode': (
                 resolved.hospital.code if resolved.hospital is not None else None
             ),
@@ -417,9 +422,9 @@ def hospital_beds(request, hospital_code):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated, HasHospitalScope, IsHospitalAdminForHospital])
+@permission_classes([IsAuthenticated, CanAllocateBeds])
 def add_ward_beds_view(request, hospital_code, ward_id):
-    """Hospital-admin endpoint to preview or idempotently add PENDING_CHECK beds to a ward."""
+    """Scoped capacity endpoint to preview or idempotently add PENDING_CHECK beds to a ward."""
     if not isinstance(request.data, dict):
         return Response(
             {'detail': 'Request body must be a JSON object.'},
@@ -1095,3 +1100,67 @@ def invite_redeem_view(request):
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
 
     return Response(payload, status=status.HTTP_201_CREATED)
+
+
+@api_view(['GET', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def city_capacity(request):
+    """Return ward counts for the assigned city. Never expose individual bed or visit data."""
+    profile = get_staff_profile(request.user)
+    if not (profile and profile.role == StaffProfile.Role.CITY_AUTHORITY
+            and profile.managed_city_id and profile.hospital_id is None):
+        return Response({'detail': 'A city assignment is required.'}, status=403)
+    if request.method == 'PATCH':
+        return _set_practice_desks(request, profile)
+
+    wards = Ward.objects.filter(
+        hospital__is_active=True, hospital__city_id=profile.managed_city_id
+    ).select_related('hospital').annotate(
+        physical=Count('beds'),
+        available=Count('beds', filter=Q(beds__status=Bed.BedStatus.AVAILABLE)),
+        pending=Count('beds', filter=Q(beds__status=Bed.BedStatus.PENDING_CHECK)),
+    ).order_by('hospital__name', 'ward_type')
+    facilities = {}
+    for ward in wards:
+        hospital = ward.hospital
+        item = facilities.setdefault(hospital.code, {
+            'code': hospital.code, 'name': hospital.name, 'area': hospital.area,
+            'paused': hospital.public_status_paused, 'wards': [],
+            'practiceDesks': hospital.practice_opd_desks if getattr(settings, 'LOCAL_PORTFOLIO', False) else None,
+        })
+        item['wards'].append({
+            'id': str(ward.pk), 'name': ward.name, 'wardType': ward.ward_type,
+            'physicalCapacity': ward.physical, 'operationalCapacity': ward.physical - ward.pending,
+            'availableCount': ward.available, 'pendingCount': ward.pending,
+        })
+    return Response({'cityId': profile.managed_city_id, 'hospitals': list(facilities.values())},
+                    headers={'Cache-Control': 'no-store'})
+
+
+@transaction.atomic
+def _set_practice_desks(request, profile):
+    if not getattr(settings, 'LOCAL_PORTFOLIO', False):
+        return Response(status=403)
+    body = request.data
+    if not isinstance(body, dict) or set(body) != {'hospitalCode', 'desks', 'previous'}:
+        return Response({'detail': 'Provide only the hospital and desk counts.'}, status=400)
+    if (not isinstance(body['hospitalCode'], str)
+            or any(type(body[k]) is not int or not 1 <= body[k] <= 20 for k in ('desks', 'previous'))):
+        return Response({'detail': 'Choose a whole number of desks from 1 to 20.'}, status=400)
+    hospital = Hospital.objects.select_for_update().filter(
+        code=body['hospitalCode'], city_id=profile.managed_city_id,
+        is_active=True, practice_opd_desks__isnull=False,
+    ).first()
+    if not hospital:
+        return Response(status=403)
+    if body['previous'] != hospital.practice_opd_desks:
+        return Response({'detail': 'This count changed. Refresh capacity and try again.'}, status=409)
+    hospital.practice_opd_desks = body['desks']
+    hospital.save(update_fields=['practice_opd_desks', 'updated_at'])
+    record_audit_event(
+        action=AuditEvent.Action.HOSPITAL_PROFILE_UPDATED, outcome=AuditEvent.Outcome.SUCCESS,
+        hospital=hospital, actor=request.user, profile=profile, target_type='HOSPITAL',
+        target_id=hospital.code, request_path=request.path,
+        metadata={'previousDesks': body['previous'], 'practiceDesks': body['desks']},
+    )
+    return Response({'practiceDesks': hospital.practice_opd_desks})
