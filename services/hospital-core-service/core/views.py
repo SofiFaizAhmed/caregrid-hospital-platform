@@ -18,6 +18,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from .cities import CityAmbiguousError
 from .models import AuditEvent, Bed, Hospital, StaffProfile, Ward
+from .portfolio import active_sites, practice_enabled
 from .permissions import (
     CanAllocateBeds,
     CanManageHospitalBeds,
@@ -1119,7 +1120,7 @@ def city_capacity(request):
         return _set_practice_desks(request, profile)
 
     wards = Ward.objects.filter(
-        hospital__is_active=True, hospital__city_id=profile.managed_city_id
+        hospital__in=active_sites().filter(city_id=profile.managed_city_id)
     ).select_related('hospital').annotate(
         physical=Count('beds'),
         available=Count('beds', filter=Q(beds__status=Bed.BedStatus.AVAILABLE)),
@@ -1131,7 +1132,7 @@ def city_capacity(request):
         item = facilities.setdefault(hospital.code, {
             'code': hospital.code, 'name': hospital.name, 'area': hospital.area,
             'paused': hospital.public_status_paused, 'wards': [],
-            'practiceDesks': hospital.practice_opd_desks if getattr(settings, 'LOCAL_PORTFOLIO', False) else None,
+            'practiceDesks': hospital.practice_opd_desks if practice_enabled() else None,
         })
         item['wards'].append({
             'id': str(ward.pk), 'name': ward.name, 'wardType': ward.ward_type,
@@ -1144,7 +1145,7 @@ def city_capacity(request):
 
 @transaction.atomic
 def _set_practice_desks(request, profile):
-    if not getattr(settings, 'LOCAL_PORTFOLIO', False):
+    if not practice_enabled():
         return Response(status=403)
     body = request.data
     if not isinstance(body, dict) or set(body) != {'hospitalCode', 'desks', 'previous'}:
@@ -1152,9 +1153,9 @@ def _set_practice_desks(request, profile):
     if (not isinstance(body['hospitalCode'], str)
             or any(type(body[k]) is not int or not 1 <= body[k] <= 20 for k in ('desks', 'previous'))):
         return Response({'detail': 'Choose a whole number of desks from 1 to 20.'}, status=400)
-    hospital = Hospital.objects.select_for_update().filter(
+    hospital = active_sites().select_for_update().filter(
         code=body['hospitalCode'], city_id=profile.managed_city_id,
-        is_active=True, practice_opd_desks__isnull=False,
+        practice_opd_desks__isnull=False,
     ).first()
     if not hospital:
         return Response(status=403)

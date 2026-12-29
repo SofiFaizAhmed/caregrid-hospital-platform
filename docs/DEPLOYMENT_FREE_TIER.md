@@ -2,9 +2,9 @@
 
 > **Planning only.** This runbook covers a portfolio with fictional data. Never use it for care, patient data or emergency requests. Review [the release checklist](RELEASE_REVIEW.md) before creating any services. Deployment needs separate approval.
 
-The local Mac launcher offers practice dashboards, combined hospital cards and simulated ambulance trips. The hosted build uses the normal password form and separate directory and practice views. It excludes the launcher and the ambulance workflow. Keep local flags off. To show trips online later, first design isolated fictional workspaces with authorized accounts, protected status changes and a safe reset process.
+For a private online rehearsal, enable the two hosted portfolio settings below. Use one dedicated fictional database shared by the participants. The visitor sees sample hospitals after sign-in. The public directory has real names with unknown availability. Staff and city managers use passwords. Never publish the Mac launcher or its sign-in shortcuts. With both portfolio settings off, the standard build excludes trips. See [the role walkthrough and local evidence](HOSTED_PORTFOLIO.md).
 
-Check the [Render free service limits](https://render.com/docs/free) and [Neon plans](https://neon.com/docs/introduction/plans) again when ready. Render shares 750 free web service hours per workspace each calendar month. Plan for cold starts. Neon limits apply per project. Close unused polling tabs. Review bandwidth, build allowances and billing settings before activation.
+Check [Render free service limits](https://render.com/docs/free) and [Neon plans](https://neon.com/docs/introduction/plans) before activation. Verify the workspace's remaining hours, storage, compute, bandwidth, build allowances and billing settings. Plan for cold starts and close unused polling tabs.
 
 ---
 
@@ -12,18 +12,18 @@ Check the [Render free service limits](https://render.com/docs/free) and [Neon p
 
 | Component | Hosting Tier | Repo Directory | Notes |
 | :--- | :--- | :--- | :--- |
-| **Database** | **Neon Free PostgreSQL** | Managed external DB | 1 GB storage, 100 CU-hours/mo, 5 GB egress/mo, mandatory TLS (`sslmode=verify-full`), auto-scales to zero after 5 min idle. Does **not** expire after 30 days. |
-| **Backend API** | **Render Free Web Service (Docker)** | `services/hospital-core-service/` | Runs Gunicorn (`--workers 1 --threads 4 --timeout 60`). Spins down after 15 min idle (~50–60s cold start). **No SSH/Shell, no Pre-Deploy Commands, and no One-Off Jobs on Free tier.** |
+| **Database** | **Neon Free PostgreSQL** | Managed external DB | One empty PostgreSQL database for the exercise. Verify both direct and pooled connections with [Neon TLS guidance](https://neon.com/docs/connect/connect-securely). |
+| **Backend API** | **Render Free Web Service (Docker)** | `services/hospital-core-service/` | Gunicorn. Run setup from an approved operator environment. Allow for startup delays after idle periods. [Free service restrictions](https://render.com/docs/free) |
 | **Staff & Public SPA** | **Render Free Static Site** | `frontend-command-center/` | Served over HTTPS CDN. Requires SPA Rewrite rule (`/*` → `/index.html`). |
-| *(Reference Only)* | Local only | `public-status-portal/` | Keep local as reference; do not deploy separately unless needed. |
+| *(Reference Only)* | Local only | `public-status-portal/` | Keep local as a reference. |
 
 ---
 
 ## 2. Step-by-Step Database Setup (Neon Free PostgreSQL)
 
-1. Create a Neon project (PostgreSQL 16) in the region closest to your Render Web Service.
+1. After approval, choose a dedicated empty project and a region near the API. Use a separate database for each independent practice group. Keep existing projects and backups intact.
 2. Copy **two** connection strings (never commit either one):
-   - **Direct (non-pooled) URL** — used **once** from your Mac for schema migrations and seeding.
+   - **Direct (non-pooled) URL** — reserved for an authorized operator performing maintenance.
    - **Pooled URL** — pasted into Render as `DATABASE_URL` for live web traffic.
 3. Ensure both URLs enforce verified TLS:
    - CareGrid's `config/settings.py` automatically defaults `sslmode` to **`verify-full`** when `DATABASE_URL` has no explicit `sslmode` parameter.
@@ -31,41 +31,35 @@ Check the [Render free service limits](https://render.com/docs/free) and [Neon p
 
 ---
 
-## 3. Manual Migrations & One-Time Seeding (From Your Mac Over TLS)
+## 3. Prepare the fictional portfolio once
 
-Only after approval, use an isolated checkout with no local .env. Inject the backend settings from section 4 privately into an ephemeral shell, using the direct database URL for maintenance. Never type credentials into tracked files, shell history or build commands. Verify the target project and branch, confirm a recoverable backup and inspect the migration plan before any write.
+Only after approval, use a clean checkout of the reviewed release with no local `.env`. Supply the backend settings in section 4 privately to a temporary operator shell with the **direct** database URL. Keep secrets out of shell history and build commands. Leave traffic and signup closed until setup succeeds.
 
 ```bash
 cd services/hospital-core-service
 source .venv/bin/activate
-
 export CAREGRID_HOSTED=true
+export CAREGRID_HOSTED_PORTFOLIO=true
 export PYTHON_DOTENV_DISABLED=1
 python manage.py check --deploy
 python manage.py migrate --plan
-
-# 1. Apply additive schema migrations safely.
-python manage.py migrate --noinput
-
-# 2. On a new practice database. Existing hospital names and disabled states are preserved.
-python manage.py seed_caregrid
-
-# 3. Set a unique password interactively for each authorized practice account.
-python manage.py changepassword nurse_hosp001
-python manage.py changepassword admin_hosp001
 ```
 
-When `DJANGO_DEBUG=False`, newly seeded staff start with unusable passwords. Hosted queues start empty. Leave unused accounts locked. Rotate previously shared credentials individually. Seeding preserves existing passwords. Never enter real patient details or use example credentials on a hosted system.
+Verify the target project, database, branch, certificate trust, backup and migration plan before writing. Resolve unexpected warnings first. Use only the command below to populate a fresh migrated portfolio. It refuses to proceed if any user or hospital already exists. If it refuses, stop and verify the target. Never clear or re-seed an existing database.
 
-Keep `CAREGRID_ENABLE_STAFF_INVITATIONS=False` in Django and `VITE_ENABLE_STAFF_INVITATIONS=false` in the frontend until a delivery method is approved and tested. The directory contains public names and localities. The simulation has fictional facilities, counts and queues.
+```bash
+python manage.py migrate --noinput
+python manage.py seed_hosted_portfolio
+```
 
-Seeded accounts include
-- `nurse_hosp001` (`TRIAGE_NURSE`, `hosp-001`)
-- `nurse_hosp002` (`TRIAGE_NURSE`, `hosp-002`)
-- `admin_hosp001` (`HOSPITAL_ADMIN`, `hosp-001`)
-- `city_admin` (`CITY_AUTHORITY`, no managed city assigned by this seed). Leave it locked unless a specific city scope has been provisioned and verified.
+Expect 15 fictional hospitals, 15 empty General Medicine queues, 30 hospital staff and 6 city managers. All 36 privileged accounts initially have unusable passwords. Use the following interactive commands only for the intended Aurangabad rehearsal participants. Give each authorized person a unique password privately. Leave all unused accounts locked.
 
-Existing `PublicUserProfile` accounts are never promoted, and existing staff accounts with different roles/hospitals are never overwritten.
+```bash
+python manage.py changepassword nurse_sample-hosp-csn-001
+python manage.py changepassword admin_chhatrapati-sambhajinagar-mh
+```
+
+The visitor uses **User → Create Account** with fictional details. Only the operator can provide staff and city credentials in this setup. Keep invitations and email off. Confirm that all previously disclosed credentials were retired anywhere they were used. This setup creates new accounts and cannot rotate older ones. Remove the operator credentials from the temporary environment after use.
 
 ---
 
@@ -76,6 +70,7 @@ Existing `PublicUserProfile` accounts are never promoted, and existing staff acc
 - **Health Check Path:** `/api/core/healthz`
 - **Required Environment Variables:**
   - `CAREGRID_HOSTED=true` enables the hosted safeguards even outside Render.
+  - `CAREGRID_HOSTED_PORTFOLIO=true` enables the shared fictional workspace and trip API. Keep this off outside the dedicated exercise.
   - `DJANGO_ALLOWED_HOSTS=<your-render-api>.onrender.com` uses an exact hostname. Render's supplied hostname is also recognized.
   - `CAREGRID_ENABLE_STAFF_INVITATIONS=False` keeps onboarding closed. Outgoing email is disabled in the hosted portfolio.
   - `DATABASE_URL` → Neon **pooled** URL (`sslmode=verify-full`)
@@ -103,7 +98,8 @@ Existing `PublicUserProfile` accounts are never promoted, and existing staff acc
 - **Build Command:** `npm ci && npm run build`
 - **Publish Directory:** `dist`
 - **Build-Time Environment Variables** *(public — NEVER put secrets here)*:
-  - `CAREGRID_HOSTED=true` for the build process
+  - `CAREGRID_HOSTED=true` for the production build process. Use a compatible Node 22 release.
+  - `VITE_HOSTED_PORTFOLIO=true` for the interactive build. Match the backend setting and rebuild when changing it. [Vite exposes these values in browser code](https://vite.dev/guide/env-and-mode).
   - `VITE_ENABLE_STAFF_INVITATIONS=false`. Leave every local practice flag unset.
   - `VITE_API_BASE_URL=https://<your-render-api>.onrender.com`
   - `VITE_IDLE_TIMEOUT_MS=300000`
@@ -117,13 +113,10 @@ Existing `PublicUserProfile` accounts are never promoted, and existing staff acc
 
 ## 6. Backups & Rollback Procedure
 
-- **Neon Free Recovery Limits:**
-  - **6-hour Point-in-Time Restore (PITR)** window (up to 1 GB change history).
-  - **1 manual snapshot** (scheduled automated backups require a paid Neon plan).
+- Confirm the recovery window, snapshot allowance and restore method for the actual plan before enabling writes. [Neon plans](https://neon.com/docs/introduction/plans)
 - **Before any schema change:**
   1. Take your manual snapshot in Neon (or run `pg_dump` locally over TLS to an encrypted folder **outside** Git — never commit `.sql` dumps).
   2. Keep all Django migrations **additive** so rolling back app code never breaks older columns.
-- **Rollback — Backend (Render Web Service):** Open Render Dashboard → **Deploys** → click **Rollback** on the previous working deploy.
-- **Rollback — Frontend (Render Static Site):** Run `git revert <bad-commit>` and push to trigger an automatic clean rebuild (or redeploy a prior working commit).
+- **Rollback** — Restrict traffic first. Restore the last compatible backend and frontend releases together with their matching settings. For an emergency trip shutdown, disable `CAREGRID_HOSTED_PORTFOLIO` on the API and restart it, then rebuild the frontend with `VITE_HOSTED_PORTFOLIO` unset. Do not treat this switch as a full shutdown of account, bed or queue access. If there is no known good release, keep services private. Verify permissions and health before reopening.
 - **Restore rehearsal** — Restore a backup into a separate branch, verify fictional row counts, permissions and pending migrations. Record the last recoverable time and recovery duration. A code rollback alone cannot recover lost data.
-- **Hosted smoke test before sharing** — Check HTTPS, health and public cities. Confirm the Django admin and preview sign-in routes are absent. Refresh deep links for login, hospitals and dashboard. In separate sessions check a public signup, scoped staff and hospital-admin credentials, a bed verification and one fictional receipt. Check private responses for no-store. Verify that hosted logs omit credentials, request bodies, codes and location. Stop traffic on any role mismatch or data leak and return both services to their last compatible versions.
+- **Hosted smoke test before sharing** — Check HTTPS, health, browser origins and deep links to login, hospitals, home and dashboard. Confirm the Django admin and Mac sign-in shortcut are absent. Repeat the [complete role walkthrough](HOSTED_PORTFOLIO.md) with isolated sessions on the actual host. Check private responses for no-store. Verify that logs omit credentials, request bodies, codes and location. Stop traffic on any role mismatch or data leak.

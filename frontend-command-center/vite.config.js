@@ -2,8 +2,12 @@ import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv } from 'vite'
 
 export default defineConfig(({ command, mode }) => {
-  if (command === 'build' && (process.env.RENDER === 'true' || process.env.CAREGRID_HOSTED === 'true')) {
-    const env = loadEnv(mode, process.cwd(), 'VITE_')
+  const env = loadEnv(mode, process.cwd(), 'VITE_')
+  const hosted = process.env.RENDER === 'true' || process.env.CAREGRID_HOSTED === 'true'
+  if (env.VITE_HOSTED_PORTFOLIO === 'true' && (!hosted || command !== 'build' || mode !== 'production')) {
+    throw new Error('The hosted portfolio requires a hosted production build.')
+  }
+  if (command === 'build' && hosted) {
     const api = URL.parse(env.VITE_API_BASE_URL)
     if (!api || api.protocol !== 'https:' || api.origin !== env.VITE_API_BASE_URL.replace(/\/+$/, '') ||
         ['localhost', '127.0.0.1', '[::1]'].includes(api.hostname)) {

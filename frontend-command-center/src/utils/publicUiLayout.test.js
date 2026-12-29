@@ -44,7 +44,7 @@ describe('public UI simplification layout invariants', () => {
     assert.ok(page.includes('aria-expanded={isSimulationOpen}'))
     assert.ok(page.includes('aria-controls="simulated-availability-panel"'))
     assert.ok(page.includes("new URLSearchParams(search).get('view') === 'simulation'"))
-    assert.ok(page.includes('showAmbulance={isSimulationOpen}'))
+    assert.ok(page.includes('showAmbulance={isSimulationOpen && !hostedHome}'))
     assert.ok(
       page.indexOf('id="simulated-availability-toggle"') <
         page.indexOf('</section>'),
@@ -55,9 +55,9 @@ describe('public UI simplification layout invariants', () => {
         page.indexOf('<HospitalDirectory'),
       'Render expanded simulated availability directly below the search card above the directory'
     )
-    assert.ok(page.indexOf('<CityHospitalBrowser') > page.indexOf('{isTrackerOpen && ('))
+    assert.ok(page.indexOf('<AvailabilityBrowser') > page.indexOf('{isTrackerOpen && ('))
     assert.ok(page.includes('formatDirectoryCountLabel({'))
-    assert.ok(page.includes('onExploreSimulation={handleExploreSimulationFromEmpty}'))
+    assert.ok(page.includes('onExploreSimulation={hostedPortfolio ? null : handleExploreSimulationFromEmpty}'))
     assert.ok(page.includes('onClearSearch={handleClearSearchOnly}'))
 
     const css = read('../index.css')
@@ -175,7 +175,7 @@ describe('public UI simplification layout invariants', () => {
   it('shows clear simulation notice before hospital counts, hides raw phone-like strings, and avoids a dead location toggle', () => {
     const page = read('../pages/HospitalsPage.jsx')
     const notice = page.indexOf('Fictional simulation ·')
-    assert.ok(notice >= 0 && notice < page.indexOf('<CityHospitalBrowser'))
+    assert.ok(notice >= 0 && notice < page.indexOf('<AvailabilityBrowser'))
 
     const browser = read('../components/CityHospitalBrowser.jsx')
     assert.ok(browser.includes('Contact unavailable'))

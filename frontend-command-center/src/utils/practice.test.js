@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { directory, findHospitals } from './hospitalDirectory.js'
 import { practiceSites } from './practiceSites.js'
-import { practiceAccount, getPracticeRows, localPractice, practiceNumber, practiceTripsEnabled, quickPractice } from './practice.js'
+import { canRequestHostedTrip, hostedPortfolio, practiceAccount, getPracticeRows, localPractice, practiceNumber, practiceTripsEnabled, quickPractice } from './practice.js'
 import { changePracticeTrip, fetchPracticeTrips, loginPracticeAccount, loginStaff } from '../services/api.js'
 
 test('practice numbers are masked and distinct for every listed hospital', () => {
@@ -14,8 +14,19 @@ test('practice numbers are masked and distinct for every listed hospital', () =>
 
 test('the private preview requires explicit development settings', () => {
   assert.equal(localPractice, false)
+  assert.equal(hostedPortfolio, false)
   assert.equal(practiceTripsEnabled, false)
   assert.equal(quickPractice, false)
+})
+
+test('only fresh, configured fictional sites can start a hosted practice trip', () => {
+  const site = { id: 'sample-hosp-001', practiceDesks: 1, publicStatusPaused: false }
+  assert.equal(canRequestHostedTrip(site, false), true)
+  assert.equal(canRequestHostedTrip(site, true), false)
+  assert.equal(canRequestHostedTrip({ ...site, publicStatusPaused: true }, false), false)
+  assert.equal(canRequestHostedTrip({ ...site, id: 'csn01' }, false), false)
+  assert.equal(canRequestHostedTrip({ id: site.id }, false), false)
+  assert.equal(canRequestHostedTrip(null, false), false)
 })
 
 test('a normal build cannot submit a shortcut login', async t => {

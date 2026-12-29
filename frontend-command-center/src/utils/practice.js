@@ -8,8 +8,16 @@ export const localPractice = import.meta.env && import.meta.env.DEV
   ? import.meta.env.VITE_LOCAL_PRACTICE === 'true' && window.location.hostname === '127.0.0.1'
   : false
 
-export const practiceTripsEnabled = localPractice && import.meta.env?.VITE_PRACTICE_TRIPS === 'true'
+export const hostedPortfolio = import.meta.env && import.meta.env.PROD
+  ? import.meta.env.VITE_HOSTED_PORTFOLIO === 'true'
+  : false
+export const practiceTripsEnabled = hostedPortfolio || (localPractice && import.meta.env?.VITE_PRACTICE_TRIPS === 'true')
 export const quickPractice = localPractice && import.meta.env?.VITE_QUICK_PRACTICE === 'true'
+
+export function canRequestHostedTrip(site, stale) {
+  return !stale && site?.publicStatusPaused === false && typeof site.id === 'string' && site.id.startsWith('sample-') &&
+    Number.isInteger(site.practiceDesks) && site.practiceDesks > 0
+}
 
 export const practiceCities = directory.map(group => ({
   ...group, name: group.backendName, shortId: practiceSites.find(s => s.cityId === group.cityId)?.id.slice(0, 3),

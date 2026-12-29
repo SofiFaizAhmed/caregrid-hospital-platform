@@ -160,6 +160,9 @@ _render_hostname = (os.environ.get('RENDER_EXTERNAL_HOSTNAME') or '').strip()
 HOSTED = bool(_render_hostname) or parse_bool_env(os.environ, 'RENDER') or parse_bool_env(
     os.environ, 'CAREGRID_HOSTED'
 )
+HOSTED_PORTFOLIO = parse_bool_env(os.environ, 'CAREGRID_HOSTED_PORTFOLIO')
+if HOSTED_PORTFOLIO and not HOSTED:
+    raise ImproperlyConfigured('The online portfolio requires hosted security settings.')
 ALLOWED_HOSTS = [
     host.strip()
     for host in os.environ.get('DJANGO_ALLOWED_HOSTS', '' if HOSTED else 'localhost,127.0.0.1').split(',')
@@ -230,6 +233,7 @@ REST_FRAMEWORK = {
         'public_signup': os.environ.get('THROTTLE_RATE_PUBLIC_SIGNUP', '10/hour'),
         'auth_login': os.environ.get('THROTTLE_RATE_AUTH_LOGIN', '10/min'),
         'auth_refresh': os.environ.get('THROTTLE_RATE_AUTH_REFRESH', '30/min'),
+        'portfolio_trip_write': '20/min',
         'invite_verify_email': os.environ.get('THROTTLE_RATE_INVITE_VERIFY', '10/hour'),
         'invite_redeem': os.environ.get('THROTTLE_RATE_INVITE_REDEEM', '10/hour'),
     },

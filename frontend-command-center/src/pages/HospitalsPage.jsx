@@ -1,10 +1,10 @@
 import PracticeDirectory from '../components/PracticeDirectory.jsx'
-import { localPractice } from '../utils/practice.js'
+import { hostedPortfolio, localPractice } from '../utils/practice.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import CareGridHeader from '../components/CareGridHeader.jsx'
-import CityHospitalBrowser from '../components/CityHospitalBrowser.jsx'
+import CityHospitalBrowser, { HostedCityBrowser } from '../components/CityHospitalBrowser.jsx'
 import HospitalDirectory from '../components/HospitalDirectory.jsx'
 import OpdTokenTracker from '../components/OpdTokenTracker.jsx'
 import { normalizeCityName } from '../utils/cityHospitalFeed.js'
@@ -56,7 +56,10 @@ function HospitalsPage({ signedIn = false }) {
   )
 
   const [, setFilterRevision] = useState(0)
-  const isSimulationOpen = !localPractice && new URLSearchParams(search).get('view') === 'simulation'
+  const hostedHome = hostedPortfolio && signedIn
+  const AvailabilityBrowser = hostedHome ? HostedCityBrowser : CityHospitalBrowser
+  const isSimulationOpen = hostedPortfolio ? hostedHome :
+    !localPractice && new URLSearchParams(search).get('view') === 'simulation'
   const isTrackerOpen = isOpdTrackerHash(hash)
   const focusCitySelector = hash === '#city-selector'
 
@@ -238,14 +241,14 @@ function HospitalsPage({ signedIn = false }) {
       <CareGridHeader
         showGuestAuthLinks={!signedIn}
         showTrackOpd
-        showAmbulance={isSimulationOpen}
+        showAmbulance={isSimulationOpen && !hostedHome}
         onTrackOpdClick={handleOpenTracker}
       />
 
       <main className="container caregrid-public-container px-3 py-3 py-md-4 flex-grow-1">
         <div className="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
           <h1 className="h4 fw-bold caregrid-navy mb-0 caregrid-page-title">
-            Find a hospital
+            {hostedHome ? 'Practice hospitals' : 'Find a hospital'}
           </h1>
           {signedIn && (
             <span className="small text-secondary text-break">
@@ -271,7 +274,7 @@ function HospitalsPage({ signedIn = false }) {
                 value={selectValue}
                 onChange={(event) => handleSharedCityChange(event.target.value)}
               >
-                <option value="">All cities</option>
+                <option value="">{hostedHome ? 'Choose a city' : 'All cities'}</option>
                 {!selectedCityId && selectedCity && (
                   <option value={selectedCity} disabled>
                     {isAmbiguous
@@ -281,12 +284,12 @@ function HospitalsPage({ signedIn = false }) {
                 )}
                 {directory.map((group) => (
                   <option key={group.cityId} value={group.cityId}>
-                    {localPractice && group.cityId === 'chhatrapati-sambhajinagar-mh'
+                    {(localPractice || hostedHome) && group.cityId === 'chhatrapati-sambhajinagar-mh'
                       ? 'Aurangabad, Maharashtra' : `${group.city}, ${group.state}`}
                   </option>
                 ))}
               </select>
-              {!localPractice && selectedCityDisplayLabel.length > 28 && (
+              {!localPractice && !hostedHome && selectedCityDisplayLabel.length > 28 && (
                 <p
                   className="small text-secondary mb-0 mt-1 caregrid-hospital-name d-xl-none"
                   aria-hidden="true"
@@ -317,7 +320,7 @@ function HospitalsPage({ signedIn = false }) {
           <div className="d-flex flex-wrap gap-2 align-items-center justify-content-between mt-2 pt-2 border-top">
             <div className="d-flex flex-wrap align-items-center gap-2 caregrid-flex-text">
               <span className="small fw-semibold caregrid-navy" role="status">
-                {directoryCountLabel}
+                {hostedHome ? 'Fictional hospitals only' : directoryCountLabel}
               </span>
               {(searchQuery || selectedCity) && (
                 <button
@@ -330,7 +333,12 @@ function HospitalsPage({ signedIn = false }) {
               )}
             </div>
 
-            {!localPractice && <button
+            {hostedPortfolio && (hostedHome || user?.role === 'PUBLIC_USER') && (
+              <Link className="btn btn-sm btn-outline-secondary" to={hostedHome ? '/hospitals' : '/home'}>
+                {hostedHome ? 'Public directory' : 'Back to practice hospitals'}
+              </Link>
+            )}
+            {!localPractice && !hostedPortfolio && <button
               id="simulated-availability-toggle"
               type="button"
               className="btn btn-sm caregrid-sim-toggle-btn fw-semibold flex-shrink-0"
@@ -368,9 +376,11 @@ function HospitalsPage({ signedIn = false }) {
             aria-label="Simulated hospital availability"
           >
             <p className="alert alert-warning small py-2 px-3 mb-3" role="note">
-              <strong>Fictional simulation ·</strong> Simulated bed counts, OPD waits, and ambulance actions — not real hospital capacity.
+              {hostedHome ? 'Sample beds, OPD waits and vehicles. No real calls or dispatch.' : (
+                <><strong>Fictional simulation ·</strong> Simulated bed counts, OPD waits, and ambulance actions — not real hospital capacity.</>
+              )}
             </p>
-            <CityHospitalBrowser
+            <AvailabilityBrowser
               key={`sim-${sessionId}`}
               initialCity={savedCity}
               selectedCity={selectedCity}
@@ -388,7 +398,7 @@ function HospitalsPage({ signedIn = false }) {
           <PracticeDirectory key={`practice-${sessionId}`} groups={directoryGroups}
             cityId={selectedCityId} selectedCity={selectedCity} onCity={handleSharedCityChange}
             clear={handleClearSharedFilters} signedIn={signedIn} />
-        ) : (
+        ) : !hostedHome && (
           <HospitalDirectory
             key={`dir-${sessionId}`}
             savedCity={savedCity}
@@ -401,7 +411,7 @@ function HospitalsPage({ signedIn = false }) {
             onFocusCity={focusCityControl}
             onFocusSearch={focusSearchControl}
             isSimulationOpen={isSimulationOpen}
-            onExploreSimulation={handleExploreSimulationFromEmpty}
+            onExploreSimulation={hostedPortfolio ? null : handleExploreSimulationFromEmpty}
             hideSearchControls
           />
         )}

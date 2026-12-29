@@ -46,6 +46,7 @@ from .models import (
     StaffProfile,
     Ward,
 )
+from .portfolio import active_sites, practice_enabled, site_allowed
 from .permissions import (
     can_allocate_beds,
     BED_MANAGEMENT_ROLES,
@@ -354,6 +355,11 @@ def resolve_user_access_profile(user) -> ResolvedAccessProfile:
         )
 
     if staff_profile is not None:
+        if settings.HOSTED and staff_profile.role == StaffProfile.Role.CITY_AUTHORITY:
+            if not staff_profile.managed_city_id or staff_profile.hospital_id:
+                raise AccessProfileError('A city assignment is required.', reason_code='INVALID_STAFF_PROFILE')
+        if settings.HOSTED_PORTFOLIO and staff_profile.hospital_id and not site_allowed(staff_profile.hospital):
+            raise AccessProfileError('Invalid practice assignment.', reason_code='INVALID_STAFF_PROFILE')
         if (
             staff_profile.role != StaffProfile.Role.CITY_AUTHORITY
             and staff_profile.hospital_id is None
@@ -691,7 +697,7 @@ def _validate_coordinate_input(value, *, name, min_value, max_value):
 def get_public_cities_payload() -> dict:
     """Return deduplicated active cities with backward-compatible names and cityOptions."""
     rows = (
-        Hospital.objects.filter(is_active=True)
+        active_sites()
         .values_list('city_id', 'city')
         .distinct()
     )
@@ -740,7 +746,7 @@ def get_public_cities() -> list[str]:
 def get_city_availability_payload(city=None, city_id=None) -> dict:
     """Fetch active hospitals with ICU/HDU/General bed totals in a single SQL query."""
     resolution = resolve_city_query(raw_city=city, raw_city_id=city_id)
-    hospital_qs = Hospital.objects.filter(is_active=True)
+    hospital_qs = active_sites()
 
     if resolution.kind != 'empty':
         # Normalize whitespace + punctuation spacing inside PostgreSQL in 1 SQL query.
@@ -922,9 +928,8 @@ def get_city_availability_payload(city=None, city_id=None) -> dict:
         format_utc_iso(max(reporting_timestamps)) if reporting_timestamps else None
     )
 
-    # Only the isolated launcher enables practice desks. Keep the default public API unchanged.
-    if getattr(settings, 'LOCAL_PORTFOLIO', False):
-        desks = dict(Hospital.objects.filter(is_active=True, practice_opd_desks__gt=0)
+    if practice_enabled():
+        desks = dict(active_sites().filter(practice_opd_desks__gt=0)
                      .values_list('code', 'practice_opd_desks'))
         waiting = dict(OpdToken.objects.filter(
             queue__is_active=True, status=OpdToken.Status.WAITING, service_date=timezone.localdate(),

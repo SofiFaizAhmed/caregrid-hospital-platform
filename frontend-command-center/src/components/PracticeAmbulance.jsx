@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { usePracticeTrips } from '../hooks/usePracticeTrips.js'
+import AmbulanceDemoModal from './AmbulanceDemoModal.jsx'
+import { practiceTripsEnabled } from '../utils/practice.js'
 
 const states = {
   REQUESTED: 'Waiting for staff',
@@ -24,7 +26,7 @@ export function PracticeRequest({ feed, code, onSent }) {
   return <div className="border-top pt-3 mt-3">
     {active(trip) ? <p className="small mb-0">You have a practice request at {trip.hospitalName}.</p> :
       <>
-        <p className="small mb-2">Try a handoff to the local staff dashboard. This uses sample vehicles only.</p>
+        <p className="small mb-2">Send a request to the practice staff dashboard. Only sample vehicles are used.</p>
         <button type="button" className="btn btn-primary rounded-3" disabled={feed.disabled}
           onClick={async () => {
             if (await feed.submit('request', { hospitalCode: code })) onSent()
@@ -32,6 +34,20 @@ export function PracticeRequest({ feed, code, onSent }) {
       </>}
     <Feedback feed={feed} />
   </div>
+}
+
+export function RequestButton({ site, feed }) {
+  const [opened, setOpened] = useState(false)
+  return <>
+    <button type="button" className="btn btn-outline-primary btn-sm mt-2 caregrid-action-btn"
+      aria-haspopup="dialog" onClick={() => setOpened(true)}>Preview ambulance</button>
+    {opened && <AmbulanceDemoModal destination={site.name} onClose={() => setOpened(false)}>
+      <PracticeRequest feed={feed} code={site.id} onSent={() => {
+        setOpened(false)
+        requestAnimationFrame(() => document.getElementById('practice-trip')?.focus())
+      }} />
+    </AmbulanceDemoModal>}
+  </>
 }
 
 export function TripTracker({ feed }) {
@@ -59,7 +75,11 @@ const staffActions = {
   EN_ROUTE: ['complete', 'Complete trip'],
 }
 
-export default function PracticeAmbulance({ code, manager = false }) {
+export default function PracticeAmbulance(props) {
+  return practiceTripsEnabled ? <Fleet {...props} /> : null
+}
+
+function Fleet({ code, manager = false }) {
   const feed = usePracticeTrips(code)
   const { data, disabled, submit } = feed
   const [draft, setDraft] = useState(null)

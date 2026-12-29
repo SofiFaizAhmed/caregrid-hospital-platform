@@ -1,6 +1,6 @@
 # CareGrid portfolio release review
 
-**Use the local preview for the walkthrough. Hold public release.** The ambulance workflow is in local commit `0799df5`. This review covers the follow-up working tree too. No push, hosted connection, real call or deployment was part of this review. All operational data was fictional.
+**Hold public release.** The review below records the Mac preview at `e78734b` including the ambulance workflow in `0799df5`. The [hosted portfolio rehearsal](HOSTED_PORTFOLIO.md) covers the subsequent local changes and remaining deployment checks. No push, hosted connection, real call or deployment was part of this review. All operational data was fictional.
 
 ## What changed for visitors, staff and administrators
 
@@ -64,7 +64,7 @@ The current-file scan checks selected patterns and filenames. The local history 
 ## Before public sharing
 
 1. Confirm replacement or retirement everywhere the former password was used. Provision unique, private, least-privileged accounts and independent hosted database and signing credentials. Keep invitations and email off. Existing accounts keep their old passwords when re-seeded. See `core/tests.py:193,215`.
-2. Leave the older unassigned city observer locked. It has cross-hospital read scope by design in `core/permissions.py:101-102` and `core/tests.py:825`. A city capacity manager requires a managed city in `core/views.py:1112`. Test assigned scope before issuing access. Decide whether to remove the legacy observer policy before wider onboarding.
-3. Decide how to present the local-only ambulance workflow online. A private recorded walkthrough can show it while the hosted app uses separate directory and simulated views. An interactive hosted version needs isolated fictional data and scoped accounts. Never publish the launcher.
+2. Keep the original unassigned observer locked. The hosted follow-up requires a city assignment. Use its dedicated seed and verify city scope before issuing access.
+3. Use the hosted portfolio settings only with a dedicated fictional database, scoped logins and a retention plan. Never publish the Mac launcher.
 4. Follow the [hosting runbook](DEPLOYMENT_FREE_TIER.md). Confirm directory reuse terms and attribution. Check current dependency advisories, HTTPS and database certificate verification, proxy identity, persistent abuse controls, redaction, backups, a timed restore, rollback and a hosted smoke test. All remain unverified on a real host.
 5. Review the [Django deployment checklist](https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/) and [DRF throttle limitations](https://www.django-rest-framework.org/api-guide/throttling/). Test the intended release commit again after approval. No public or clinical readiness claim follows from local tests.

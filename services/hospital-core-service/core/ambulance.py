@@ -1,15 +1,17 @@
-"""Local portfolio exercise. No transport, geolocation or notification integrations."""
+"""Fictional portfolio exercise. No transport, geolocation or notification integrations."""
 from uuid import UUID
 
 from django.conf import settings
 from django.db import transaction
 from django.utils.cache import add_never_cache_headers
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 
-from .models import AuditEvent, Hospital, PracticeTrip, PublicUserProfile, StaffProfile
+from .models import AuditEvent, PracticeTrip, PublicUserProfile, StaffProfile
+from .portfolio import active_sites, practice_enabled
 from .services import AccessProfileError, record_audit_event, resolve_user_access_profile
 
 State = PracticeTrip.State
@@ -31,7 +33,8 @@ def _trip_data(trip):
 
 
 def _visitor_status(profile):
-    trip = PracticeTrip.objects.filter(visitor=profile).select_related('hospital').order_by('-created_at').first()
+    trip = (PracticeTrip.objects.filter(visitor=profile, hospital__in=active_sites())
+            .select_related('hospital').order_by('-created_at').first())
     if not trip:
         return Response({'trip': None})
     return Response({'trip': {
@@ -122,10 +125,20 @@ def _change_trip(access, hospital, body):
     return _visitor_status(visitor) if visitor else _dashboard(hospital, False)
 
 
+class TripWriteThrottle(UserRateThrottle):
+    scope = 'portfolio_trip_write'
+
+    def allow_request(self, request, view):
+        if request.method != 'POST' or not settings.HOSTED_PORTFOLIO:
+            return True
+        return super().allow_request(request, view)
+
+
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated])
+@throttle_classes([TripWriteThrottle])
 def practice_ambulance(request):
-    if not getattr(settings, 'LOCAL_PORTFOLIO', False):
+    if not practice_enabled():
         raise NotFound()
     try:
         access = resolve_user_access_profile(request.user)
@@ -144,7 +157,7 @@ def _handle(request, access):
 
     profile = access.staff_profile
     manager = access.role == StaffProfile.Role.CITY_AUTHORITY
-    sites = Hospital.objects.filter(is_active=True, practice_vehicles__isnull=False)
+    sites = active_sites().filter(practice_vehicles__isnull=False)
     if manager:
         if not profile.managed_city_id or access.hospital:
             raise PermissionDenied()

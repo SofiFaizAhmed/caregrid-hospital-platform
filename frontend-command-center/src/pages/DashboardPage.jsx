@@ -1,7 +1,7 @@
 import { usePracticeFeed } from '../hooks/usePracticeFeed.js'
 import { fetchPracticeCapacity } from '../services/api.js'
 import CityCapacity from '../components/CityCapacity.jsx'
-import { localPractice, practiceTripsEnabled } from '../utils/practice.js'
+import { hostedPortfolio, localPractice } from '../utils/practice.js'
 import PracticeAmbulance from '../components/PracticeAmbulance.jsx'
 import { practiceSites } from '../utils/practiceSites.js'
 import { useEffect, useState } from 'react'
@@ -42,8 +42,11 @@ function StaffPracticeStatus({ code }) {
   const site = data?.find(item => item.id === code)
   if (error) return <p role="alert">Unable to refresh sample desk counts.</p>
   if (!site) return null
-  return <p className="text-secondary">{site.publicStatusPaused ? 'Public updates paused' :
-    `OPD desks · ${site.practiceDesks} · Sample wait ${site.avgOpdWaitMins} min`}</p>
+  return <>
+    {hostedPortfolio && <h1 className="h4 fw-bold mb-3">{site.name}</h1>}
+    <p className="text-secondary">{site.publicStatusPaused ? 'Public updates paused' :
+      `OPD desks · ${site.practiceDesks} · Sample wait ${site.avgOpdWaitMins} min`}</p>
+  </>
 }
 
 function DashboardPage() {
@@ -236,8 +239,8 @@ function DashboardPage() {
         {localPractice && hospitalCode && <h1 className="h4 fw-bold mb-3">
           {practiceSites.find(site => site.id === hospitalCode)?.name}
         </h1>}
-        {localPractice && hospitalCode && <StaffPracticeStatus key={sessionId} code={hospitalCode} />}
-        {practiceTripsEnabled && hospitalCode &&
+        {(localPractice || hostedPortfolio) && hospitalCode && <StaffPracticeStatus key={sessionId} code={hospitalCode} />}
+        {hospitalCode && ['TRIAGE_NURSE', 'DOCTOR'].includes(user.role) &&
           <PracticeAmbulance key={sessionId + '-' + hospitalCode} code={hospitalCode} />}
         {isIdleWarning && (
           <div

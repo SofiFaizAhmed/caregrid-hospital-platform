@@ -1,6 +1,7 @@
 from rest_framework.permissions import BasePermission
 
 from .models import AuditEvent, Hospital, StaffProfile
+from .portfolio import site_allowed
 
 BED_MANAGEMENT_ROLES = frozenset({
     StaffProfile.Role.TRIAGE_NURSE,
@@ -122,7 +123,7 @@ class HasHospitalScope(BasePermission):
 
 
 def can_allocate_beds(profile, hospital):
-    if not profile or not hospital or not hospital.is_active:
+    if not profile or not hospital or not site_allowed(hospital):
         return False
     if profile.role == StaffProfile.Role.HOSPITAL_ADMIN:
         return profile.hospital_id == hospital.pk

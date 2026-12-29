@@ -6,7 +6,6 @@ import { usePracticeFeed } from '../hooks/usePracticeFeed.js'
 import { getBackendCityName } from '../utils/hospitalDirectory.js'
 import AddBedsPanel from './AddBedsPanel.jsx'
 import PracticeAmbulance from './PracticeAmbulance.jsx'
-import { practiceTripsEnabled } from '../utils/practice.js'
 
 function PracticeDesks({ hospital, refresh, disabled }) {
   const store = useStore()
@@ -97,7 +96,7 @@ export default function CityCapacity({ cityId }) {
             </table>
             {hospital.practiceDesks && <PracticeDesks key={hospital.code} hospital={hospital}
               disabled={error} refresh={refresh} />}
-            {practiceTripsEnabled && <PracticeAmbulance key={'fleet-' + hospital.code} code={hospital.code} manager />}
+            <PracticeAmbulance key={'fleet-' + hospital.code} code={hospital.code} manager />
           </>}
         </div>
         <div className="col-12 col-lg-8">
