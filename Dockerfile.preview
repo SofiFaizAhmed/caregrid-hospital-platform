@@ -25,4 +25,4 @@ COPY services/hospital-core-service/core core
 COPY services/hospital-core-service/manage.py .
 COPY --from=ui /ui/dist /app/dist
 USER caregrid
-CMD ["sh", "-c", "python manage.py initialize_rehearsal && exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers 1 --threads 4 --timeout 60 --preload"]
+CMD ["sh", "-c", "python manage.py initialize_rehearsal && exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers 1 --threads 4 --timeout 60 --no-control-socket --preload"]
