@@ -17,6 +17,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHON_DOTENV_DISABLED=1 \
     DJANGO_SETTINGS_MODULE=config.preview_settings
 COPY services/hospital-core-service/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd --system --no-create-home caregrid
+# Psycopg's bundled OpenSSL looks outside Debian's trust store for sslrootcert=system.
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+RUN test -s "$SSL_CERT_FILE"
 COPY services/hospital-core-service/config config
 COPY services/hospital-core-service/core core
 COPY services/hospital-core-service/manage.py .
