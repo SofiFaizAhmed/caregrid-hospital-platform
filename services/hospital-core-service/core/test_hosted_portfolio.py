@@ -37,20 +37,20 @@ class HostedPortfolioTests(TestCase):
         return self.client_for(username)
 
     def test_setup_is_empty_locked_and_non_destructive(self):
-        self.assertEqual(Hospital.objects.count(), 15)
+        self.assertEqual(Hospital.objects.count(), 40)
         self.assertEqual(StaffProfile.objects.filter(role='CITY_AUTHORITY').count(), 6)
-        self.assertEqual(self.users.count(), 36)
+        self.assertEqual(self.users.count(), 86)
         self.assertTrue(all(not user.has_usable_password() for user in self.users.all()))
         self.assertFalse(OpdToken.objects.exists())
         self.assertFalse(PracticeTrip.objects.exists())
-        self.assertEqual(OpdQueue.objects.count(), 15)
+        self.assertEqual(OpdQueue.objects.count(), 40)
         for site in Hospital.objects.all():
             self.assertEqual(site.emergency_phone, '')
             self.assertEqual(StaffProfile.objects.filter(hospital=site).count(), 2)
             self.assertEqual(StaffProfile.objects.filter(managed_city_id=site.city_id).count(), 1)
         with self.assertRaises(CommandError):
             call_command('seed_hosted_portfolio')
-        self.assertEqual(self.users.count(), 36)
+        self.assertEqual(self.users.count(), 86)
 
     def test_authenticated_handoff_and_scoped_capacity(self):
         admin = self.client_for('admin_chhatrapati-sambhajinagar-mh')
@@ -63,6 +63,9 @@ class HostedPortfolioTests(TestCase):
             **reads, 'desks': 2, 'previous': 1,
         }, format='json').status_code, 200)
         data = self.api.get(reverse('city-availability')).json()['hospitals']
+        self.assertEqual(len(data), 40)
+        city = admin.get(reverse('city-capacity')).json()['hospitals']
+        self.assertEqual({h['code'] for h in city}, {f'sample-hosp-csn-{n:03}' for n in range(1, 9)})
         site = next(item for item in data if item['id'] == self.code)
         self.assertEqual((site['practiceDesks'], site['avgOpdWaitMins']), (2, 10))
         self.assertEqual(admin.post(self.url, {

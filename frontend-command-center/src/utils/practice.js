@@ -23,13 +23,32 @@ export const practiceCities = directory.map(group => ({
   ...group, name: group.backendName, shortId: practiceSites.find(s => s.cityId === group.cityId)?.id.slice(0, 3),
 }))
 
-export function getPracticeRows(groups, coordinates, hospitals) {
+// A stable practice ID ties each directory label to one fictional record.
+// Delhi's original records use the unprefixed sample-hosp-NNN convention.
+function hostedCode(id) {
+  const prefix = id.slice(0, 3)
+  return 'sample-hosp-' + (prefix === 'del' ? '' : prefix + '-') + id.slice(3).padStart(3, '0')
+}
+
+const hostedLabels = new Map(practiceSites.map(site => {
+  const city = directory.find(group => group.cityId === site.cityId)
+  const entry = city?.hospitals.find(([name]) => name === site.name)
+  return [hostedCode(site.id), entry && { name: entry[0], area: entry[1], cityId: site.cityId }]
+}))
+
+export function hostedListing(code, cityId, hosted = hostedPortfolio) {
+  const label = hosted && hostedLabels.get(code)
+  return label && (!cityId || label.cityId === cityId) ? label : null
+}
+
+export function getPracticeRows(groups, coordinates, hospitals, hosted = hostedPortfolio) {
   const byCode = new Map(hospitals.map(item => [item.id, item]))
   return groups.flatMap(group => group.hospitals.map(([name, area]) => {
     const site = practiceSites.find(s => s.cityId === group.cityId && s.name === name)
-    const data = site && byCode.get(site.id)
+    const data = site && byCode.get(hosted ? hostedCode(site.id) : site.id)
+    const label = hosted ? hostedListing(data?.id, group.cityId, hosted) : data
     const distance = coordinates && site ? calculateHaversineKm(coordinates, site) : null
-    return { name, area, group, site, distance, data: data?.name === name ? data : null }
+    return { name, area, group, site, distance, data: label?.name === name ? data : null }
   })).sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity))
 }
 

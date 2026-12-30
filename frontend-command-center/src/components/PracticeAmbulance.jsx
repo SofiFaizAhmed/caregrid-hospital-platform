@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { usePracticeTrips } from '../hooks/usePracticeTrips.js'
-import AmbulanceDemoModal from './AmbulanceDemoModal.jsx'
-import { practiceTripsEnabled } from '../utils/practice.js'
+import { hostedListing, practiceTripsEnabled } from '../utils/practice.js'
 
 const states = {
   REQUESTED: 'Waiting for staff',
@@ -24,7 +23,7 @@ function Feedback({ feed }) {
 export function PracticeRequest({ feed, code, onSent }) {
   const trip = feed.data?.trip
   return <div className="border-top pt-3 mt-3">
-    {active(trip) ? <p className="small mb-0">You have a practice request at {trip.hospitalName}.</p> :
+    {active(trip) ? <p className="small mb-0">You have a practice request at {hostedListing(trip.hospitalCode)?.name ?? trip.hospitalName}.</p> :
       <>
         <p className="small mb-2">Send a request to the practice staff dashboard. Only sample vehicles are used.</p>
         <button type="button" className="btn btn-primary rounded-3" disabled={feed.disabled}
@@ -36,26 +35,12 @@ export function PracticeRequest({ feed, code, onSent }) {
   </div>
 }
 
-export function RequestButton({ site, feed }) {
-  const [opened, setOpened] = useState(false)
-  return <>
-    <button type="button" className="btn btn-outline-primary btn-sm mt-2 caregrid-action-btn"
-      aria-haspopup="dialog" onClick={() => setOpened(true)}>Preview ambulance</button>
-    {opened && <AmbulanceDemoModal destination={site.name} onClose={() => setOpened(false)}>
-      <PracticeRequest feed={feed} code={site.id} onSent={() => {
-        setOpened(false)
-        requestAnimationFrame(() => document.getElementById('practice-trip')?.focus())
-      }} />
-    </AmbulanceDemoModal>}
-  </>
-}
-
 export function TripTracker({ feed }) {
   const trip = feed.data?.trip
   return <div id="practice-trip" tabIndex="-1" aria-live="polite">
     {trip && <section className="bg-white border rounded-3 my-3 p-3" aria-label="Your practice trip">
       <div className="small text-secondary mb-1">Practice ambulance · No real vehicle will arrive</div>
-      <h2>{trip.hospitalName}</h2>
+      <h2>{hostedListing(trip.hospitalCode)?.name ?? trip.hospitalName}</h2>
       <div className="d-flex flex-wrap align-items-center gap-2 mt-2">
         <strong className="caregrid-navy">{states[trip.state]}{trip.unit && ' · Unit ' + trip.unit}</strong>
         {trip.state === 'REQUESTED' &&

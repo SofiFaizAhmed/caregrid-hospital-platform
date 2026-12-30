@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { directory, findHospitals } from './hospitalDirectory.js'
 import { practiceSites } from './practiceSites.js'
-import { canRequestHostedTrip, hostedPortfolio, practiceAccount, getPracticeRows, localPractice, practiceNumber, practiceTripsEnabled, quickPractice } from './practice.js'
+import { canRequestHostedTrip, hostedListing, hostedPortfolio, practiceAccount, getPracticeRows, localPractice, practiceNumber, practiceTripsEnabled, quickPractice } from './practice.js'
 import { changePracticeTrip, fetchPracticeTrips, loginPracticeAccount, loginStaff } from '../services/api.js'
 
 test('practice numbers are masked and distinct for every listed hospital', () => {
@@ -109,4 +109,29 @@ test('sorting uses mapped distances and only joins matching IDs and names', () =
   const filtered = getPracticeRows(findHospitals(groups[0].cityId, 'CIDCO'), null, [sample])
   assert.equal(filtered.length, 1)
   assert.equal(filtered[0].data, sample)
+})
+
+test('both hosted pages match all six city catalogues to stable practice records', () => {
+  const records = [['blr-', 7], ['csn-', 8], ['jmu-', 5], ['mum-', 6], ['', 7], ['sgr-', 7]]
+    .flatMap(([city, size]) => Array.from({ length: size }, (_, i) => ({
+      id: 'sample-hosp-' + city + '00' + (i + 1), name: 'Fictional site', practiceDesks: 1,
+      publicStatusPaused: false,
+    }))).reverse()
+  const rows = getPracticeRows(directory, null, records, true)
+  assert.equal(rows.length, 40)
+  assert.equal(new Set(rows.map(row => row.data.id)).size, 40)
+  for (const { name, area, group, data } of rows) {
+    assert.deepEqual(hostedListing(data.id, group.cityId, true), { name, area, cityId: group.cityId })
+    assert.equal(canRequestHostedTrip(data, false), true)
+  }
+  const city = 'chhatrapati-sambhajinagar-mh'
+  const aurangabad = getPracticeRows(findHospitals(city, ''), null, records, true)
+  assert.equal(aurangabad.length, 8)
+  const aims = getPracticeRows(findHospitals(city, 'AIMS'), null, records, true)
+  assert.equal(aims.length, 1)
+  assert.equal(aims[0].data.id, 'sample-hosp-csn-001')
+  assert.equal(hostedListing(aims[0].data.id, 'new-delhi', true), null)
+  assert.equal(hostedListing(aims[0].data.id, city, false), null)
+  const incomplete = getPracticeRows(findHospitals(city, ''), null, [aims[0].data], true)
+  assert.equal(incomplete.filter(r => !r.data).length, 7)
 })

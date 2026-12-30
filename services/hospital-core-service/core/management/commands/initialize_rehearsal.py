@@ -1,4 +1,4 @@
-"""Initialize only the empty, dedicated Render rehearsal on its first start."""
+"""Initialize or extend the dedicated private rehearsal without resetting stored data."""
 import os
 
 from django.conf import settings
@@ -8,6 +8,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 
 from core.models import Hospital
+from .seed_hosted_portfolio import extend_catalogue
 
 
 class Command(BaseCommand):
@@ -26,7 +27,8 @@ class Command(BaseCommand):
             if tables:
                 if ('django_migrations' in tables and Hospital._meta.db_table in tables
                         and Hospital.objects.filter(code='sample-hosp-csn-001').exists()):
-                    self.stdout.write('Using existing rehearsal data without changes.')
+                    added = extend_catalogue()
+                    self.stdout.write(f'Preserved existing rehearsal data. Added {added} practice sites.')
                     return
                 raise CommandError('The database is not an empty or initialized rehearsal.')
 

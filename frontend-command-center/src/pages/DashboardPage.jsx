@@ -1,7 +1,7 @@
 import { usePracticeFeed } from '../hooks/usePracticeFeed.js'
 import { fetchPracticeCapacity } from '../services/api.js'
 import CityCapacity from '../components/CityCapacity.jsx'
-import { hostedPortfolio, localPractice } from '../utils/practice.js'
+import { hostedListing, hostedPortfolio, localPractice } from '../utils/practice.js'
 import PracticeAmbulance from '../components/PracticeAmbulance.jsx'
 import { practiceSites } from '../utils/practiceSites.js'
 import { useEffect, useState } from 'react'
@@ -43,7 +43,7 @@ function StaffPracticeStatus({ code }) {
   if (error) return <p role="alert">Unable to refresh sample desk counts.</p>
   if (!site) return null
   return <>
-    {hostedPortfolio && <h1 className="h4 fw-bold mb-3">{site.name}</h1>}
+    {hostedPortfolio && <h1 className="h4 fw-bold mb-3">{hostedListing(code)?.name ?? site.name} · Practice</h1>}
     <p className="text-secondary">{site.publicStatusPaused ? 'Public updates paused' :
       `OPD desks · ${site.practiceDesks} · Sample wait ${site.avgOpdWaitMins} min`}</p>
   </>

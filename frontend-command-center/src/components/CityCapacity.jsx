@@ -1,3 +1,4 @@
+import { hostedListing } from '../utils/practice.js'
 import { useCallback, useState } from 'react'
 import { useStore } from 'react-redux'
 import { fetchCityCapacity, updatePracticeDesks } from '../services/api.js'
@@ -61,7 +62,10 @@ export default function CityCapacity({ cityId }) {
   const load = useCallback(async signal => {
     const result = await executeWithAuthRefresh(store, token => fetchCityCapacity(token, signal))
     if (result.cityId !== cityId) throw Error('Wrong city')
-    return result.hospitals
+    return result.hospitals.map(hospital => {
+      const label = hostedListing(hospital.code, cityId)
+      return label ? { ...hospital, name: label.name, area: label.area } : hospital
+    })
   }, [cityId, store])
   const { data, error, busy, refresh } = usePracticeFeed(load)
   const hospital = data?.find(h => h.code === code)

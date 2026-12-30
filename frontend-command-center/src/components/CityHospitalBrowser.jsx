@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
-import { RequestButton, TripTracker } from './PracticeAmbulance.jsx'
-import { usePracticeTrips } from '../hooks/usePracticeTrips.js'
-import { canRequestHostedTrip, hostedPortfolio } from '../utils/practice.js'
 import {
   fetchPublicCities,
   fetchPublicCityAvailability,
@@ -46,17 +43,7 @@ import {
   mapGeolocationError,
 } from '../utils/nearbyDistance.js'
 
-// One tracker per signed-in session, independent of the current city and search.
-export function HostedCityBrowser(props) {
-  const feed = usePracticeTrips(null)
-  return <>
-    <TripTracker feed={feed} />
-    <CityHospitalBrowser {...props} tripFeed={feed} />
-  </>
-}
-
 function CityHospitalBrowser({
-  tripFeed = null,
   initialCity = '',
   selectedCity: controlledCity,
   onCityChange = null,
@@ -1132,12 +1119,8 @@ function CityHospitalBrowser({
                                 : `Avg OPD wait: ${hospital.avgOpdWaitMins} mins`}
                             </span>
                             <span aria-hidden="true">·</span>
-                            <span>{tripFeed && !paused && hospital.practiceDesks
-                              ? `OPD desks · ${hospital.practiceDesks}` : 'Contact unavailable'}</span>
+                            <span>Contact unavailable</span>
                           </div>
-
-                          {hostedPortfolio && tripFeed && canRequestHostedTrip(hospital, isStale) &&
-                            <RequestButton site={hospital} feed={tripFeed} />}
 
                           {isLocationActive && (
                             <div

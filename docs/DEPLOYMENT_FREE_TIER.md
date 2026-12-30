@@ -4,7 +4,7 @@
 
 > **Planning only.** This runbook covers a portfolio with fictional data. Never use it for care, patient data or emergency requests. Review [the release checklist](RELEASE_REVIEW.md) before creating any services. Deployment needs separate approval.
 
-For a private online rehearsal, enable the two hosted portfolio settings below. Use one dedicated fictional database shared by the participants. The visitor sees sample hospitals after sign-in. The public directory has real names with unknown availability. Staff and city managers use passwords. Never publish the Mac launcher or its sign-in shortcuts. With both portfolio settings off, the standard build excludes trips. See [the role walkthrough and local evidence](HOSTED_PORTFOLIO.md).
+For a private online rehearsal, enable the two hosted portfolio settings below. Use one dedicated fictional database shared by the participants. Both visitor pages show directory names with clearly labeled simulated figures. Actual availability is unknown. Staff and city managers use passwords. Never publish the Mac launcher or its sign-in shortcuts. With both portfolio settings off, the standard build excludes trips. See [the role walkthrough and local evidence](HOSTED_PORTFOLIO.md).
 
 Check [Render free service limits](https://render.com/docs/free) and [Neon plans](https://neon.com/docs/introduction/plans) before activation. Verify the workspace's remaining hours, storage, compute, bandwidth, build allowances and billing settings. Plan for cold starts and close unused polling tabs.
 
@@ -54,7 +54,7 @@ python manage.py migrate --noinput
 python manage.py seed_hosted_portfolio
 ```
 
-Expect 15 fictional hospitals, 15 empty General Medicine queues, 30 hospital staff and 6 city managers. All 36 privileged accounts initially have unusable passwords. Use the following interactive commands only for the intended Aurangabad rehearsal participants. Give each authorized person a unique password privately. Leave all unused accounts locked.
+Expect 40 fictional records, 40 empty General Medicine queues, 80 hospital staff and 6 city managers. All 86 privileged accounts initially have unusable passwords. Use the following interactive commands only for the intended Aurangabad rehearsal participants. Give each authorized person a unique password privately. Leave all unused accounts locked.
 
 ```bash
 python manage.py changepassword nurse_sample-hosp-csn-001

@@ -4,7 +4,9 @@ import { PracticeRequest, TripTracker } from './PracticeAmbulance.jsx'
 import { usePracticeTrips } from '../hooks/usePracticeTrips.js'
 import { usePracticeFeed } from '../hooks/usePracticeFeed.js'
 import { fetchPracticeCapacity } from '../services/api.js'
-import { getPracticeRows, practiceCities, practiceNumber, practiceTripsEnabled } from '../utils/practice.js'
+import {
+  canRequestHostedTrip, getPracticeRows, hostedPortfolio, practiceCities, practiceNumber, practiceTripsEnabled,
+} from '../utils/practice.js'
 import { suggestCityFromLocation } from '../utils/citySuggestion.js'
 import { getAmbiguousDirectoryChoices } from '../utils/hospitalDirectory.js'
 import { computeCityBedTotals } from '../utils/cityHospitalFeed.js'
@@ -89,6 +91,7 @@ function Facility({ row, failed, loading, showDistance, trips }) {
   const [opened, setOpened] = useState(false)
   const { name, area, group, data, distance, site } = row
   const available = data && !failed && !data.publicStatusPaused
+  const canSend = trips && available && (!hostedPortfolio || canRequestHostedTrip(data, failed))
   return (
     <article className="cg-facility">
       <div>
@@ -116,7 +119,10 @@ function Facility({ row, failed, loading, showDistance, trips }) {
         {practiceTripsEnabled && !trips && <div className="mt-3 small">
           <a href="/login?portal=user">Sign in</a> to try a practice request with staff.
         </div>}
-        {trips && available && <PracticeRequest feed={trips} code={site.id} onSent={() => {
+        {canSend && hostedPortfolio && site.id !== 'csn01' && (
+          <p className="small mt-3 mb-0">For the staffed exercise, choose AIMS Hospital in Aurangabad.</p>
+        )}
+        {canSend && <PracticeRequest feed={trips} code={data.id} onSent={() => {
           setOpened(false)
           requestAnimationFrame(() => document.getElementById('practice-trip')?.focus())
         }} />}
@@ -143,7 +149,7 @@ export default function PracticeDirectory({ groups, cityId, selectedCity, onCity
         setPosition={setPosition} signedIn={signedIn} />
       {canRequest && <TripTracker feed={trips} />}
       <div className="cg-legend" role="note">
-        <div><strong>Portfolio preview</strong> · Sample data only. Live availability unknown. No calls or dispatch.</div>
+        <div><strong>Practice only</strong> · Real hospital names. Simulated beds, OPD waits and trips. Live availability unknown. No calls or dispatch.</div>
         <div className="d-flex gap-2 align-items-center">
           {checked && <small>Checked {checked.toLocaleTimeString()}</small>}
           <button className="btn btn-sm btn-link" disabled={busy} onClick={() => refresh()}>Refresh</button>
