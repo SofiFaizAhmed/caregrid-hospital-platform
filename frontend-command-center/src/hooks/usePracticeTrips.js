@@ -11,7 +11,7 @@ export function usePracticeTrips(hospitalCode, enabled = true) {
   const pending = useRef(false)
   const load = useCallback(signal => executeWithAuthRefresh(store,
     token => fetchPracticeTrips(token, hospitalCode, signal)), [store, hospitalCode])
-  const { data, error, refresh } = usePracticeFeed(enabled ? load : null, 5000)
+  const { data, error, refresh } = usePracticeFeed(enabled ? load : null, 5000, 'trips')
 
   async function submit(action, fields) {
     if (!enabled || pending.current || !data || error) return false

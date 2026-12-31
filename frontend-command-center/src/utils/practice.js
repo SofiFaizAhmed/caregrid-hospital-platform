@@ -14,6 +14,22 @@ export const hostedPortfolio = import.meta.env && import.meta.env.PROD
 export const practiceTripsEnabled = hostedPortfolio || (localPractice && import.meta.env?.VITE_PRACTICE_TRIPS === 'true')
 export const quickPractice = localPractice && import.meta.env?.VITE_QUICK_PRACTICE === 'true'
 
+// A missing or paused feed is different from an open queue with no one waiting.
+export function practiceQueue(site) {
+  const desks = site?.practiceDesks
+  const waiting = site?.practiceWaiting
+  const minutes = site?.avgOpdWaitMins
+  if (site?.publicStatusPaused !== false || !Number.isInteger(desks) || desks < 1 ||
+      !Number.isInteger(waiting) || waiting < 0 || !Number.isInteger(minutes) || minutes < 0) {
+    return null
+  }
+  const deskLabel = `${desks} ${desks === 1 ? 'desk' : 'desks'}`
+  return {
+    summary: waiting === 0 ? deskLabel : `${waiting} waiting · ${deskLabel}`,
+    estimate: waiting === 0 ? 'No one waiting' : `Est. ${minutes} min`,
+  }
+}
+
 export function canRequestHostedTrip(site, stale) {
   return !stale && site?.publicStatusPaused === false && typeof site.id === 'string' && site.id.startsWith('sample-') &&
     Number.isInteger(site.practiceDesks) && site.practiceDesks > 0

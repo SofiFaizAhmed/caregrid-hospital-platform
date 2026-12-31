@@ -1,3 +1,4 @@
+import { watchChanges } from '../utils/feedChanges.js'
 import { useEffect, useRef, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { loadHospitalBeds } from '../store/bedsSlice.js'
@@ -179,6 +180,7 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
       }
     }
 
+    const unwatch = watchChanges(triggerQuietRefresh, topic => topic === 'beds' || topic === 'queue')
     const intervalId = window.setInterval(
       triggerQuietRefresh,
       QUIET_REFRESH_INTERVAL_MS
@@ -187,6 +189,7 @@ function OpdQueuePanel({ hospitalCode, userRole }) {
     document.addEventListener('visibilitychange', triggerQuietRefresh)
 
     return () => {
+      unwatch()
       window.clearInterval(intervalId)
       window.removeEventListener('focus', triggerQuietRefresh)
       document.removeEventListener('visibilitychange', triggerQuietRefresh)

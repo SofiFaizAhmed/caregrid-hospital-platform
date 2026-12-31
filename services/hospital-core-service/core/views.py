@@ -18,6 +18,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from .cities import CityAmbiguousError
 from .models import AuditEvent, Bed, Hospital, StaffProfile, Ward
+from .reporting import CONFIRMATION, add_city_reports
 from .portfolio import active_sites, practice_enabled
 from .permissions import (
     CanAllocateBeds,
@@ -542,6 +543,7 @@ def hold_bed_view(request, bed_id):
             'heldBy': request.user.username,
             'holdExpiresAt': format_utc_iso(bed.hold_expires_at),
             'version': bed.version,
+            'updatedAt': format_utc_iso(bed.updated_at),
         },
         status=status.HTTP_200_OK,
     )
@@ -579,6 +581,7 @@ def release_bed_hold_view(request, bed_id):
             'heldBy': None,
             'holdExpiresAt': None,
             'version': bed.version,
+            'updatedAt': format_utc_iso(bed.updated_at),
         },
         status=status.HTTP_200_OK,
     )
@@ -623,6 +626,7 @@ def discharge_bed_view(request, bed_id):
             'heldBy': None,
             'holdExpiresAt': None,
             'version': bed.version,
+            'updatedAt': format_utc_iso(bed.updated_at),
             'dischargedAdmissionIds': discharged_ids,
         },
         status=status.HTTP_200_OK,
@@ -665,6 +669,7 @@ def mark_bed_ready_view(request, bed_id):
             'heldBy': None,
             'holdExpiresAt': None,
             'version': bed.version,
+            'updatedAt': format_utc_iso(bed.updated_at),
         },
         status=status.HTTP_200_OK,
     )
@@ -732,6 +737,7 @@ def create_admission_view(request):
             'admittedAt': format_utc_iso(admission.admitted_at),
             'dischargedAt': format_utc_iso(admission.discharged_at),
             'bedVersion': admission.bed.version,
+            'bedUpdatedAt': format_utc_iso(admission.bed.updated_at),
         },
         status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
     )
@@ -1139,8 +1145,41 @@ def city_capacity(request):
             'physicalCapacity': ward.physical, 'operationalCapacity': ward.physical - ward.pending,
             'availableCount': ward.available, 'pendingCount': ward.pending,
         })
+    if practice_enabled():
+        add_city_reports(facilities)
     return Response({'cityId': profile.managed_city_id, 'hospitals': list(facilities.values())},
                     headers={'Cache-Control': 'no-store'})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, HasHospitalScope, CanMarkBedReady])
+@transaction.atomic
+def confirm_bed_counts(request, hospital_code):
+    """Attest to an exact staff snapshot. Never release a pending bed or edit its timestamp."""
+    profile = get_staff_profile(request.user)
+    if not practice_enabled() or not profile or profile.hospital.code != hospital_code:
+        return Response(status=403)
+    body = request.data
+    if (not isinstance(body, dict) or set(body) != {'versions'}
+            or not isinstance(body['versions'], dict) or not body['versions']
+            or any(type(v) is not int for v in body['versions'].values())):
+        return Response({'detail': 'Review the bed list before confirming.'}, status=400)
+    # Allocation locks its ward and each bed mutation locks its bed. Take both in order.
+    wards = list(Ward.objects.select_for_update().filter(hospital=profile.hospital)
+                 .order_by('pk').values_list('pk', flat=True))
+    beds = list(Bed.objects.select_for_update().filter(ward_id__in=wards)
+                .order_by('pk').values_list('pk', 'version', 'status'))
+    if {str(pk): version for pk, version, _ in beds} != body['versions']:
+        return Response({'detail': 'Beds changed. Review the latest counts and try again.'}, status=409)
+    if any(state == Bed.BedStatus.PENDING_CHECK for _, _, state in beds):
+        return Response({'detail': 'Check the pending beds first.'}, status=409)
+    event = record_audit_event(
+        action=AuditEvent.Action.ADMIN_RECORD_CHANGED, outcome=AuditEvent.Outcome.SUCCESS,
+        hospital=profile.hospital, actor=request.user, profile=profile, target_type='BED_REPORT',
+        target_id=hospital_code, reason_code=CONFIRMATION, request_path=request.path,
+        metadata={'quantity': len(beds)},
+    )
+    return Response({'confirmedAt': event.created_at.isoformat()}, headers={'Cache-Control': 'no-store'})
 
 
 @transaction.atomic

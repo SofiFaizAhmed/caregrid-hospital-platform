@@ -71,7 +71,9 @@ class CityCapacityTest(TestCase):
             self.assertEqual(change(), 409)
             results = self.client.get(reverse('city-availability')).json()['hospitals']
             site = next(h for h in results if h['id'] == 'first')
-            self.assertEqual((site['practiceDesks'], site['avgOpdWaitMins']), (2, 6))
+            self.assertEqual(site['practiceDesks'], 2)
+            self.assertIsNone(site['avgOpdWaitMins'])  # No active queue at this site.
+            self.assertNotIn('practiceWaiting', site)
             event = AuditEvent.objects.get(action=AuditEvent.Action.HOSPITAL_PROFILE_UPDATED)
             self.assertEqual(event.actor_id, self.manager.pk)
             self.assertEqual(event.hospital_id, self.wards[0].hospital_id)

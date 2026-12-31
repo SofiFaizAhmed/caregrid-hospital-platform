@@ -1,3 +1,4 @@
+import { CityActivity, CityInbox } from './Reporting.jsx'
 import { hostedListing } from '../utils/practice.js'
 import { useCallback, useState } from 'react'
 import { useStore } from 'react-redux'
@@ -47,7 +48,7 @@ function PracticeDesks({ hospital, refresh, disabled }) {
           Save desks
         </button>
       </div>
-      <small className="text-secondary">The sample wait divides estimated work across these desks.</small>
+      <small className="text-secondary">Each waiting receipt adds 10 minutes of simulated work, shared across active desks.</small>
       {stale && <button type="button" className="btn btn-link" onClick={() => setDraft(null)}>
         Count changed. Use latest count
       </button>}
@@ -67,8 +68,12 @@ export default function CityCapacity({ cityId }) {
       return label ? { ...hospital, name: label.name, area: label.area } : hospital
     })
   }, [cityId, store])
-  const { data, error, busy, refresh } = usePracticeFeed(load)
+  const { data, checked, error, busy, refresh } = usePracticeFeed(load)
   const hospital = data?.find(h => h.code === code)
+  function selectReport(nextCode) {
+    setCode(nextCode)
+    document.getElementById('capacity-site')?.focus()
+  }
   return (
     <section>
       <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
@@ -76,8 +81,11 @@ export default function CityCapacity({ cityId }) {
           <p className="text-secondary mb-1">City administrator · Practice capacity</p>
           <h1 className="h4 fw-bold">{getBackendCityName(cityId)}</h1>
         </div>
-        <button type="button" className="btn btn-outline-primary caregrid-action-btn"
-          disabled={busy} onClick={() => refresh()}>Refresh capacity</button>
+        <div className="d-flex align-items-center flex-wrap gap-2">
+          {checked && <small className="text-secondary">Last checked {checked.toLocaleTimeString()}</small>}
+          <button type="button" className="btn btn-outline-primary caregrid-action-btn"
+            disabled={busy} onClick={() => refresh()}>Refresh capacity</button>
+        </div>
       </div>
       {error && <p role="alert" className="alert alert-warning">Capacity could not be refreshed. Retry before adding beds.</p>}
       {!data && busy && <p role="status">Loading hospitals…</p>}
@@ -100,14 +108,18 @@ export default function CityCapacity({ cityId }) {
             </table>
             {hospital.practiceDesks && <PracticeDesks key={hospital.code} hospital={hospital}
               disabled={error} refresh={refresh} />}
-            <PracticeAmbulance key={'fleet-' + hospital.code} code={hospital.code} manager />
+            <fieldset disabled={error}>
+              <PracticeAmbulance key={'fleet-' + hospital.code} code={hospital.code} manager />
+            </fieldset>
           </>}
         </div>
         <div className="col-12 col-lg-8">
+          {hospital?.activity && <CityActivity site={hospital} back={() => selectReport('')} />}
           {hospital ? <fieldset disabled={error} className="border rounded bg-white p-3">
             <AddBedsPanel key={hospital.code} hospitalCode={hospital.code}
               wards={hospital.wards} onBedsCreated={() => refresh(true)} />
-          </fieldset> : <p className="bg-white border rounded p-4">Select a hospital to review its wards and allocate beds. Its staff will check each new bed before visitors see it.</p>}
+          </fieldset> : data.some(site => site.report) ?
+            <CityInbox sites={data} choose={selectReport} /> : <p className="bg-white border rounded p-4">Select a hospital to review its wards and allocate beds. Its staff will check each new bed before visitors see it.</p>}
         </div>
       </div>}
     </section>

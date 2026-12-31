@@ -1,3 +1,4 @@
+import { watchChanges } from '../utils/feedChanges.js'
 import { hostedListing } from '../utils/practice.js'
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { ApiError, fetchPublicTokenStatus } from '../services/api.js'
@@ -167,10 +168,12 @@ function OpdTokenTracker({ onClose = null }) {
       }
     }
 
+    const unwatch = watchChanges(handleVisibilityChange, topic => topic === 'queue')
     startPolling()
     document.addEventListener('visibilitychange', handleVisibilityChange)
 
     return () => {
+      unwatch()
       stopPolling()
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }

@@ -238,6 +238,7 @@ describe('OPD queue & Beds async race safety', () => {
         if (fetchBedsCalls === 1) {
           return makeJsonResponse({
             hospitalCode: 'hosp-001',
+            updatedAt: '2026-12-25T15:00:00Z',
             beds: [{ id: 'bed-icu-1', bedNumber: 'ICU-001', wardType: 'ICU', wardName: 'ICU Ward', status: 'AVAILABLE', version: 2 }],
             wards: [],
             pendingCheckCount: 0,
@@ -252,6 +253,7 @@ describe('OPD queue & Beds async race safety', () => {
           status: 'HELD',
           version: 3,
           heldBy: 'nurse_race',
+          updatedAt: '2026-12-25T23:44:00Z',
           holdExpiresAt: '2026-12-25T23:59:00Z',
         })
       }
@@ -262,6 +264,9 @@ describe('OPD queue & Beds async race safety', () => {
     signInNurse(store)
     await store.dispatch(loadHospitalBeds('hosp-001'))
     assert.equal(store.getState().beds.hospitalData.beds[0].version, 2)
+
+    const checked = store.getState().beds.lastCheckedAt
+    assert.equal(store.getState().beds.lastServerUpdatedAt, '2026-12-25T15:00:00Z')
 
     // Start delayed read returning old AVAILABLE v2
     const staleReadPromise = store.dispatch(loadHospitalBeds('hosp-001'))
@@ -285,6 +290,9 @@ describe('OPD queue & Beds async race safety', () => {
     const bed = store.getState().beds.hospitalData.beds[0]
     assert.equal(bed.status, 'HELD')
     assert.equal(bed.version, 3)
+    assert.equal(bed.updatedAt, '2026-12-25T23:44:00Z')
+    assert.equal(store.getState().beds.lastServerUpdatedAt, bed.updatedAt)
+    assert.equal(store.getState().beds.lastCheckedAt, checked)
   })
 
   it('ignores delayed error from older fetchBeds read after a successful write', async () => {

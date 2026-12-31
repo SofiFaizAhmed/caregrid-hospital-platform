@@ -1,3 +1,4 @@
+import { publishChange, writeTopic } from '../utils/feedChanges.js'
 import { buildInviteRedemptionPayload } from '../utils/authPortal.js'
 import { quickPractice } from '../utils/practice.js'
 import {
@@ -105,6 +106,7 @@ async function requestJsonWithMeta(path, options = {}) {
     )
   }
 
+  publishChange(writeTopic(path, options.method, data))
   return { data, status: response.status }
 }
 
@@ -1203,6 +1205,14 @@ export async function revokeHospitalInvitation({
   }
 
   return data
+}
+
+export function confirmBedCounts(accessToken, hospitalCode, beds) {
+  return requestJson('/api/core/hospitals/' + encodeURIComponent(hospitalCode) + '/confirm-beds', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ versions: Object.fromEntries(beds.map(bed => [bed.id, bed.version])) }),
+  })
 }
 
 export function fetchCityCapacity(accessToken, signal) {

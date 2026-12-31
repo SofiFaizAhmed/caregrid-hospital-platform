@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AIMS Hospital · CareGrid live walkthrough</title>
+<link rel="icon" href="/brand/caregrid-icon.svg">
+<style>
+:root{font:15px/1.38 system-ui,sans-serif;color:#122e46;background:#eef3f7}
+*{box-sizing:border-box}body{margin:0}main{max-width:1780px;margin:auto;padding:16px 20px}
+header,.intro,nav,.meta,.line,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.line,.intro{justify-content:space-between}header{margin-bottom:14px}
+h1,h2,p{margin:0}h1{font-size:22px;letter-spacing:-.7px}h2{font-size:17px;letter-spacing:-.3px}
+img{width:31px}small,.hint{color:#50657a;font-size:13px}.hint{max-width:44em}
+button{font:inherit;cursor:pointer;border:1px solid #c2d3e0;border-radius:8px;background:white;color:#123658;padding:9px 15px;font-weight:620;min-height:40px}
+button:disabled{cursor:default;opacity:.58}button:enabled:hover{background:#e4f5f4;border-color:#007770}button:focus-visible{outline:3px solid #3d9bfb;outline-offset:3px}
+button.primary{color:white;background:#086c66;border-color:#086c66}button.primary:enabled:hover{background:#015d58}
+.intro{background:#102e49;color:#fff;padding:16px 19px;border-radius:12px;min-height:98px;gap:12px}
+.intro p{color:#d8e6f4;font-size:14px;margin-top:5px}
+.intro h2{font-size:19px}.intro>div:first-child{flex:1;min-width:min(310px,100%)}
+#status{font-size:12px;color:#a0e6d5;font-weight:650;text-transform:uppercase;letter-spacing:1px;margin-bottom:3px;display:block}
+#time{font-variant-numeric:tabular-nums;color:#d8e6f4;font-size:14px}
+#stop{color:white;background:transparent;border-color:#8eabbc}
+.layout{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:15px}
+.panel{min-width:0;border:1px solid #c9d7e3;border-radius:12px;background:white;overflow:hidden;transition:box-shadow .25s}
+.panel.active{border-color:#007c72;box-shadow:0 0 0 2px #007c72}
+.panel .line{padding:10px 14px 0;gap:5px}.panel .note{font-size:13px;color:#465e74;padding:3px 14px 10px;min-height:32px}
+.badge{background:#e8f3fa;color:#24587c;padding:4px 9px;border-radius:6px;font-weight:650;font-size:12px;font-variant-numeric:tabular-nums}
+.panel.active .badge{background:#d7f6eb;color:#04574b}
+.frame{overflow:hidden;border-top:1px solid #d8e4ed;background:#f1f5f8;position:relative;height:clamp(400px,calc(100dvh - 320px),860px)}
+iframe{display:block;border:none;width:100%;height:100%;transform-origin:top left}
+footer{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding-top:12px;color:#4e637a;font-size:13px}
+footer a{font-weight:600;color:#0c615f}#data{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:13px;color:#336374;margin-top:12px}
+#data:empty{display:none}#data span{border-left:2px solid #359988;padding-left:8px}
+@media(max-width:1050px){main{padding:12px}.layout{gap:9px}.panel .note{min-height:51px}.panel .line{align-items:flex-start;flex-direction:column}.frame{height:clamp(380px,calc(100dvh - 420px),760px)}}
+@media(max-width:740px){.layout{grid-template-columns:1fr}.panel .note{min-height:30px}.panel .line{flex-direction:row}.frame{height:440px}.intro{position:sticky;top:0;z-index:5;padding:10px 12px}.intro p{font-size:13px}.intro h2{font-size:16px}nav{gap:6px}button{font-size:13px;padding:8px}h1{font-size:19px}.meta{gap:7px}.panel{scroll-margin-top:165px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="meta"><img src="/brand/caregrid-icon.svg" alt=""><div><h1>AIMS Hospital</h1><small>Aurangabad · CareGrid local practice</small></div></div>
+ <nav aria-label="Run a live exercise"><button class="primary" data-run="all" disabled>Run all three</button><button data-run="beds" disabled>ICU bed</button><button data-run="queue" disabled>OPD queue</button><button data-run="trip" disabled>Ambulance</button></nav>
+</header>
+<div class="intro">
+ <div role="status" aria-live="polite"><span id="status">Opening CareGrid</span><h2 id="headline">Signing in to three practice accounts</h2><p id="story">Each panel runs a separate session on the same disposable database.</p></div>
+ <div class="actions"><span id="time"></span><button id="stop" disabled>Pause</button></div>
+</div>
+<div class="layout">
+ <section class="panel" id="admin"><div class="line"><h2>City admin</h2><span class="badge">Connecting</span></div><p class="note">Manages capacity and fleet size</p><div class="frame"><iframe title="City admin dashboard"></iframe></div></section>
+ <section class="panel" id="staff"><div class="line"><h2>Staff · Nurse</h2><span class="badge">Connecting</span></div><p class="note">Checks beds and serves the queue</p><div class="frame"><iframe title="AIMS nurse dashboard"></iframe></div></section>
+ <section class="panel" id="user"><div class="line"><h2>User · Visitor</h2><span class="badge">Connecting</span></div><p class="note">Sees availability and requests a trip</p><div class="frame"><iframe title="Visitor directory"></iframe></div></section>
+</div>
+<div id="data" aria-label="Observed changes"></div>
+<footer><span>Simulation only · No real hospital data or dispatch</span><span>Shared updates · Backup checks every 5–15 s</span><a href="/aims.html">Reopen sessions</a></footer>
+</main>
+<script type="module">
+const $=s=>document.querySelector(s)
+const frames=Object.fromEntries(['admin','staff','user'].map(k=>[k,$('#'+k+' iframe')]))
+const A='admin',S='staff',U='user',doc=k=>frames[k].contentDocument
+const q=(k,s)=>doc(k)?.querySelector(s)
+const text=e=>e?.textContent.replace(/\s+/g,' ').trim()||''
+const find=(k,selector,match)=>[...doc(k).querySelectorAll(selector)].find(e=>match.test(text(e)))
+const button=(k,label)=>[...doc(k).querySelectorAll('button')].find(e=>text(e)===label && !e.matches(':disabled'))
+const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+let paused=false,running=false,start=0,current='',last=''
+function scale(){
+ for(const f of Object.values(frames)){
+  const w=f.parentElement.clientWidth,h=f.parentElement.clientHeight
+  const r=Math.min(1,w/372,h/545)
+  f.style.width=w/r+'px';f.style.height=h/r+'px';f.style.transform='scale('+r+')'
+ }
+}
+addEventListener('resize',scale)
+scale()
+function story(who,step,title,body){
+ $('#status').textContent=step;$('#headline').textContent=title;$('#story').textContent=body
+ document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id===who))
+ if(who&&innerWidth<=740)$('#'+who).scrollIntoView({behavior:'smooth',block:'start'})
+}
+function badge(k,value){$('#'+k+' .badge').textContent=value}
+function record(value){const s=document.createElement('span');s.textContent=value;$('#data').append(s)}
+function show(k,el,offset=0.2){
+ if(!el)return
+ const w=frames[k].contentWindow
+ w.scrollTo({top:Math.max(0,el.getBoundingClientRect().top+w.scrollY-w.innerHeight*offset),behavior:'instant'})
+}
+async function delay(ms){
+ for(let n=0;n<ms;){await sleep(100);if(!paused&&!document.hidden)n+=100}
+}
+async function need(fn,note,timeout=33000){
+ let waited=0
+ while(waited<timeout){
+  if(!paused&&!document.hidden){const v=fn();if(v)return v;waited+=120}
+  await sleep(120)
+ }
+ throw Error(note)
+}
+function setField(e,v){
+ const w=e.ownerDocument.defaultView,select=e.tagName==='SELECT'
+ Object.getOwnPropertyDescriptor(select?w.HTMLSelectElement.prototype:w.HTMLInputElement.prototype,'value').set.call(e,String(v))
+ e.dispatchEvent(new w.Event(select?'change':'input',{bubbles:true}))
+}
+async function press(k,label,wait=800){
+ const e=await need(()=>button(k,label),'Waiting for “'+label+'” in the '+k+' panel.')
+ show(k,e,.55);await delay(wait)
+ if(!e.isConnected||e.matches(':disabled'))return (await need(()=>button(k,label),'Check the '+k+' controls.')).click()
+ e.click()
+}
+const row=()=>[...doc(U).querySelectorAll('.cg-facility')].find(el=>text(el.querySelector('h3'))==='AIMS Hospital')
+const icu=()=>text(row()?.querySelector('.cg-counts strong'))
+const ward=()=>find(A,'tbody tr',/^ICU/)
+const fleet=k=>q(k,'[aria-label="Practice ambulances"]')
+const fleetCount=()=>text(fleet(A)?.querySelector('strong'))
+const trip=()=>text(q(U,'#practice-trip strong'))
+const card=id=>[...doc(S).querySelectorAll('#panel-beds article')].find(e=>text(e.querySelector('h2'))===id)
+function checkSite(){
+ if(q(A,'#capacity-site')?.value!=='csn01'||!find(S,'h1',/^AIMS Hospital/)||!row())throw Error('Select AIMS Hospital in all panels, then try again.')
+}
+async function openRole(k,name){
+ frames[k].src='/login?portal='+k
+ const b=await need(()=>button(k,'Open '+name+' dashboard'),'Practice login unavailable. Reopen the sessions.')
+ if(k===S)setField(q(k,'#practice-hospital'),'csn01')
+ await delay(200);b.click()
+ const field=await need(()=>q(k,({admin:'#capacity-site',staff:'#ward-type-filter',user:'#hospital-search'})[k]),'Check the local '+k+' login.')
+ setField(field,({admin:'csn01',staff:'ICU',user:'AIMS Hospital'})[k])
+}
+async function init(){
+ if(location.hostname!=='127.0.0.1'||location.port!=='5186'||window!==window.top)throw Error('Open the dedicated local walkthrough.')
+ await Promise.all([openRole(A,'city'),openRole(S,'nurse'),openRole(U,'visitor')])
+ const privacy=doc(S).createElement('style')
+ privacy.textContent='#panel-opd code { visibility:hidden !important }'
+ doc(S).head.append(privacy)
+ await need(()=>icu()&&ward()&&q(S,'#panel-beds article')&&fleetCount(),'AIMS data is still loading.')
+ checkSite();await delay(500)
+ show(A,q(A,'#capacity-site'),.11);show(S,q(S,'#ward-type-filter'),.1);show(U,row(),.30)
+ badge(A,'AIMS Hospital');badge(S,'ICU ward');badge(U,'ICU '+icu())
+ story('','Ready · Three sessions','Choose an exercise above','Start with ICU bed. Watch the visitor count while the admin adds a bed and the nurse checks it.')
+}
+function controls(on){document.querySelectorAll('[data-run]').forEach(b=>b.disabled=!on)}
+function fail(e){
+ running=false;paused=false;$('#stop').disabled=true
+ story('','Walkthrough stopped','Check the three screens',e.message+' Reopen sessions to reconnect. Saved practice actions will remain.')
+}
+async function focusBeds(){
+ if(!q(S,'#ward-type-filter'))await press(S,'Beds',100)
+ const select=await need(()=>q(S,'#ward-type-filter'),'Open the Beds tab.')
+ setField(select,'ICU');setField(q(S,'#bed-search-input'),'')
+ const all=find(S,'[aria-label="Filter beds by status"] button',/^All /)
+ if(all)all.click()
+ await delay(350)
+}
+
+async function beds(){
+ await focusBeds()
+ const before=icu(),[avail,total]=before.split('/').map(Number)
+ if(!total||!Number.isInteger(avail))throw Error('Wait for current ICU counts.')
+ const sel=q(A,'#add-beds-ward-select')
+ const option=[...sel.options].find(o=>/^ICU/.test(o.textContent))
+ if(!option)throw Error('Choose the ICU ward at AIMS.')
+ record('Visitor started at '+before+' ICU')
+ badge(A,'ICU capacity');badge(S,'Readiness checks');badge(U,'ICU '+before)
+ story(A,'ICU bed · 1 of 4','The city admin prepares one ICU bed','The visitor sees '+before+' available. A preview alone does not change capacity.')
+ show(U,row(),.29)
+ find(S,'[aria-label="Filter beds by status"] button',/^Awaiting Check/).click()
+ show(S,q(S,'#ward-type-filter'),.14)
+ setField(sel,option.value);await delay(250);setField(q(A,'#add-beds-quantity-input'),1)
+ show(A,sel,.09);await delay(1450)
+ await press(A,'Preview Beds')
+ const code=text(await need(()=>q(A,'.bg-info-subtle code'),'The bed preview did not finish.'))
+ if(!/^ICU[-\w]+$/i.test(code))throw Error('Check the proposed ICU number.')
+ show(A,q(A,'.bg-info-subtle code'),.60);await delay(1600)
+ checkSite()
+ if(sel.value!==option.value||q(A,'#add-beds-quantity-input').value!=='1')throw Error('The ward or quantity changed.')
+ await press(A,'Add Beds for Readiness Check')
+ await need(()=>text(q(A,'.alert-success code'))===code,'Check the admin confirmation for the new bed.')
+ show(A,q(A,'.alert-success'),.15);badge(A,code+' added');record(code+' pending')
+ story(S,'ICU bed · 2 of 4','The new bed is waiting for a nurse','Watch Awaiting Check. The staff screen checks for saved changes. The visitor still sees '+icu()+'.')
+ await delay(2200)
+ await need(()=>card(code),'Waiting for the new bed at the nurse station.')
+ setField(q(S,'#bed-search-input'),code);await delay(260)
+ if(!card(code)?.innerText.includes('Verify Ready')||icu()!==before)throw Error('The bed or visitor count changed during the handoff.')
+ show(S,card(code),.30);show(A,ward(),.4);badge(S,code+' pending')
+ story(S,'ICU bed · 3 of 4','The nurse checks '+code,'Cleaning, equipment and staffing must all be confirmed before this simulated bed can count.')
+ await delay(2350);await press(S,'Verify Ready')
+ await need(()=>text(q(S,'[role=dialog]')).includes(code),'Check the selected bed number.')
+ for(const id of ['#confirm-cleaning-checkbox','#confirm-equipment-checkbox']){
+  await delay(1250);const e=q(S,id);if(!e.checked)e.click()
+ }
+ await delay(850);await press(S,'Mark Bed Available',850)
+ await need(()=>!q(S,'[role=dialog]')&&!card(code),'The nurse could not mark this bed ready.')
+ find(S,'[aria-label="Filter beds by status"] button',/^All /).click()
+ const verified=await need(()=>card(code)?.innerText.includes('Available')&&card(code),'Waiting for the saved bed.')
+ show(S,verified,.25);badge(S,code+' ready');record('Nurse verified '+code)
+ story(U,'ICU bed · 4 of 4','Watch the visitor’s ICU count','The nurse saved the change. The visitor sees updated bed counts. The admin can trace who made the change.')
+ await need(()=>{const [a,t]=icu().split('/').map(Number);return a===avail+1&&t===total+1},'The visitor has not received the verified bed.')
+ badge(U,'ICU '+icu());record('Visitor now sees '+icu()+' ICU')
+ await need(()=>text(ward()?.querySelector('td'))===icu(),'The admin is still refreshing capacity.')
+ badge(A,'ICU '+icu());show(A,ward(),.4);show(U,row(),.3)
+ await need(()=>text(q(A,'.cg-log')).includes('Marked ICU bed available') && text(row()).includes('Staff updated beds'),'Waiting for the AIMS activity log.')
+ await delay(1500);show(A,q(A,'.cg-log'),.45);show(U,row(),.35)
+ story(A,'AIMS · Change history','The admin can see who changed the count','The visitor sees the staff update time. Only the authorised team can see the account that made the change.')
+ await delay(3700)
+ return ['One verified bed reached the directory',before+' → '+icu()+' ICU beds available. The nurse verified '+code+' before either number rose.']
+}
+async function queue(){
+ const desks=q(A,'#practice-desks'),initial=Number(desks.value)
+ const queueText=()=>text(row()?.querySelector('div.small.mb-2'))
+ if(!queueText().includes('No one waiting')||![1,2].includes(initial))throw Error('This exercise needs an empty queue and one or two desks.')
+ const target=initial===1?2:1
+ badge(A,initial+' active desk'+(initial===1?'':'s'));badge(S,'General Medicine');badge(U,'No one waiting')
+ story(S,'OPD queue · 1 of 4','Staff issue one practice receipt','The visitor sees a count and an estimate. The private receipt stays at the nurse station.')
+ show(A,desks,.4);show(U,row(),.24)
+ if(!q(S,'#panel-opd'))await press(S,'OPD Queue')
+ const general=await need(()=>find(S,'button',/General Medicine OPD/),'The General Medicine queue is unavailable.')
+ if(general.getAttribute('aria-pressed')!=='true')general.click()
+ const ref=await need(()=>q(S,'#opd-patient-ref'),'The queue has not opened.')
+ if(!text(general).includes('0 Waiting'))throw Error('There is already a waiting receipt.')
+ show(S,ref,.48);setField(ref,'PRACTICE-'+Date.now().toString().slice(-7));await delay(1250)
+ await press(S,'Issue Token')
+ const close=await need(()=>q(S,'[aria-label="Dismiss patient receipt card"]'),'No receipt was issued.')
+ close.click();show(S,general,.15);badge(S,'Receipt issued')
+ story(U,'OPD queue · 2 of 4','The directory checks the queue','Wait for one waiting receipt to appear on the visitor screen. Each receipt adds ten simulated minutes of work.')
+ await need(()=>queueText().includes('1 waiting'),'The visitor has not received a waiting receipt.')
+ const old=text(row().querySelector('div.small.mb-2 strong')).replace('OPD · ','')
+ badge(U,old);record(initial+' desk'+(initial===1?'':'s')+' · '+old)
+ await delay(2000)
+ story(A,'OPD queue · 3 of 4','The admin changes staffing','Watch the same receipt with '+target+' active desk'+(target===1?'':'s')+'. The queue stays at one while the estimate changes.')
+ setField(desks,target);await press(A,'Save desks',1500)
+ await need(()=>text(desks.closest('form')).includes('Saved.'),'Check the desk change in the admin panel.')
+ badge(A,target+' active desk'+(target===1?'':'s'))
+ await need(()=>queueText().includes(target+' desk')&&queueText().includes('1 waiting'),'Waiting for the new desk count.')
+ const now=text(row().querySelector('div.small.mb-2 strong')).replace('OPD · ','')
+ badge(U,now);record(target+' desk'+(target===1?'':'s')+' · '+now)
+ await delay(2300)
+ story(S,'OPD queue · 4 of 4','The nurse calls the next person','A called receipt leaves the waiting count. The visitor screen will update automatically.')
+ await press(S,'Call Next Patient',1250);await need(()=>text(general).includes('0 Waiting'),'Waiting for the nurse queue to update.')
+ show(S,general,.17);badge(S,'Called')
+ await need(()=>queueText().includes('No one waiting'),'The visitor is waiting for the refreshed queue.')
+ badge(U,'No one waiting');record('Queue cleared')
+ return ['The waiting queue is empty',old+' → '+now+' after the desk change. Calling the receipt cleared the estimate.']
+}
+async function tripRun(){
+ const freeBefore=fleetCount(),[n]=freeBefore.split('/').map(Number)
+ if(!n||!text(fleet(S)).includes('0 waiting')||!text(fleet(S)).includes('0 busy'))throw Error('Finish the active practice trip first.')
+ const point=()=>{show(S,fleet(S),.22);show(A,fleet(A),.26)}
+ point();show(U,row(),.28);badge(A,freeBefore);badge(S,'Ready');badge(U,'AIMS Hospital')
+ record('Fleet started at '+freeBefore)
+ story(U,'Ambulance · 1 of 4','A visitor requests a practice trip','A preview alone sends nothing. Only Send practice request reaches AIMS staff. No vehicle is dispatched.')
+ await delay(1200);await press(U,'Preview ambulance');await press(U,'Send practice request',2200)
+ await need(()=>trip()==='Waiting for staff','Check the practice request.')
+ show(U,q(U,'#practice-trip'),.23);badge(U,trip())
+ await need(()=>button(S,'Accept & assign'),'Waiting for AIMS staff to receive the request.')
+ point();badge(S,'Request received')
+ story(S,'Ambulance · 2 of 4','AIMS staff assign a vehicle','The admin sees the available fleet fall by one. The visitor gets the assigned unit.')
+ await delay(1350);await press(S,'Accept & assign',1200)
+ await need(()=>trip().includes('Vehicle assigned')&&parseInt(fleetCount())===n-1,'Waiting for the assignment to reach both panels.')
+ point();badge(U,'Assigned');badge(S,'Unit assigned');badge(A,fleetCount());record('Assigned · '+fleetCount())
+ await delay(2200)
+ story(S,'Ambulance · 3 of 4','The nurse starts the simulated journey','Watch the visitor’s trip status change to On the way. Trip panels check every five seconds.')
+ await press(S,'Start journey',1400);await need(()=>trip().includes('On the way'),'The visitor is waiting for a journey update.')
+ badge(U,'On the way');badge(S,'En route');record('On the way')
+ await delay(2400)
+ story(S,'Ambulance · 4 of 4','The nurse completes the trip','The unit returns to the practice fleet. Watch the admin and visitor screens.')
+ await press(S,'Complete trip',1500)
+ await need(()=>trip().includes('Trip completed')&&fleetCount()===freeBefore,'Waiting for completion to reach all roles.')
+ point();badge(A,fleetCount());badge(S,'Completed');badge(U,'Trip completed');record('Returned · '+fleetCount())
+ return ['The practice vehicle is available again','The user saw the completed trip and the admin now sees '+fleetCount()+'. No real call or dispatch took place.']
+}
+async function all(){
+ for(const activity of [beds,queue,tripRun]){
+  $('#data').replaceChildren()
+  checkSite()
+  const result=await activity()
+  story(U,'Handoff confirmed',...result)
+  await delay(3400)
+ }
+ return ['All three handoffs are complete','Choose any exercise to repeat it or scroll inside a panel to try the real controls. This database is for practice only.']
+}
+const runs={beds,queue,trip:tripRun,all}
+async function run(mode){
+ if(running||!Object.hasOwn(runs,mode))return
+ running=true;controls(false);start=Date.now();$('#stop').disabled=false;$('#data').replaceChildren()
+ try{
+  checkSite();const result=await runs[mode]()
+  story(U,'Complete · '+Math.round((Date.now()-start)/1000)+' s',...result)
+  running=false;$('#time').textContent='';$('#stop').disabled=true;controls(true)
+ }catch(e){fail(e)}
+}
+$('#stop').onclick=()=>{paused=!paused;$('#stop').textContent=paused?'Continue':'Pause'}
+setInterval(()=>{if(running)$('#time').textContent=paused?'Controls paused':Math.floor((Date.now()-start)/1000)+' s'},400)
+document.querySelectorAll('[data-run]').forEach(b=>b.onclick=()=>run(b.dataset.run))
+init().then(()=>controls(true)).catch(fail)
+</script>
+</body></html>

@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .ambulance import practice_ambulance
+from .reporting import change_hints
 from .views import (
     CareGridTokenObtainPairView,
     CareGridTokenRefreshView,
@@ -10,6 +11,7 @@ from .views import (
     call_next_token_view,
     city_availability,
     city_capacity,
+    confirm_bed_counts,
     create_admission_view,
     discharge_bed_view,
     healthz,
@@ -33,6 +35,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path('practice/changes', change_hints, name='practice-changes'),
     path('practice/ambulance', practice_ambulance, name='practice-ambulance'),
     path('city/capacity', city_capacity, name='city-capacity'),
     path('healthz', healthz, name='healthz'),
@@ -57,6 +60,7 @@ urlpatterns = [
     path('auth/login', CareGridTokenObtainPairView.as_view(), name='auth-login'),
     path('auth/refresh', CareGridTokenRefreshView.as_view(), name='auth-refresh'),
     path('auth/me', auth_me, name='auth-me'),
+    path('hospitals/<str:hospital_code>/confirm-beds', confirm_bed_counts, name='confirm-bed-counts'),
     path('hospitals/<str:hospital_code>/beds', hospital_beds, name='hospital-beds'),
     path(
         'hospitals/<str:hospital_code>/wards/<uuid:ward_id>/beds',

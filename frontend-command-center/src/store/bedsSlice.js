@@ -95,6 +95,16 @@ function applyStatusToCounts(counts, bedStatus) {
   }
 }
 
+// Only the server can timestamp a bed change. A write may finish after a newer one.
+function recordBedChange(state, bed, updatedAt) {
+  bed.updatedAt = updatedAt ?? null
+  if (!updatedAt || !state.lastServerUpdatedAt || Date.parse(updatedAt) >= Date.parse(state.lastServerUpdatedAt)) {
+    state.lastServerUpdatedAt = bed.updatedAt
+    state.hospitalData.updatedAt = bed.updatedAt
+    state.lastUpdated = bed.updatedAt
+  }
+}
+
 function syncCapacityFromBeds(state) {
   const beds = state.hospitalData?.beds
   if (!Array.isArray(beds)) {
@@ -737,12 +747,12 @@ const bedsSlice = createSlice({
             match.status = updated.status
             match.holdExpiresAt = updated.holdExpiresAt
             match.version = updated.version
+            recordBedChange(state, match, updated.updatedAt)
             match.heldBy = updated.heldBy
           }
           syncCapacityFromBeds(state)
         }
 
-        state.lastUpdated = new Date().toISOString()
         state.actionFeedback = {
           type: 'success',
           message: `Bed ${updated.bedNumber} held for 15 minutes (v${updated.version}).`,
@@ -787,6 +797,7 @@ const bedsSlice = createSlice({
             match.holdExpiresAt = null
             match.heldBy = null
             match.activeAdmissionId = admission.id
+            recordBedChange(state, match, admission.bedUpdatedAt)
             if (typeof admission.bedVersion === 'number') {
               match.version = admission.bedVersion
             }
@@ -794,7 +805,6 @@ const bedsSlice = createSlice({
           syncCapacityFromBeds(state)
         }
 
-        state.lastUpdated = new Date().toISOString()
         const replayTag = admission.replayed
           ? ' (idempotent replay — HTTP 200, no duplicate created)'
           : ''
@@ -841,10 +851,10 @@ const bedsSlice = createSlice({
             match.holdExpiresAt = null
             match.heldBy = null
             match.version = updated.version
+            recordBedChange(state, match, updated.updatedAt)
           }
           syncCapacityFromBeds(state)
         }
-        state.lastUpdated = new Date().toISOString()
         state.actionFeedback = {
           type: 'success',
           message: `Released hold on bed ${updated.bedNumber}; now AVAILABLE (v${updated.version}).`,
@@ -884,6 +894,7 @@ const bedsSlice = createSlice({
             match.heldBy = null
             match.activeAdmissionId = null
             match.version = updated.version
+            recordBedChange(state, match, updated.updatedAt)
           }
           syncCapacityFromBeds(state)
         }
@@ -894,7 +905,6 @@ const bedsSlice = createSlice({
           closedCount > 0
             ? ` (${closedCount} admission record${closedCount === 1 ? '' : 's'} closed)`
             : ' (no open admission record)'
-        state.lastUpdated = new Date().toISOString()
         state.actionFeedback = {
           type: 'success',
           message: `Discharged bed ${updated.bedNumber} to CLEANING (v${updated.version})${admissionSuffix}.`,
@@ -933,10 +943,10 @@ const bedsSlice = createSlice({
             match.holdExpiresAt = null
             match.heldBy = null
             match.version = updated.version
+            recordBedChange(state, match, updated.updatedAt)
           }
           syncCapacityFromBeds(state)
         }
-        state.lastUpdated = new Date().toISOString()
         state.actionFeedback = {
           type: 'success',
           message: `Verified readiness and marked bed ${updated.bedNumber} AVAILABLE (v${updated.version}).`,
@@ -971,7 +981,6 @@ const bedsSlice = createSlice({
           state.hospitalData.publicPauseReason = updated.publicPauseReason || ''
           state.hospitalData.publicPausedAt = updated.publicPausedAt || null
         }
-        state.lastUpdated = new Date().toISOString()
         state.actionFeedback = {
           type: 'success',
           message: updated.publicStatusPaused

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { directory, findHospitals } from './hospitalDirectory.js'
 import { practiceSites } from './practiceSites.js'
-import { canRequestHostedTrip, hostedListing, hostedPortfolio, practiceAccount, getPracticeRows, localPractice, practiceNumber, practiceTripsEnabled, quickPractice } from './practice.js'
+import { canRequestHostedTrip, hostedListing, hostedPortfolio, practiceAccount, practiceQueue, getPracticeRows, localPractice, practiceNumber, practiceTripsEnabled, quickPractice } from './practice.js'
 import { changePracticeTrip, fetchPracticeTrips, loginPracticeAccount, loginStaff } from '../services/api.js'
 
 test('practice numbers are masked and distinct for every listed hospital', () => {
@@ -17,6 +17,17 @@ test('the private preview requires explicit development settings', () => {
   assert.equal(hostedPortfolio, false)
   assert.equal(practiceTripsEnabled, false)
   assert.equal(quickPractice, false)
+})
+
+test('queue estimates separate empty, unavailable, and paused reports', () => {
+  const site = { practiceDesks: 2, practiceWaiting: 1, avgOpdWaitMins: 5, publicStatusPaused: false }
+  assert.deepEqual(practiceQueue(site), { summary: '1 waiting · 2 desks', estimate: 'Est. 5 min' })
+  assert.deepEqual(practiceQueue({ ...site, practiceWaiting: 0, avgOpdWaitMins: 0 }),
+    { summary: '2 desks', estimate: 'No one waiting' })
+  assert.equal(practiceQueue({ ...site, publicStatusPaused: true }), null)
+  assert.equal(practiceQueue({ ...site, practiceWaiting: undefined }), null)
+  assert.equal(practiceQueue({ ...site, avgOpdWaitMins: null }), null)
+  assert.equal(practiceQueue(null), null)
 })
 
 test('only fresh, configured fictional sites can start a hosted practice trip', () => {

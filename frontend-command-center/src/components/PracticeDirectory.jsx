@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
+import { BedReport, ReportTime } from './Reporting.jsx'
 import AmbulanceDemoModal from './AmbulanceDemoModal.jsx'
 import { PracticeRequest, TripTracker } from './PracticeAmbulance.jsx'
 import { usePracticeTrips } from '../hooks/usePracticeTrips.js'
 import { usePracticeFeed } from '../hooks/usePracticeFeed.js'
 import { fetchPracticeCapacity } from '../services/api.js'
 import {
-  canRequestHostedTrip, getPracticeRows, hostedPortfolio, practiceCities, practiceNumber, practiceTripsEnabled,
+  canRequestHostedTrip, getPracticeRows, hostedPortfolio, practiceCities, practiceNumber, practiceQueue, practiceTripsEnabled,
 } from '../utils/practice.js'
 import { suggestCityFromLocation } from '../utils/citySuggestion.js'
 import { getAmbiguousDirectoryChoices } from '../utils/hospitalDirectory.js'
@@ -91,12 +92,15 @@ function Facility({ row, failed, loading, showDistance, trips }) {
   const [opened, setOpened] = useState(false)
   const { name, area, group, data, distance, site } = row
   const available = data && !failed && !data.publicStatusPaused
+  const queue = available && practiceQueue(data)
+  const waitingForFeed = loading && !data && !failed
   const canSend = trips && available && (!hostedPortfolio || canRequestHostedTrip(data, failed))
   return (
     <article className="cg-facility">
       <div>
         <h3>{name}</h3>
         <div className="small text-secondary">{area} · {group.city}</div>
+        {available && <BedReport report={data.report} />}
         {showDistance && (distance == null ? <small>Distance unavailable</small> :
           <a className="small" href={'https://www.openstreetmap.org/' + site.osm} target="_blank" rel="noreferrer">
             ≈ {distance.toFixed(1)} km away</a>)}
@@ -108,9 +112,11 @@ function Facility({ row, failed, loading, showDistance, trips }) {
             loading && !failed ? 'Checking…' : 'Sample counts unavailable'}</p>}
       </div>
       <div>
-        <div className="small mb-1">Sample OPD wait <b>{available ? data.avgOpdWaitMins + ' min' : '—'}</b></div>
-        {available && data.practiceDesks > 0 &&
-          <p className="small text-secondary mb-1">OPD desks · {data.practiceDesks}</p>}
+        <div className="small mb-2">
+          <strong>OPD · {queue ? queue.estimate : waitingForFeed ? 'Checking…' : 'Unavailable'}</strong>
+          {queue && <div className="text-secondary">{queue.summary}</div>}
+          {queue && data.report?.queueAt && <small className="text-secondary">Queue activity · <ReportTime value={data.report.queueAt} /></small>}
+        </div>
         <button className="btn btn-outline-secondary btn-sm" type="button" aria-haspopup="dialog"
           onClick={() => setOpened(true)}>Preview ambulance</button>
       </div>
@@ -119,9 +125,6 @@ function Facility({ row, failed, loading, showDistance, trips }) {
         {practiceTripsEnabled && !trips && <div className="mt-3 small">
           <a href="/login?portal=user">Sign in</a> to try a practice request with staff.
         </div>}
-        {canSend && hostedPortfolio && site.id !== 'csn01' && (
-          <p className="small mt-3 mb-0">For the staffed exercise, choose AIMS Hospital in Aurangabad.</p>
-        )}
         {canSend && <PracticeRequest feed={trips} code={data.id} onSent={() => {
           setOpened(false)
           requestAnimationFrame(() => document.getElementById('practice-trip')?.focus())
@@ -134,7 +137,7 @@ function Facility({ row, failed, loading, showDistance, trips }) {
 export default function PracticeDirectory({ groups, cityId, selectedCity, onCity, clear, signedIn }) {
   const [position, setPosition] = useState(null)
   if (position && position.cityId !== cityId) setPosition(null)
-  const { data, checked, busy, error, refresh } = usePracticeFeed(fetchPracticeCapacity)
+  const { data, checked, busy, error, refresh } = usePracticeFeed(fetchPracticeCapacity, 15000, 'directory')
   const canRequest = practiceTripsEnabled && signedIn
   const trips = usePracticeTrips(null, canRequest)
   const point = position && position.cityId === cityId ? position.point : null
@@ -151,7 +154,7 @@ export default function PracticeDirectory({ groups, cityId, selectedCity, onCity
       <div className="cg-legend" role="note">
         <div><strong>Practice only</strong> · Real hospital names. Simulated beds, OPD waits and trips. Live availability unknown. No calls or dispatch.</div>
         <div className="d-flex gap-2 align-items-center">
-          {checked && <small>Checked {checked.toLocaleTimeString()}</small>}
+          {checked && <small>Last checked {checked.toLocaleTimeString()}</small>}
           <button className="btn btn-sm btn-link" disabled={busy} onClick={() => refresh()}>Refresh</button>
         </div>
       </div>
@@ -177,7 +180,7 @@ export default function PracticeDirectory({ groups, cityId, selectedCity, onCity
           ))}
         </div>
       </section>)}
-      <p className="small text-secondary">Sample wait = (practice workload in minutes + 10 minutes per waiting receipt) ÷ active desks, rounded up. These figures do not describe actual services.</p>
+      <p className="small text-secondary">Bed review is due after 30 minutes without a staff update. Simulated OPD estimates use 10 minutes per waiting receipt divided by active desks, rounded up. Staff manage the queue and city admins set desk counts.</p>
     </section>
   )
 }

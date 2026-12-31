@@ -14,6 +14,12 @@ services/hospital-core-service/.venv/bin/python -B scripts/local_preview.py
 
 Wait for Vite to say it is ready. Leave Terminal running. The app uses ports 5186 and 8016 on this Mac and a new PostgreSQL cluster in a private temporary folder. Ctrl+C stops a foreground launch and discards that run's accounts and data. Reload any old tabs after restarting. The normal production build retains separate views and requires authorized credentials.
 
+## One-minute AIMS demo
+
+Open [the AIMS walkthrough](http://127.0.0.1:5186/aims.html) and choose **Run all three**. The panels use the regular local screens and the same disposable database. Choose **Pause** to discuss an action. Try **ICU bed**, **OPD queue** or **Ambulance** separately after the run. Each repeat uses the current state. Restart the launcher for the original numbers.
+
+[Reporting and review](REPORTING.md) explains staff confirmations, city history, delayed updates and the visitor labels.
+
 ## Sign in
 
 Use a separate browser profile for each role. Open [Sign in](http://127.0.0.1:5186/login). Practice dashboard buttons work immediately. Anyone who can reach the preview on this Mac can use the sample accounts. Keep the preview private. Never forward these ports.
@@ -34,10 +40,10 @@ If the account selector is missing, check the port. If the API is unavailable, c
 ## Try the handoff in one minute
 
 1. As the visitor choose Aurangabad, Maharashtra and search for AIMS. On a fresh launch the AIMS row shows ICU 4/10, HDU 5/10 and General 18/40. The dark band sums the whole city even during a name search.
-2. As the city admin choose AIMS Hospital. Change Staffed OPD desks from 1 to 2 and select Save desks. With no one waiting, the sample wait changes from 12 to 6 minutes. If a different admin updated it first, refresh capacity and review the change.
+2. As the city admin choose AIMS Hospital. Change Staffed OPD desks from 1 to 2 and select Save desks. The visitor should see **No one waiting** and **2 desks** until a receipt joins the queue. If a different admin updated it first, refresh capacity and review the change.
 3. Select the ICU ward and quantity 1. Select Preview Beds, then Add Beds for Readiness Check. Record the new bed number. The public ICU count stays 4/10 while the bed is pending.
-4. As the AIMS nurse open Beds → Awaiting Check. Select Verify Ready for the same bed, tick both confirmations for this practice bed and select Mark Bed Available. Check the visitor row for 5/11. Allow about 15 seconds on a visible page, or use Refresh. Both numbers rise because one new bed became operational.
-5. Under OPD Queue → General Medicine OPD, use a made-up reference and Issue Token. Privately copy the receipt's tracking code. As visitor choose Track OPD → Track Token using that code. The queue number and intake reference do not grant access. As nurse select Call Next Patient with that receipt first in line. Watch Waiting change to Called and select Clear.
+4. As the AIMS nurse open Beds → Awaiting Check. Select Verify Ready for the same bed, tick both confirmations for this practice bed and select Mark Bed Available. Check the visitor row for 5/11. Visible dashboards check for changes every three seconds. Allow a full 15-second refresh if a signal is missed. Both numbers rise because one new bed became operational.
+5. Under OPD Queue → General Medicine OPD, use a made-up reference and Issue Token. One waiting receipt at two desks gives a five-minute estimate. Privately copy the receipt's tracking code. As visitor choose Track OPD → Track Token using that code. The queue number and intake reference do not grant access. As nurse select Call Next Patient with that receipt first in line. Watch Waiting change to Called and select Clear. With no other waiting receipts, the directory now shows **No one waiting**.
 
 ## Try the ambulance preview
 
@@ -72,7 +78,7 @@ Suggested commit message for the call change — `feat(portfolio): preview a mas
 - `frontend-command-center/src/utils/practice.js` matches hospital IDs and names before displaying sample data. `frontend-command-center/src/utils/practiceSites.js` contains approximate map centres from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) under the [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). Distances are straight-line estimates. GI-ONE Hospital and Municipal Hospital in Kamathipura have no confident map match and stay unranked.
 - `services/hospital-core-service/core/test_city_capacity.py` covers scope and desk changes. `frontend-command-center/src/utils/practice.test.js` checks directory coverage, account choices and matching.
 
-The sample wait divides a fixed practice workload plus ten minutes per waiting receipt by the number of staffed desks, rounding up. It has no clinical meaning. This is a rule-based calculation.
+The practice estimate counts waiting receipts in active queues for the current service date. Each contributes ten simulated minutes divided across staffed desks, rounded up after summing. An empty active queue shows **No one waiting**. A site without an active queue has no estimate. The calculation has no clinical meaning.
 
 ## Learning check
 
