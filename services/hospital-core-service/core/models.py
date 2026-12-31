@@ -33,6 +33,9 @@ class Hospital(models.Model):
     )
     emergency_phone = models.CharField(max_length=32)
     avg_opd_wait_mins = models.PositiveIntegerField(default=0)
+    # Only set for facilities created by the isolated portfolio launcher.
+    practice_opd_desks = models.PositiveSmallIntegerField(null=True, blank=True)
+    practice_vehicles = models.PositiveSmallIntegerField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
     public_status_paused = models.BooleanField(default=False)
     public_pause_reason = models.CharField(max_length=160, blank=True, default='')
@@ -192,6 +195,8 @@ class StaffProfile(models.Model):
         related_name='staff_profile',
     )
     role = models.CharField(max_length=32, choices=Role.choices)
+    # Explicitly assigned capacity managers only. Legacy observers have no write scope.
+    managed_city_id = models.CharField(max_length=64, blank=True, default='')
     hospital = models.ForeignKey(
         Hospital,
         null=True,
@@ -240,6 +245,35 @@ class PublicUserProfile(models.Model):
 
     def __str__(self):
         return f'{self.user.username} (PUBLIC_USER - {self.saved_city})'
+
+
+class PracticeTrip(models.Model):
+    """A local exercise only. No pickup location, contact or patient details."""
+    class State(models.TextChoices):
+        REQUESTED = 'REQUESTED'
+        ASSIGNED = 'ASSIGNED'
+        EN_ROUTE = 'EN_ROUTE'
+        COMPLETED = 'COMPLETED'
+        CANCELLED = 'CANCELLED'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    visitor = models.ForeignKey(PublicUserProfile, on_delete=models.CASCADE)
+    hospital = models.ForeignKey(Hospital, on_delete=models.CASCADE)
+    state = models.CharField(max_length=12, choices=State.choices, default=State.REQUESTED)
+    unit = models.PositiveSmallIntegerField(null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['visitor'], condition=Q(state__in=['REQUESTED', 'ASSIGNED', 'EN_ROUTE']),
+                name='one_active_practice_trip_per_visitor',
+            ),
+            models.UniqueConstraint(
+                fields=['hospital', 'unit'], condition=Q(state__in=['ASSIGNED', 'EN_ROUTE']),
+                name='one_active_practice_trip_per_unit',
+            ),
+        ]
 
 
 class Admission(models.Model):
@@ -451,6 +485,7 @@ class AuditEvent(models.Model):
         OPD_TOKEN_ISSUED = 'OPD_TOKEN_ISSUED', 'OPD Token Issued'
         OPD_TOKEN_CALLED = 'OPD_TOKEN_CALLED', 'OPD Token Called'
         OPD_TOKEN_UPDATED = 'OPD_TOKEN_UPDATED', 'OPD Token Updated'
+        PRACTICE_TRIP_UPDATED = 'PRACTICE_TRIP_UPDATED', 'Practice Trip Updated'
         PUBLIC_PORTAL_PAUSED = 'PUBLIC_PORTAL_PAUSED', 'Public Portal Paused'
         PUBLIC_PORTAL_RESUMED = 'PUBLIC_PORTAL_RESUMED', 'Public Portal Resumed'
         ADMIN_RECORD_CHANGED = 'ADMIN_RECORD_CHANGED', 'Admin Record Changed'

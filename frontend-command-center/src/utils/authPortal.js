@@ -22,7 +22,7 @@ const PORTAL_META = {
     label: 'User',
     heading: 'Patient & Public Portal',
     description:
-      'Find hospitals by name or area and save your preferred city.',
+      'Sign in to save your city, or browse hospitals as a guest.',
     badge: 'Public Access',
     badgeClass:
       'bg-success-subtle text-success-emphasis border border-success-subtle',
@@ -34,7 +34,7 @@ const PORTAL_META = {
     label: 'Staff',
     heading: 'Hospital Staff Portal',
     description:
-      'Sign in for triage nurses, doctors, and authorized clinical support staff.',
+      'Use your assigned staff account to open your hospital’s workspace.',
     badge: 'Hospital Staff',
     badgeClass:
       'bg-info-subtle text-info-emphasis border border-info-subtle',
@@ -49,7 +49,7 @@ const PORTAL_META = {
     label: 'Admin',
     heading: 'Administration & City Oversight',
     description:
-      'Hospital Administrators and City Health Authorities sign in here and are taken directly to their assigned workspace.',
+      'Hospital administrators and City Health Authorities can sign in with their assigned accounts.',
     badge: 'Admin & Authority',
     badgeClass:
       'bg-primary-subtle text-primary-emphasis border border-primary-subtle',

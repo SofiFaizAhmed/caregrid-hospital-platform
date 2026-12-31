@@ -1,3 +1,11 @@
+import { watchChanges } from '../utils/feedChanges.js'
+import { StaffReport } from '../components/Reporting.jsx'
+import { usePracticeFeed } from '../hooks/usePracticeFeed.js'
+import { fetchPracticeCapacity } from '../services/api.js'
+import CityCapacity from '../components/CityCapacity.jsx'
+import { hostedListing, hostedPortfolio, localPractice, practiceQueue } from '../utils/practice.js'
+import PracticeAmbulance from '../components/PracticeAmbulance.jsx'
+import { practiceSites } from '../utils/practiceSites.js'
 import { useEffect, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import AddBedsPanel from '../components/AddBedsPanel.jsx'
@@ -30,6 +38,19 @@ import {
 } from '../store/bedsSlice.js'
 
 const PUBLIC_VISIBILITY_ROLES = new Set(['HOSPITAL_ADMIN', 'TRIAGE_NURSE'])
+
+function StaffPracticeStatus({ code, snapshot, editable, disabled, onPending }) {
+  const { data, error, refresh } = usePracticeFeed(fetchPracticeCapacity, 15000, 'directory')
+  const site = data?.find(item => item.id === code)
+  if (error) return <p role="alert">Visitor view unavailable. <button className="btn btn-link" onClick={() => refresh(true)}>Retry</button></p>
+  if (!site) return null
+  const queue = practiceQueue(site)
+  return <>
+    {hostedPortfolio && <h1 className="h4 fw-bold mb-3">{hostedListing(code)?.name ?? site.name} · Practice</h1>}
+    <StaffReport site={site} queue={queue} snapshot={snapshot} onPending={onPending}
+      editable={editable} disabled={disabled} />
+  </>
+}
 
 function DashboardPage() {
   const dispatch = useDispatch()
@@ -75,7 +96,12 @@ function DashboardPage() {
   const isHospitalAdmin = user?.role === 'HOSPITAL_ADMIN'
   const canManagePublicVisibility = PUBLIC_VISIBILITY_ROLES.has(user?.role)
   const hospitalCode = user?.hospitalCode || null
-  const [activeTab, setActiveTab] = useState('beds')
+  const [activeTab, selectTab] = useState('beds')
+  const [pendingRequest, setPendingRequest] = useState(0)
+  function setActiveTab(tab) {
+    setPendingRequest(0)
+    selectTab(tab)
+  }
   const [showVisibilityModal, setShowVisibilityModal] = useState(false)
   const [visibilityError, setVisibilityError] = useState(null)
 
@@ -92,6 +118,7 @@ function DashboardPage() {
       return undefined
     }
 
+    if (isCityAuthority && user.managedCityId) return undefined
     if (isCityAuthority) {
       // Load city choices only — never request unfiltered availability automatically.
       const promise = dispatch(loadCityOverviewCities())
@@ -142,6 +169,7 @@ function DashboardPage() {
       }
     }
 
+    const unwatch = watchChanges(triggerQuietRefresh, topic => topic === 'beds')
     const intervalId = window.setInterval(
       triggerQuietRefresh,
       QUIET_REFRESH_INTERVAL_MS
@@ -150,6 +178,7 @@ function DashboardPage() {
     document.addEventListener('visibilitychange', triggerQuietRefresh)
 
     return () => {
+      unwatch()
       window.clearInterval(intervalId)
       window.removeEventListener('focus', triggerQuietRefresh)
       document.removeEventListener('visibilitychange', triggerQuietRefresh)
@@ -217,6 +246,19 @@ function DashboardPage() {
 
       <main className="container py-4 py-md-5 flex-grow-1">
         <p className="small fw-semibold text-secondary" role="note">Simulation · Use fictional records only.</p>
+        {localPractice && hospitalCode && <h1 className="h4 fw-bold mb-3">
+          {practiceSites.find(site => site.id === hospitalCode)?.name}
+        </h1>}
+        {(localPractice || hostedPortfolio) && hospitalCode && <StaffPracticeStatus
+          key={'report-' + sessionId + '-' + hospitalCode} code={hospitalCode} snapshot={hospitalData}
+          onPending={() => {
+            selectTab('beds')
+            setPendingRequest(request => request + 1)
+          }}
+          editable={canManagePublicVisibility && resolvedTab === 'beds'}
+          disabled={isStale || status !== 'succeeded' || isAnyBedActionInFlight || isQuietRefreshing} />}
+        {hospitalCode && ['TRIAGE_NURSE', 'DOCTOR'].includes(user.role) &&
+          <PracticeAmbulance key={sessionId + '-' + hospitalCode} code={hospitalCode} />}
         {isIdleWarning && (
           <div
             className="alert alert-warning border shadow-sm d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-4"
@@ -280,7 +322,7 @@ function DashboardPage() {
                 <div className="d-flex flex-column gap-1">
                   <div className="d-flex flex-wrap align-items-center gap-2">
                     <span className="small fw-bold text-dark">
-                      Public Portal Visibility
+                      Visitor updates
                     </span>
                     <span
                       className={`badge rounded-pill border ${
@@ -289,20 +331,20 @@ function DashboardPage() {
                           : 'bg-success-subtle text-success-emphasis border-success-subtle'
                       }`}
                     >
-                      {isPublicPaused ? 'Paused' : 'Live'}
+                      {isPublicPaused ? 'Paused' : 'Sharing'}
                     </span>
                   </div>
                   <span className="small text-secondary">
                     {isPublicPaused
                       ? hospitalData.publicPauseReason ||
-                        'Public bed counts are hidden until you resume reporting.'
-                      : 'Public bed counts for this hospital are visible in the public simulation.'}
+                        'Bed counts and OPD estimates are hidden until you resume reporting.'
+                      : 'Visitors can see simulated beds and OPD estimates.'}
                   </span>
                 </div>
                 <button
                   type="button"
                   className={`btn btn-sm fw-semibold flex-shrink-0 ${
-                    isPublicPaused ? 'btn-success' : 'btn-outline-warning'
+                    isPublicPaused ? 'btn-success' : 'btn-outline-dark'
                   }`}
                   onClick={() => {
                     setVisibilityError(null)
@@ -403,7 +445,9 @@ function DashboardPage() {
               </ul>
             )}
 
-            {isCityAuthority ? (
+            {isCityAuthority && user.managedCityId ? (
+              <CityCapacity key={sessionId} cityId={user.managedCityId} />
+            ) : isCityAuthority ? (
               <CityOverview
                 cities={cityOverviewCities}
                 citiesLoading={cityOverviewCitiesLoading}
@@ -490,6 +534,8 @@ function DashboardPage() {
                   </section>
                 ) : hospitalData ? (
                   <BedGrid
+                    key={pendingRequest}
+                    focusPending={pendingRequest > 0}
                     hospitalCode={hospitalData.hospitalCode}
                     beds={hospitalData.beds}
                     capacitySummary={capacitySummary}
@@ -611,7 +657,7 @@ function PublicVisibilityModal({
                       : `Resume Public Feed — ${hospitalCode}`}
                   </h2>
                   <p className="text-secondary small mb-0">
-                    Controls public bed count visibility immediately
+                    Controls what visitors see on their next refresh
                   </p>
                 </div>
                 <button
@@ -633,10 +679,9 @@ function PublicVisibilityModal({
                 {pausing ? (
                   <>
                     <p className="small text-dark mb-3">
-                      Pausing hides numeric bed counts from the Public Status
-                      Portal and excludes this hospital from citywide live
-                      totals until resumed. Emergency phone contact remains
-                      visible.
+                      Visitors will still see this hospital in the directory. Its bed
+                      counts and OPD estimate will be hidden, and its beds will be
+                      excluded from city totals until reporting resumes.
                     </p>
                     <div className="mb-2">
                       <label
@@ -663,7 +708,7 @@ function PublicVisibilityModal({
                   </>
                 ) : (
                   <p className="small text-dark mb-0">
-                    Resuming restores live bed counts for{' '}
+                    Resuming restores simulated bed counts and OPD estimates for{' '}
                     <strong>{hospitalCode}</strong> on the Public Status Portal
                     and re-includes this hospital in citywide totals.
                   </p>

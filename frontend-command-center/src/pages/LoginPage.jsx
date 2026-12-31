@@ -1,3 +1,5 @@
+import { quickPractice } from '../utils/practice.js'
+import PracticeLogin from '../components/PracticeLogin.jsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useDispatch, useSelector, useStore } from 'react-redux'
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
@@ -71,6 +73,7 @@ function LoginPage() {
     createInitialPortalFormState({ portal: activePortal, mode: activeMode })
   )
   const [isSigningUp, setIsSigningUp] = useState(false)
+  const [usePassword, setUsePassword] = useState(false)
   const [signupCityCandidates, setSignupCityCandidates] = useState([])
   const [isSubmittingInvite, setIsSubmittingInvite] = useState(false)
 
@@ -124,7 +127,12 @@ function LoginPage() {
     inviteNotice,
   } = formState
 
-  const loginAlertMessage = loginValidationError || error || loginNotice
+  const showPractice = quickPractice && !usePassword && !loginNotice && activeMode === 'signin'
+  const loginAlertMessage = loginValidationError || (errorType === 'credentials'
+    ? showPractice
+      ? 'Reopen the current local preview and choose a practice account again.'
+      : 'Check your username and password. Staff and admins need an assigned account.'
+    : error) || loginNotice
   const isInfoNotice = !loginValidationError && !error && Boolean(loginNotice)
   const loginAlertTitle =
     errorType === 'locked'
@@ -155,6 +163,7 @@ function LoginPage() {
       return
     }
     cancelActiveLogin()
+    setUsePassword(false)
     setIsSigningUp(false)
     setSignupCityCandidates([])
     setIsSubmittingInvite(false)
@@ -228,7 +237,7 @@ function LoginPage() {
     }
   }
 
-  async function handleSignInSubmit(event) {
+  function handleSignInSubmit(event) {
     event.preventDefault()
 
     if (!loginUsername.trim() || !loginPassword) {
@@ -240,11 +249,14 @@ function LoginPage() {
       return
     }
 
-    const attemptId = ++attemptRef.current
-    const credentials = buildLoginCredentialsPayload({
+    startLogin(buildLoginCredentialsPayload({
       username: loginUsername,
       password: loginPassword,
-    })
+    }))
+  }
+
+  async function startLogin(credentials) {
+    const attemptId = ++attemptRef.current
     const thunkPromise = dispatch(loginAndLoadProfile(credentials))
     loginThunkRef.current = thunkPromise
     const resultAction = await thunkPromise
@@ -614,7 +626,11 @@ function LoginPage() {
                 {portalMeta.heading}
               </h1>
               <p className="text-secondary small mb-0 caregrid-auth-copy">
-                {portalMeta.description}
+                {showPractice ? {
+                  user: 'Explore hospitals and follow a sample ambulance request.',
+                  staff: 'Choose a practice shift to manage beds, queues and requests.',
+                  admin: 'Choose a city to manage practice resources across its hospitals.',
+                }[activePortal] : portalMeta.description}
               </p>
             </div>
 
@@ -639,57 +655,63 @@ function LoginPage() {
                   </div>
                 )}
 
-                <form onSubmit={handleSignInSubmit} noValidate>
-                  <div className="caregrid-auth-field">
-                    <label
-                      htmlFor="login-username"
-                      className="form-label fw-medium small caregrid-navy mb-1"
-                    >
-                      Username
-                    </label>
-                    <input
-                      id="login-username"
-                      name="username"
-                      type="text"
-                      className="form-control"
-                      autoComplete="username"
-                      value={loginUsername}
-                      onChange={updateFormField('loginUsername', {
+                {showPractice ? (
+                  <PracticeLogin key={activePortal} portal={activePortal} busy={isLoading} onOpen={startLogin} />
+                ) : (
+                  <form onSubmit={handleSignInSubmit} noValidate>
+                    <div className="caregrid-auth-field">
+                      <label
+                        htmlFor="login-username"
+                        className="form-label fw-medium small caregrid-navy mb-1"
+                      >
+                        Username
+                      </label>
+                      <input
+                        id="login-username"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        name="username"
+                        type="text"
+                        className="form-control"
+                        autoComplete="username"
+                        value={loginUsername}
+                        onChange={updateFormField('loginUsername', {
+                          clearLoginErrors: true,
+                        })}
+                        disabled={isLoading}
+                        required
+                      />
+                    </div>
+
+                    <PasswordField
+                      key={`${activeContextKey}-${resetSeq}-login-password`}
+                      id="login-password"
+                      name="password"
+                      label="Password"
+                      autoComplete="current-password"
+                      value={loginPassword}
+                      onChange={updateFormField('loginPassword', {
                         clearLoginErrors: true,
                       })}
                       disabled={isLoading}
                       required
                     />
-                  </div>
 
-                  <PasswordField
-                    key={`${activeContextKey}-${resetSeq}-login-password`}
-                    id="login-password"
-                    name="password"
-                    label="Password"
-                    autoComplete="current-password"
-                    value={loginPassword}
-                    onChange={updateFormField('loginPassword', {
-                      clearLoginErrors: true,
-                    })}
-                    disabled={isLoading}
-                    required
-                  />
-
-                  <button
-                    type="submit"
-                    className="btn btn-primary w-100 fw-semibold d-flex align-items-center justify-content-center gap-2 mt-2"
-                    disabled={isLoading}
-                  >
-                    {isLoading && (
-                      <span
-                        className="spinner-border spinner-border-sm"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span>{isLoading ? 'Signing in...' : 'Sign In'}</span>
-                  </button>
-                </form>
+                    <button
+                      type="submit"
+                      className="btn btn-primary w-100 fw-semibold d-flex align-items-center justify-content-center gap-2 mt-2"
+                      disabled={isLoading}
+                    >
+                      {isLoading && (
+                        <span
+                          className="spinner-border spinner-border-sm"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>{isLoading ? 'Signing in...' : 'Sign In'}</span>
+                    </button>
+                  </form>
+                )}
 
                 <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 caregrid-auth-actions caregrid-auth-hint">
                   {getAvailableModesForPortal(portalMeta.id).includes(portalMeta.secondaryMode) && (
@@ -701,9 +723,18 @@ function LoginPage() {
                       {portalMeta.secondaryToggleLabel}
                     </button>
                   )}
-                  <span className="text-secondary small caregrid-auth-hint">
-                    Workspace follows your account
-                  </span>
+                  {quickPractice && (
+                    <button type="button" disabled={isLoading}
+                      className="btn btn-link btn-sm p-0 fw-semibold text-decoration-none caregrid-teal-link caregrid-auth-hint"
+                      onClick={() => {
+                        setUsePassword(showPractice)
+                        dispatch(clearAuthError())
+                        setFormState(prev => ({ ...syncFormContext(prev), loginPassword: '',
+                          loginValidationError: null, loginNotice: null }))
+                      }}>
+                      {showPractice ? 'Sign in with password' : 'Use practice account'}
+                    </button>
+                  )}
                 </div>
               </>
             )}

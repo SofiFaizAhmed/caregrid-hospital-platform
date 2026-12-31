@@ -1,3 +1,5 @@
+import { watchChanges } from '../utils/feedChanges.js'
+import { hostedListing } from '../utils/practice.js'
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { ApiError, fetchPublicTokenStatus } from '../services/api.js'
 import {
@@ -166,10 +168,12 @@ function OpdTokenTracker({ onClose = null }) {
       }
     }
 
+    const unwatch = watchChanges(handleVisibilityChange, topic => topic === 'queue')
     startPolling()
     document.addEventListener('visibilitychange', handleVisibilityChange)
 
     return () => {
+      unwatch()
       stopPolling()
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
@@ -486,7 +490,7 @@ function OpdTokenTracker({ onClose = null }) {
                       {feed.token.displayNumber}
                     </h3>
                     <p className="text-secondary small mb-0">
-                      {feed.token.hospitalName} &middot; {feed.token.department}
+                      {hostedListing(feed.token.hospitalCode)?.name ?? feed.token.hospitalName} &middot; {feed.token.department}
                     </p>
                     {feed.token.serviceDate && (
                       <p className="text-secondary small mb-0">

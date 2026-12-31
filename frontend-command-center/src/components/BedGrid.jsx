@@ -30,6 +30,7 @@ function formatCountdown(remainingMs) {
 }
 
 function BedGrid({
+  focusPending = false,
   hospitalCode,
   beds,
   capacitySummary,
@@ -56,7 +57,7 @@ function BedGrid({
   onDismissFeedback,
 }) {
   const [wardFilter, setWardFilter] = useState('ALL')
-  const [statusFilter, setStatusFilter] = useState('ALL')
+  const [statusFilter, setStatusFilter] = useState(focusPending ? 'PENDING_CHECK' : 'ALL')
   const [searchQuery, setSearchQuery] = useState('')
   const searchInputRef = useRef(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
@@ -65,6 +66,11 @@ function BedGrid({
   const [selectedBedForReady, setSelectedBedForReady] = useState(null)
   const [modalError, setModalError] = useState(null)
   const [lifecycleModalError, setLifecycleModalError] = useState(null)
+
+  const pendingFilterRef = useRef(null)
+  useEffect(() => {
+    if (focusPending) pendingFilterRef.current?.focus()
+  }, [focusPending])
 
   const hasHeldBeds = useMemo(
     () => beds.some((bed) => bed.status === 'HELD'),
@@ -275,19 +281,15 @@ function BedGrid({
     <div aria-busy={isRefreshing}>
       <div className="d-flex flex-column flex-md-row align-items-md-end justify-content-between gap-2 mb-3">
         <div>
-          <h1 className="h4 fw-bold text-dark mb-1">
-            Hospital Beds — {hospitalCode}
-          </h1>
-          <p className="text-secondary small mb-0">
-            Live bed availability, 15-minute reservations, and patient
-            admissions.
+          <h2 className="h4 fw-bold text-dark mb-1">Hospital beds</h2>
+          <p className="text-secondary small mb-0 text-break">
+            {hospitalCode} · Holds last 15 minutes
           </p>
         </div>
 
         <div className="d-flex flex-wrap align-items-center gap-3">
           <div
-            className="d-flex flex-wrap align-items-center gap-2 text-secondary small"
-            aria-live="polite"
+            className="d-flex flex-column small text-secondary"
           >
             {lastCheckedLabel && (
               <span>
@@ -297,7 +299,7 @@ function BedGrid({
             )}
             {lastUpdatedLabel && (
               <span>
-                Last updated:{' '}
+                Latest bed change:{' '}
                 <strong className="text-dark">{lastUpdatedLabel}</strong>
               </span>
             )}
@@ -496,6 +498,7 @@ function BedGrid({
               return (
                 <button
                   key={pill.value}
+                  ref={pill.value === 'PENDING_CHECK' ? pendingFilterRef : null}
                   type="button"
                   className={`btn btn-sm rounded-pill fw-medium ${
                     isSelected ? 'btn-primary' : 'btn-outline-secondary'
@@ -551,6 +554,9 @@ function BedGrid({
         <div className="row g-3">
           {filteredBeds.map((bed) => {
             const statusMeta = getBedStatusMeta(bed.status)
+            const { lastUpdatedLabel: changed } = formatRefreshTimestamps({
+              lastServerUpdatedAt: bed.updatedAt,
+            })
 
             const {
               isPendingCheck,
@@ -619,6 +625,12 @@ function BedGrid({
                         />
                         <span>{statusMeta.label}</span>
                       </span>
+
+                      {changed && (
+                        <small className="text-secondary">
+                          Changed <time dateTime={bed.updatedAt}>{changed}</time>
+                        </small>
+                      )}
 
                       {isPendingCheck && (
                         <span className="small text-info-emphasis mt-1">

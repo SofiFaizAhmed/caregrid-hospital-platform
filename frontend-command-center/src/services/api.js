@@ -1,4 +1,6 @@
+import { publishChange, writeTopic } from '../utils/feedChanges.js'
 import { buildInviteRedemptionPayload } from '../utils/authPortal.js'
+import { quickPractice } from '../utils/practice.js'
 import {
   canFetchCityAvailability,
   normalizeCityName,
@@ -104,6 +106,7 @@ async function requestJsonWithMeta(path, options = {}) {
     )
   }
 
+  publishChange(writeTopic(path, options.method, data))
   return { data, status: response.status }
 }
 
@@ -117,13 +120,23 @@ async function requestJson(path, options = {}) {
  * Returns { access, refresh }.
  */
 export async function loginStaff(username, password) {
-  const data = await requestJson('/api/core/auth/login', {
+  return requestTokens('/api/core/auth/login', { username, password })
+}
+
+export async function loginPracticeAccount(username) {
+  if (!quickPractice) throw new ApiError('Start the local preview to use a practice account.')
+  return requestTokens('/api/core/practice/sign-in', { username })
+}
+
+async function requestTokens(path, credentials) {
+  const data = await requestJson(path, {
     method: 'POST',
+    cache: 'no-store',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
     },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify(credentials),
   })
 
   if (
@@ -199,6 +212,7 @@ export async function fetchCurrentStaff(accessToken) {
     role: data.role ?? null,
     hospitalCode: data.hospitalCode ?? null,
     savedCity: data.savedCity ?? null,
+    ...(data.managedCityId ? { managedCityId: data.managedCityId } : {}),
   }
 }
 
@@ -1191,4 +1205,45 @@ export async function revokeHospitalInvitation({
   }
 
   return data
+}
+
+export function confirmBedCounts(accessToken, hospitalCode, beds) {
+  return requestJson('/api/core/hospitals/' + encodeURIComponent(hospitalCode) + '/confirm-beds', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ versions: Object.fromEntries(beds.map(bed => [bed.id, bed.version])) }),
+  })
+}
+
+export function fetchCityCapacity(accessToken, signal) {
+  return requestJson('/api/core/city/capacity', {
+    headers: { Authorization: `Bearer ${accessToken}` }, signal,
+  })
+}
+
+export async function fetchPracticeCapacity(signal) {
+  return (await fetchCityAvailability(signal)).hospitals
+}
+
+export function fetchPracticeTrips(accessToken, hospitalCode, signal) {
+  const query = hospitalCode ? '?hospitalCode=' + encodeURIComponent(hospitalCode) : ''
+  return requestJson('/api/core/practice/ambulance' + query, {
+    headers: { Authorization: `Bearer ${accessToken}` }, signal, cache: 'no-store',
+  })
+}
+
+export function changePracticeTrip(accessToken, body) {
+  return requestJson('/api/core/practice/ambulance', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export function updatePracticeDesks(accessToken, { hospitalCode, desks, previous }) {
+  return requestJson('/api/core/city/capacity', {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hospitalCode, desks, previous }),
+  })
 }

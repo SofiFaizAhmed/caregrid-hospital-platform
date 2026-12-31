@@ -2,7 +2,10 @@ import re
 import uuid
 
 from django.conf import settings
-from django.db import DatabaseError, connection
+from django.db import DatabaseError, connection, transaction
+from django.db.models import Count, Q
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import AuthenticationFailed
@@ -14,8 +17,11 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from .cities import CityAmbiguousError
-from .models import AuditEvent, Hospital
+from .models import AuditEvent, Bed, Hospital, StaffProfile, Ward
+from .reporting import CONFIRMATION, add_city_reports
+from .portfolio import active_sites, practice_enabled
 from .permissions import (
+    CanAllocateBeds,
     CanManageHospitalBeds,
     CanManageHospitalQueue,
     CanManagePublicVisibility,
@@ -70,6 +76,7 @@ from .services import (
     list_hospital_opd_queues,
     list_queue_tokens,
     mark_bed_ready,
+    record_audit_event,
     record_security_audit_event,
     redeem_staff_invitation,
     release_bed_hold,
@@ -134,6 +141,7 @@ def _log_service_access_denied(request, profile, exc, *, target_type='', target_
     )
 
 
+@method_decorator(never_cache, name='dispatch')
 class CareGridTokenObtainPairView(TokenObtainPairView):
     """Public login endpoint returning access and refresh JWTs with RBAC claims."""
 
@@ -191,6 +199,7 @@ class CareGridTokenObtainPairView(TokenObtainPairView):
         return Response(serializer.validated_data, status=status.HTTP_200_OK)
 
 
+@method_decorator(never_cache, name='dispatch')
 class CareGridTokenRefreshView(TokenRefreshView):
     """Fail-closed JWT refresh endpoint enforcing active user and single valid profile."""
 
@@ -363,6 +372,7 @@ class PublicTokenLookupView(APIView):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
+@never_cache
 def auth_me(request):
     """Return the authenticated user's resolved role and hospital or city scope."""
     try:
@@ -396,6 +406,8 @@ def auth_me(request):
         {
             'username': request.user.username,
             'role': resolved.role,
+            **({'managedCityId': resolved.staff_profile.managed_city_id}
+               if resolved.staff_profile.managed_city_id else {}),
             'hospitalCode': (
                 resolved.hospital.code if resolved.hospital is not None else None
             ),
@@ -417,9 +429,9 @@ def hospital_beds(request, hospital_code):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated, HasHospitalScope, IsHospitalAdminForHospital])
+@permission_classes([IsAuthenticated, CanAllocateBeds])
 def add_ward_beds_view(request, hospital_code, ward_id):
-    """Hospital-admin endpoint to preview or idempotently add PENDING_CHECK beds to a ward."""
+    """Scoped capacity endpoint to preview or idempotently add PENDING_CHECK beds to a ward."""
     if not isinstance(request.data, dict):
         return Response(
             {'detail': 'Request body must be a JSON object.'},
@@ -531,6 +543,7 @@ def hold_bed_view(request, bed_id):
             'heldBy': request.user.username,
             'holdExpiresAt': format_utc_iso(bed.hold_expires_at),
             'version': bed.version,
+            'updatedAt': format_utc_iso(bed.updated_at),
         },
         status=status.HTTP_200_OK,
     )
@@ -568,6 +581,7 @@ def release_bed_hold_view(request, bed_id):
             'heldBy': None,
             'holdExpiresAt': None,
             'version': bed.version,
+            'updatedAt': format_utc_iso(bed.updated_at),
         },
         status=status.HTTP_200_OK,
     )
@@ -612,6 +626,7 @@ def discharge_bed_view(request, bed_id):
             'heldBy': None,
             'holdExpiresAt': None,
             'version': bed.version,
+            'updatedAt': format_utc_iso(bed.updated_at),
             'dischargedAdmissionIds': discharged_ids,
         },
         status=status.HTTP_200_OK,
@@ -654,6 +669,7 @@ def mark_bed_ready_view(request, bed_id):
             'heldBy': None,
             'holdExpiresAt': None,
             'version': bed.version,
+            'updatedAt': format_utc_iso(bed.updated_at),
         },
         status=status.HTTP_200_OK,
     )
@@ -721,6 +737,7 @@ def create_admission_view(request):
             'admittedAt': format_utc_iso(admission.admitted_at),
             'dischargedAt': format_utc_iso(admission.discharged_at),
             'bedVersion': admission.bed.version,
+            'bedUpdatedAt': format_utc_iso(admission.bed.updated_at),
         },
         status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
     )
@@ -1095,3 +1112,100 @@ def invite_redeem_view(request):
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
 
     return Response(payload, status=status.HTTP_201_CREATED)
+
+
+@api_view(['GET', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def city_capacity(request):
+    """Return ward counts for the assigned city. Never expose individual bed or visit data."""
+    profile = get_staff_profile(request.user)
+    if not (profile and profile.role == StaffProfile.Role.CITY_AUTHORITY
+            and profile.managed_city_id and profile.hospital_id is None):
+        return Response({'detail': 'A city assignment is required.'}, status=403)
+    if request.method == 'PATCH':
+        return _set_practice_desks(request, profile)
+
+    wards = Ward.objects.filter(
+        hospital__in=active_sites().filter(city_id=profile.managed_city_id)
+    ).select_related('hospital').annotate(
+        physical=Count('beds'),
+        available=Count('beds', filter=Q(beds__status=Bed.BedStatus.AVAILABLE)),
+        pending=Count('beds', filter=Q(beds__status=Bed.BedStatus.PENDING_CHECK)),
+    ).order_by('hospital__name', 'ward_type')
+    facilities = {}
+    for ward in wards:
+        hospital = ward.hospital
+        item = facilities.setdefault(hospital.code, {
+            'code': hospital.code, 'name': hospital.name, 'area': hospital.area,
+            'paused': hospital.public_status_paused, 'wards': [],
+            'practiceDesks': hospital.practice_opd_desks if practice_enabled() else None,
+        })
+        item['wards'].append({
+            'id': str(ward.pk), 'name': ward.name, 'wardType': ward.ward_type,
+            'physicalCapacity': ward.physical, 'operationalCapacity': ward.physical - ward.pending,
+            'availableCount': ward.available, 'pendingCount': ward.pending,
+        })
+    if practice_enabled():
+        add_city_reports(facilities)
+    return Response({'cityId': profile.managed_city_id, 'hospitals': list(facilities.values())},
+                    headers={'Cache-Control': 'no-store'})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, HasHospitalScope, CanMarkBedReady])
+@transaction.atomic
+def confirm_bed_counts(request, hospital_code):
+    """Attest to an exact staff snapshot. Never release a pending bed or edit its timestamp."""
+    profile = get_staff_profile(request.user)
+    if not practice_enabled() or not profile or profile.hospital.code != hospital_code:
+        return Response(status=403)
+    body = request.data
+    if (not isinstance(body, dict) or set(body) != {'versions'}
+            or not isinstance(body['versions'], dict) or not body['versions']
+            or any(type(v) is not int for v in body['versions'].values())):
+        return Response({'detail': 'Review the bed list before confirming.'}, status=400)
+    # Allocation locks its ward and each bed mutation locks its bed. Take both in order.
+    wards = list(Ward.objects.select_for_update().filter(hospital=profile.hospital)
+                 .order_by('pk').values_list('pk', flat=True))
+    beds = list(Bed.objects.select_for_update().filter(ward_id__in=wards)
+                .order_by('pk').values_list('pk', 'version', 'status'))
+    if {str(pk): version for pk, version, _ in beds} != body['versions']:
+        return Response({'detail': 'Beds changed. Review the latest counts and try again.'}, status=409)
+    if any(state == Bed.BedStatus.PENDING_CHECK for _, _, state in beds):
+        return Response({'detail': 'Check the pending beds first.'}, status=409)
+    event = record_audit_event(
+        action=AuditEvent.Action.ADMIN_RECORD_CHANGED, outcome=AuditEvent.Outcome.SUCCESS,
+        hospital=profile.hospital, actor=request.user, profile=profile, target_type='BED_REPORT',
+        target_id=hospital_code, reason_code=CONFIRMATION, request_path=request.path,
+        metadata={'quantity': len(beds)},
+    )
+    return Response({'confirmedAt': event.created_at.isoformat()}, headers={'Cache-Control': 'no-store'})
+
+
+@transaction.atomic
+def _set_practice_desks(request, profile):
+    if not practice_enabled():
+        return Response(status=403)
+    body = request.data
+    if not isinstance(body, dict) or set(body) != {'hospitalCode', 'desks', 'previous'}:
+        return Response({'detail': 'Provide only the hospital and desk counts.'}, status=400)
+    if (not isinstance(body['hospitalCode'], str)
+            or any(type(body[k]) is not int or not 1 <= body[k] <= 20 for k in ('desks', 'previous'))):
+        return Response({'detail': 'Choose a whole number of desks from 1 to 20.'}, status=400)
+    hospital = active_sites().select_for_update().filter(
+        code=body['hospitalCode'], city_id=profile.managed_city_id,
+        practice_opd_desks__isnull=False,
+    ).first()
+    if not hospital:
+        return Response(status=403)
+    if body['previous'] != hospital.practice_opd_desks:
+        return Response({'detail': 'This count changed. Refresh capacity and try again.'}, status=409)
+    hospital.practice_opd_desks = body['desks']
+    hospital.save(update_fields=['practice_opd_desks', 'updated_at'])
+    record_audit_event(
+        action=AuditEvent.Action.HOSPITAL_PROFILE_UPDATED, outcome=AuditEvent.Outcome.SUCCESS,
+        hospital=hospital, actor=request.user, profile=profile, target_type='HOSPITAL',
+        target_id=hospital.code, request_path=request.path,
+        metadata={'previousDesks': body['previous'], 'practiceDesks': body['desks']},
+    )
+    return Response({'practiceDesks': hospital.practice_opd_desks})

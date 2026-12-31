@@ -1,0 +1,24 @@
+.cg-call {
+  width: min(25rem, 92vw);
+  max-height: 92dvh;
+  margin: auto;
+  border: 0;
+  padding: 0;
+  border-radius: 20px;
+  background: white;
+  color: var(--cg-navy);
+  text-align: center;
+  box-shadow: 0 24px 80px #05193240;
+  overflow-wrap: anywhere;
+}
+.cg-call::backdrop { background: #061c35a3; }
+.cg-call-top { background: var(--cg-navy); color: white; padding: 28px 20px 24px; }
+.cg-call-label { color: #9dece3; font-weight: 600; font-size: .95rem; }
+.cg-call .cg-call-top h2 { margin: 16px 0 6px; font-size: 1.45rem; font-weight: 700; }
+.cg-call-number { color: #deeaf6; font-size: 1.15rem; letter-spacing: .06em; }
+.cg-call-state { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 10px; }
+.cg-elapsed { font-variant-numeric: tabular-nums; font-weight: 600; }
+.cg-call-bottom { padding: 20px 24px 24px; }
+.cg-call-bottom p { font-size: .95rem; }
+.cg-call-bottom button { display: inline-flex; align-items: center; gap: 8px; min-height: 46px; padding-inline: 24px; }
+.cg-call-bottom button:focus-visible { outline: 3px solid var(--cg-blue); outline-offset: 3px; }

@@ -156,12 +156,18 @@ if not SECRET_KEY:
         'DJANGO_SECRET_KEY is required. Copy .env.example to .env and set a random key.'
     )
 
+_render_hostname = (os.environ.get('RENDER_EXTERNAL_HOSTNAME') or '').strip()
+HOSTED = bool(_render_hostname) or parse_bool_env(os.environ, 'RENDER') or parse_bool_env(
+    os.environ, 'CAREGRID_HOSTED'
+)
+HOSTED_PORTFOLIO = parse_bool_env(os.environ, 'CAREGRID_HOSTED_PORTFOLIO')
+if HOSTED_PORTFOLIO and not HOSTED:
+    raise ImproperlyConfigured('The online portfolio requires hosted security settings.')
 ALLOWED_HOSTS = [
     host.strip()
-    for host in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
+    for host in os.environ.get('DJANGO_ALLOWED_HOSTS', '' if HOSTED else 'localhost,127.0.0.1').split(',')
     if host.strip()
 ]
-_render_hostname = (os.environ.get('RENDER_EXTERNAL_HOSTNAME') or '').strip()
 if _render_hostname and _render_hostname not in ALLOWED_HOSTS:
     ALLOWED_HOSTS.append(_render_hostname)
 
@@ -227,6 +233,7 @@ REST_FRAMEWORK = {
         'public_signup': os.environ.get('THROTTLE_RATE_PUBLIC_SIGNUP', '10/hour'),
         'auth_login': os.environ.get('THROTTLE_RATE_AUTH_LOGIN', '10/min'),
         'auth_refresh': os.environ.get('THROTTLE_RATE_AUTH_REFRESH', '30/min'),
+        'portfolio_trip_write': '20/min',
         'invite_verify_email': os.environ.get('THROTTLE_RATE_INVITE_VERIFY', '10/hour'),
         'invite_redeem': os.environ.get('THROTTLE_RATE_INVITE_REDEEM', '10/hour'),
     },
@@ -266,6 +273,39 @@ DATABASES = {
 }
 
 
+def validate_hosted_settings(config):
+    """Reject unsafe portfolio settings at startup, before serving any requests."""
+    if (config['DEBUG'] or config['DJANGO_ENABLE_ADMIN']
+            or config['CAREGRID_ENABLE_STAFF_INVITATIONS'] or config.get('LOCAL_PORTFOLIO')):
+        raise ImproperlyConfigured('Disable debug, Django admin, invitations and local practice.')
+    key = config['SECRET_KEY']
+    if len(key) < 50 or len(set(key)) < 5 or key.startswith('django-insecure-'):
+        raise ImproperlyConfigured('Generate a new random DJANGO_SECRET_KEY for hosting.')
+    hosts = config['ALLOWED_HOSTS']
+    if not hosts or any('*' in host or host.startswith('.') or host in ('localhost', '127.0.0.1')
+                        for host in hosts):
+        raise ImproperlyConfigured('Specify exact hosted API names in DJANGO_ALLOWED_HOSTS.')
+    if not config['SECURE_SSL_REDIRECT'] or not config['SECURE_HSTS_SECONDS']:
+        raise ImproperlyConfigured('Enable the HTTPS redirect and set a positive HSTS duration.')
+    if not config['CORS_ALLOWED_ORIGINS']:
+        raise ImproperlyConfigured('Set CORS_ALLOWED_ORIGINS to the HTTPS frontend origin.')
+    for origin in config['CORS_ALLOWED_ORIGINS'] + config['CSRF_TRUSTED_ORIGINS']:
+        parsed = urlsplit(origin)
+        if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
+                or '*' in origin or parsed.path or parsed.query or parsed.fragment):
+            raise ImproperlyConfigured('Only exact HTTPS frontend origins are allowed.')
+    db = config['DATABASES']['default']
+    if not db['USER'] or not db['PASSWORD'] or db['OPTIONS'].get('sslmode') != 'verify-full':
+        raise ImproperlyConfigured('Use database credentials and sslmode=verify-full.')
+
+
+if HOSTED:
+    if not os.environ.get('DATABASE_URL', '').strip():
+        raise ImproperlyConfigured('Set DATABASE_URL for the hosted portfolio.')
+    validate_hosted_settings(globals())
+    DATABASES['default']['OPTIONS'].setdefault('sslrootcert', 'system')
+
+
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
 
@@ -303,14 +343,14 @@ USE_TZ = True
 STATIC_URL = 'static/'
 
 
-# Email (local in-memory backend by default; no external SMTP delivery)
+# The portfolio cannot send mail. Local invitation tests use the in-memory backend.
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
 DEFAULT_FROM_EMAIL = 'no-reply@caregrid.demo'
 
 MAILERS = {
     'default': {
-        'BACKEND': os.environ.get(
+        'BACKEND': 'config.mail.DisabledEmailBackend' if HOSTED else os.environ.get(
             'DJANGO_EMAIL_BACKEND',
             'django.core.mail.backends.locmem.EmailBackend',
         ),

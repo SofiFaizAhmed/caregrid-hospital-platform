@@ -2,6 +2,8 @@
 
 The public directory uses selected real hospital names and localities from the government sources linked in the interface. The commands here populate the separate simulation only. Never use real patient information.
 
+> **Which setup should I use?** The [Mac walkthrough](LOCAL_PORTFOLIO.md) and [private rehearsal](PRIVATE_REHEARSAL.md) use 40 practice hospitals across six cities. The sample commands below populate a smaller, separate local dataset. Keep them away from the shared rehearsal database.
+
 CareGrid's canonical city registry (`services/hospital-core-service/core/cities.py`) supports 6 demo cities with active hospitals plus distinct state-aware disambiguation for `"Aurangabad"`:
 
 | `city_id` | Canonical Name | State | Seed Command |

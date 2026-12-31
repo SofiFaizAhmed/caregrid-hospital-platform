@@ -1,0 +1,23 @@
+# Private browser rehearsal. Supply secrets only in the Render dashboard.
+services:
+  - type: web
+    name: caregrid-rehearsal
+    branch: preview/private-rehearsal
+    runtime: docker
+    plan: free
+    region: singapore
+    autoDeployTrigger: "off"
+    dockerfilePath: ./Dockerfile.preview
+    dockerContext: .
+    healthCheckPath: /ready
+    envVars:
+      - key: DJANGO_SECRET_KEY
+        sync: false
+      - key: CAREGRID_PREVIEW_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: CAREGRID_NURSE_PASSWORD
+        sync: false
+      - key: CAREGRID_CITY_PASSWORD
+        sync: false

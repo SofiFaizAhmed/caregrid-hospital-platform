@@ -811,6 +811,7 @@ class JWTAuthAndMultiTenantRBACTests(TestCase):
                 'status',
                 'heldBy',
                 'holdExpiresAt',
+                'updatedAt',
                 'version',
                 'activeAdmissionId',
             },

@@ -46,7 +46,10 @@ from .models import (
     StaffProfile,
     Ward,
 )
+from .reporting import notify_after_commit, reports_for
+from .portfolio import active_sites, practice_enabled, site_allowed
 from .permissions import (
+    can_allocate_beds,
     BED_MANAGEMENT_ROLES,
     BED_READY_ROLES,
     CLINICAL_CONSULTATION_ROLES,
@@ -94,6 +97,10 @@ AUDIT_METADATA_ALLOWLIST = frozenset({
     'dischargedAdmissionCount',
     'adminOperation',
     'changedFields',
+    'previousDesks',
+    'practiceDesks',
+    'previousVehicles',
+    'practiceVehicles',
     'accountType',
     'savedCity',
     'invitationId',
@@ -349,6 +356,11 @@ def resolve_user_access_profile(user) -> ResolvedAccessProfile:
         )
 
     if staff_profile is not None:
+        if settings.HOSTED and staff_profile.role == StaffProfile.Role.CITY_AUTHORITY:
+            if not staff_profile.managed_city_id or staff_profile.hospital_id:
+                raise AccessProfileError('A city assignment is required.', reason_code='INVALID_STAFF_PROFILE')
+        if settings.HOSTED_PORTFOLIO and staff_profile.hospital_id and not site_allowed(staff_profile.hospital):
+            raise AccessProfileError('Invalid practice assignment.', reason_code='INVALID_STAFF_PROFILE')
         if (
             staff_profile.role != StaffProfile.Role.CITY_AUTHORITY
             and staff_profile.hospital_id is None
@@ -513,7 +525,7 @@ def record_audit_event(
         else (profile.hospital if profile is not None else None)
     )
 
-    return AuditEvent.objects.create(
+    event = AuditEvent.objects.create(
         hospital=resolved_hospital,
         actor=actor if (actor is not None and getattr(actor, 'is_authenticated', False)) else None,
         actor_username=str(resolved_username or '')[:150],
@@ -527,6 +539,8 @@ def record_audit_event(
         source_ip=source_ip,
         metadata=sanitize_audit_metadata(metadata),
     )
+    notify_after_commit(event)
+    return event
 
 
 def record_security_audit_event(**kwargs):
@@ -686,7 +700,7 @@ def _validate_coordinate_input(value, *, name, min_value, max_value):
 def get_public_cities_payload() -> dict:
     """Return deduplicated active cities with backward-compatible names and cityOptions."""
     rows = (
-        Hospital.objects.filter(is_active=True)
+        active_sites()
         .values_list('city_id', 'city')
         .distinct()
     )
@@ -735,7 +749,7 @@ def get_public_cities() -> list[str]:
 def get_city_availability_payload(city=None, city_id=None) -> dict:
     """Fetch active hospitals with ICU/HDU/General bed totals in a single SQL query."""
     resolution = resolve_city_query(raw_city=city, raw_city_id=city_id)
-    hospital_qs = Hospital.objects.filter(is_active=True)
+    hospital_qs = active_sites()
 
     if resolution.kind != 'empty':
         # Normalize whitespace + punctuation spacing inside PostgreSQL in 1 SQL query.
@@ -837,6 +851,7 @@ def get_city_availability_payload(city=None, city_id=None) -> dict:
         'latitude',
         'longitude',
         'avg_opd_wait_mins',
+        'practice_opd_desks',
         'public_status_paused',
         'public_pause_reason',
         'public_paused_at',
@@ -850,6 +865,23 @@ def get_city_availability_payload(city=None, city_id=None) -> dict:
         'general_total',
     )
 
+    # Count receipts separately so joining beds and queues cannot multiply either count.
+    practice = practice_enabled()
+    queue_stats = {}
+    if practice:
+        today = Q(tokens__service_date=timezone.localdate())
+        queues = (
+            OpdQueue.objects.filter(hospital__in=hospital_qs, is_active=True)
+            .order_by().values('hospital__code')
+            .annotate(
+                waiting=Count('tokens', filter=today & Q(tokens__status=OpdToken.Status.WAITING)),
+                queue_changed=Max('updated_at'),
+                token_changed=Max('tokens__updated_at', filter=today),
+            )
+        )
+        queue_stats = {item['hospital__code']: item for item in queues}
+
+    reports = reports_for([row['code'] for row in bed_counts if not row['public_status_paused']]) if practice else {}
     hospitals = []
     reporting_timestamps = []
     for row in bed_counts:
@@ -869,7 +901,7 @@ def get_city_availability_payload(city=None, city_id=None) -> dict:
                     'hdu': {'available': None, 'total': None},
                     'general': {'available': None, 'total': None},
                 },
-                'avgOpdWaitMins': row['avg_opd_wait_mins'],
+                'avgOpdWaitMins': None if practice else row['avg_opd_wait_mins'],
                 'status': 'PAUSED',
                 'publicStatusPaused': True,
                 'publicNotice': (row['public_pause_reason'] or '').strip() or DEFAULT_PUBLIC_PAUSE_NOTICE,
@@ -880,6 +912,19 @@ def get_city_availability_payload(city=None, city_id=None) -> dict:
             candidates = [
                 ts for ts in (row['updated_at'], row['latest_bed_updated_at']) if ts is not None
             ]
+            wait_minutes = row['avg_opd_wait_mins']
+            practice_fields = {}
+            if practice:
+                practice_fields['report'] = reports[row['code']]
+                wait_minutes = None
+                desks = row['practice_opd_desks']
+                stats = queue_stats.get(row['code'])
+                if desks:
+                    practice_fields['practiceDesks'] = desks
+                    if stats:
+                        practice_fields['practiceWaiting'] = stats['waiting']
+                        wait_minutes = math.ceil(10 * stats['waiting'] / desks)
+                        candidates.extend(ts for ts in (stats['queue_changed'], stats['token_changed']) if ts)
             last_updated_dt = max(candidates) if candidates else None
             if last_updated_dt is not None:
                 reporting_timestamps.append(last_updated_dt)
@@ -905,7 +950,8 @@ def get_city_availability_payload(city=None, city_id=None) -> dict:
                         'total': row['general_total'],
                     },
                 },
-                'avgOpdWaitMins': row['avg_opd_wait_mins'],
+                **practice_fields,
+                'avgOpdWaitMins': wait_minutes,
                 'status': compute_hospital_status(row['icu_available'], row['icu_total']),
                 'publicStatusPaused': False,
                 'publicNotice': None,
@@ -1878,6 +1924,7 @@ def get_hospital_beds_payload(hospital_code):
             'status': bed.status,
             'heldBy': bed.held_by.username if bed.held_by_id else None,
             'holdExpiresAt': format_utc_iso(bed.hold_expires_at),
+            'updatedAt': format_utc_iso(bed.updated_at),
             'version': bed.version,
             'activeAdmissionId': (
                 str(bed.active_admission_id) if bed.active_admission_id else None
@@ -1893,6 +1940,7 @@ def get_hospital_beds_payload(hospital_code):
         'summary': summary,
         'wards': list(ward_entries.values()),
         'beds': payload_beds,
+        'updatedAt': max((item['updatedAt'] for item in payload_beds), default=None),
     }
 
 
@@ -1972,7 +2020,7 @@ def _fetch_existing_bed_batch(
     )
     if batch is None:
         return None
-    if batch.hospital_id != profile.hospital_id:
+    if not can_allocate_beds(profile, batch.hospital):
         raise BedPermissionError(
             'This Idempotency-Key belongs to another hospital.',
             reason_code='HOSPITAL_SCOPE_DENIED',
@@ -2030,14 +2078,10 @@ def add_beds_to_ward(
 
     Returns (payload, created). created=False indicates replay or dryRun preview.
     """
-    if (
-        profile is None
-        or profile.role != StaffProfile.Role.HOSPITAL_ADMIN
-        or profile.hospital_id is None
-        or profile.hospital.code != hospital_code
-    ):
+    target = Hospital.objects.filter(code=hospital_code).first()
+    if not can_allocate_beds(profile, target) or profile.user_id != user.pk:
         raise BedPermissionError(
-            'Only a hospital administrator for this hospital can add beds.',
+            'Only the assigned hospital or city administrator can add beds.',
             reason_code='ROLE_NOT_AUTHORIZED',
         )
 
@@ -2086,7 +2130,7 @@ def add_beds_to_ward(
         except Ward.DoesNotExist as exc:
             raise BedNotFoundError('Ward not found.') from exc
 
-        if ward.hospital_id != profile.hospital_id or ward.hospital.code != hospital_code:
+        if ward.hospital_id != target.pk or not can_allocate_beds(profile, ward.hospital):
             raise BedPermissionError(
                 'You do not have permission to add beds to a ward at another hospital.',
                 reason_code='HOSPITAL_SCOPE_DENIED',

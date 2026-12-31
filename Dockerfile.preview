@@ -1,0 +1,28 @@
+# The private rehearsal serves React and the API at the same HTTPS origin.
+FROM node:22-bookworm-slim AS ui
+WORKDIR /ui
+COPY frontend-command-center/package.json frontend-command-center/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend-command-center/index.html frontend-command-center/vite.config.js ./
+COPY frontend-command-center/public public
+COPY frontend-command-center/src src
+ARG RENDER_EXTERNAL_HOSTNAME
+RUN test -n "$RENDER_EXTERNAL_HOSTNAME" && \
+    CAREGRID_HOSTED=true VITE_HOSTED_PORTFOLIO=true \
+    VITE_API_BASE_URL="https://$RENDER_EXTERNAL_HOSTNAME" npm run build
+
+FROM python:3.13-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHON_DOTENV_DISABLED=1 \
+    DJANGO_SETTINGS_MODULE=config.preview_settings
+COPY services/hospital-core-service/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt && useradd --system --no-create-home caregrid
+# Psycopg's bundled OpenSSL looks outside Debian's trust store for sslrootcert=system.
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+RUN test -s "$SSL_CERT_FILE"
+COPY services/hospital-core-service/config config
+COPY services/hospital-core-service/core core
+COPY services/hospital-core-service/manage.py .
+COPY --from=ui /ui/dist /app/dist
+USER caregrid
+CMD ["sh", "-c", "python manage.py initialize_rehearsal && exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers 1 --threads 4 --timeout 60 --no-control-socket --preload"]
